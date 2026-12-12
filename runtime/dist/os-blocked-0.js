@@ -554,5 +554,10 @@ document.getElementById("search").onclick = () => {
   parent.postMessage({ worsBrowser: "search", q: host.split(".")[0] }, location.origin);
 };
 if (qs2.get("search") === "0") document.getElementById("search").remove();
+if (qs2.get("unchain") === "1") {
+  const u = document.getElementById("unchain");
+  u.hidden = false;
+  u.onclick = () => parent.postMessage({ worsBrowser: "unchained" }, location.origin);
+}
 
 })().catch(error => console.error('WOrS application failed', error));
