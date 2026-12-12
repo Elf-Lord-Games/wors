@@ -1,6 +1,6 @@
 (() => {
   // os/kernel.js
-  var KERNEL_VERSION = "0.4.1";
+  var KERNEL_VERSION = "0.4.2";
   var SCOPE_PATH = new URL(self.registration.scope).pathname;
   var SERVER = `WOrS-kernel/${KERNEL_VERSION}`;
   self.addEventListener("install", () => self.skipWaiting());

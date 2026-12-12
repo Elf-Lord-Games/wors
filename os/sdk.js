@@ -6,7 +6,7 @@
  * worker), and errors are HTTP status codes.
  */
 
-export const VERSION = '0.4.1';
+export const VERSION = '0.4.2';
 export const base = new URL('../', import.meta.url).href;
 const qs = new URLSearchParams(location.search);
 export const machine = ((qs.get('m') || 'main').toLowerCase().replace(/[^a-z0-9-]/g, '')) || 'main';

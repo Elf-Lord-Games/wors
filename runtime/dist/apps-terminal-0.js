@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.4.1";
+var VERSION = "0.4.2";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
