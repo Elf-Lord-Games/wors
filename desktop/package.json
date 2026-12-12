@@ -12,6 +12,7 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "icon": "electron scripts/icon.js",
+    "predist": "node scripts/check-files.js",
     "dist": "electron-builder --publish never"
   },
   "devDependencies": {
@@ -31,6 +32,7 @@
       "main.js",
       "server.js",
       "preload.js",
+      "update.js",
       "build/icon.png",
       "package.json"
     ],
