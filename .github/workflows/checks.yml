@@ -1,0 +1,57 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: JavaScript syntax
+        run: |
+          status=0
+          for f in $(git ls-files '*.js'); do
+            node --check "$f" || status=1
+          done
+          exit $status
+
+      - name: Python and shell syntax
+        run: |
+          python3 -m py_compile boot/host/wors-host.py boot/test-boot.py
+          for f in boot/build.sh boot/host/wors-session boot/host/wors-diag; do
+            [ -f "$f" ] && sh -n "$f"
+          done
+
+      - name: No CRLF in shell scripts
+        run: |
+          if git ls-files boot | xargs grep -lI $'\r'; then
+            echo "These files have Windows line endings; the bootable image needs LF." && exit 1
+          fi
+
+      - name: App Store catalog
+        run: |
+          node --input-type=module -e "
+            const { CATALOG, CATEGORIES } = await import('./apps/store/catalog.js');
+            const names = new Set();
+            for (const a of CATALOG) {
+              for (const k of ['name', 'icon', 'url', 'category', 'desc']) if (!a[k]) throw new Error(a.name + ': missing ' + k);
+              if (!CATEGORIES.includes(a.category)) throw new Error(a.name + ': unknown category ' + a.category);
+              if (a.url !== 'self' && !a.url.startsWith('https://')) throw new Error(a.name + ': url must be https');
+              if (names.has(a.name)) throw new Error('duplicate app ' + a.name);
+              names.add(a.name);
+            }
+            console.log(CATALOG.length + ' apps OK');
+          "
+
+      - name: No absolute paths to repo files
+        run: |
+          if git ls-files '*.html' '*.js' '*.css' | grep -v '^boot/' | xargs grep -nE "(src|href)=\"/[a-z]" ; then
+            echo "Use relative paths: WOrS is hosted at a subpath." && exit 1
+          fi

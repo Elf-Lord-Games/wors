@@ -504,7 +504,7 @@ const COMMANDS = {
     ];
     const info = [
       `user@${host}`, '-'.repeat(`user@${host}`.length),
-      `OS: WOrS ${VERSION} (Web Operating (r) System)`,
+      `OS: WOrS ${VERSION} (Web OpeRating System)`,
       'Kernel: sw.js (a service worker)',
       `Uptime: ${up} min`,
       `Packages: ${apps.filter((a) => a.name.endsWith('.wapp')).length} (.wapp)`,
