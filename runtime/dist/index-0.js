@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.3.1";
+var VERSION = "0.4.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -163,6 +163,7 @@ var SYSTEM = {
   terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
   files: { name: "Files", icon: "\u{1F4C1}", entry: "apps/files/index.html" },
   notepad: { name: "Notepad", icon: "\u{1F4DD}", entry: "apps/notepad/index.html" },
+  code: { name: "Code", icon: "\u{1F9D1}\u200D\u{1F4BB}", entry: "apps/code/index.html" },
   browser: { name: "Browser", icon: "\u{1F310}", entry: "apps/browser/index.html" },
   taskmgr: { name: "Task Manager", icon: "\u{1F4CA}", entry: "apps/taskmgr/index.html" },
   settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
@@ -176,6 +177,7 @@ function run(app, a = {}) {
   return proc.spawn({ ...s, title: s.name, args: a });
 }
 var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+var CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
 var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
@@ -185,9 +187,11 @@ function handlersFor(p) {
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
   if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
   if (TEXT_EXT.test(p) || !list.length) list.push(["Notepad", () => run("notepad", { path: p })]);
   if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (TEXT_EXT.test(p) && !list.some(([n]) => n === "Code")) list.push(["Code", () => run("code", { path: p })]);
   return list;
 }
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
@@ -528,6 +532,7 @@ var WOrS = {
   hotkeyName,
   IMAGE_EXT,
   MEDIA_EXT,
+  CODE_EXT,
   update
 };
 globalThis.WOrS = WOrS;
@@ -633,7 +638,11 @@ async function boot() {
     await line("FATAL: this browser has no service workers, so WOrS has no kernel. Try a newer browser, or a non-private window.", "wors-boot-error");
     return;
   }
-  await step("Loading kernel /sw.js (service worker)", async () => {
+  const hostedBy = NESTED && navigator.serviceWorker.controller ? await fetch(base + "sys/", { cache: "no-store" }).then((r) => r.headers.get("X-WOrS-Hosted-By"), () => null) : null;
+  if (hostedBy) {
+    await step(`Loading this machine's kernel from IndexedDB, hosted by ${hostedBy}`, async () => {
+    });
+  } else await step("Loading kernel /sw.js (service worker)", async () => {
     const reg = await navigator.serviceWorker.register(base + "sw.js", { scope: base });
     reg.update().catch(() => {
     });
@@ -928,7 +937,7 @@ async function refreshApps() {
     } catch {
     }
   }
-  const order = ["Files", "Terminal", "Browser", "App Store", "Notepad", "Photos", "Media Player", "Task Manager", "Settings"];
+  const order = ["Files", "Terminal", "Browser", "App Store", "Notepad", "Code", "Photos", "Media Player", "Task Manager", "Settings"];
   loaded.sort((a, b) => {
     const ia = order.indexOf(a.name), ib = order.indexOf(b.name);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.name.localeCompare(b.name);

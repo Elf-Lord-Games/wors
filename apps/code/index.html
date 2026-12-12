@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Code</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <link rel="stylesheet" href="code.css">
+  <script type="application/wors" data-bundle="../../runtime/dist/apps-code-0.js">window.Prism = { manual: true };</script>
+  <script type="application/wors" src="../../runtime/dist/apps-code-1.js" data-source="vendor/prism.js"></script>
+</head>
+<body>
+  <div class="toolbar code-toolbar">
+    <input id="path" class="code-path" aria-label="File path" placeholder="/home/user/src/wors/sw.js">
+    <button id="save" title="Ctrl+S">Save</button>
+    <button id="run" title="Boot this folder as a dev machine (Ctrl+Shift+B)">▶ Run</button>
+    <button id="changes" title="gh status, in Terminal">Changes</button>
+  </div>
+  <div class="code-main">
+    <nav id="tree" class="code-tree" aria-label="Files"></nav>
+    <div class="code-editor">
+      <pre id="gutter" class="code-gutter" aria-hidden="true"></pre>
+      <div class="code-stack">
+        <pre id="hl" class="code-hl" aria-hidden="true"><code id="hlcode"></code></pre>
+        <textarea id="text" class="code-input" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" aria-label="File contents"></textarea>
+      </div>
+    </div>
+  </div>
+  <div id="status" class="statusbar code-status">Ready.</div>
+  <script type="application/wors" src="../../runtime/dist/apps-code-2.js" data-source="code.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

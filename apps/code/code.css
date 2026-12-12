@@ -1,0 +1,59 @@
+/*
+ * Code: syntax colours are --wors-code-* variables, so /etc/user.css can
+ * restyle them like everything else:
+ *   body[data-app="code"] { --wors-code-keyword: hotpink; }
+ */
+body[data-app="code"] {
+  --wors-code-bg: var(--wors-window-bg);
+  --wors-code-fg: var(--wors-fg);
+  --wors-code-gutter: var(--wors-muted);
+  --wors-code-comment: var(--wors-muted);
+  --wors-code-keyword: #8b5cf6;
+  --wors-code-string: #16a34a;
+  --wors-code-number: #ea580c;
+  --wors-code-function: #2563eb;
+  --wors-code-tag: #db2777;
+  --wors-code-attr: #0891b2;
+  --wors-code-punct: var(--wors-muted);
+  --wors-code-font: 13px/1.5 var(--wors-mono);
+}
+.code-path { flex: 1; font-family: var(--wors-mono); }
+.dirty #save { background: var(--wors-accent); color: var(--wors-accent-fg); }
+.code-main { flex: 1; display: flex; min-height: 0; }
+
+.code-tree { width: 210px; flex: none; overflow: auto; border-right: 1px solid var(--wors-border); background: var(--wors-surface); font-size: 12.5px; padding: 4px 0; }
+.code-tree-item { display: flex; gap: 4px; align-items: center; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
+.code-tree-item:hover { background: var(--wors-surface-2); }
+.code-tree-item.active { background: var(--wors-accent); color: var(--wors-accent-fg); }
+.code-tree-item .badge { margin-left: auto; font: 700 11px var(--wors-mono); }
+.code-tree-item[data-change="M"] .badge { color: var(--wors-code-number); }
+.code-tree-item[data-change="A"] .badge { color: var(--wors-ok); }
+.code-tree-item.active .badge { color: inherit; }
+
+.code-editor { flex: 1; display: flex; min-width: 0; background: var(--wors-code-bg); }
+.code-gutter { margin: 0; padding: 10px 8px 10px 12px; text-align: right; color: var(--wors-code-gutter); font: var(--wors-code-font); overflow: hidden; user-select: none; min-width: 3.5ch; border-right: 1px solid var(--wors-border); }
+.code-stack { position: relative; flex: 1; min-width: 0; }
+.code-hl, .code-input {
+  position: absolute; inset: 0; margin: 0; padding: 10px 14px; border: 0; box-sizing: border-box;
+  font: var(--wors-code-font); font-variant-ligatures: none; white-space: pre; tab-size: 2; letter-spacing: normal; word-spacing: normal;
+}
+.code-hl { overflow: hidden; color: var(--wors-code-fg); pointer-events: none; }
+.code-hl code { font: inherit; }
+.code-input {
+  width: 100%; height: 100%; resize: none; overflow: auto; background: transparent !important; color: transparent !important;
+  caret-color: var(--wors-code-fg); outline: none !important; border-radius: 0 !important; user-select: text;
+}
+.code-stale .code-input { color: var(--wors-code-fg) !important; }
+.code-stale .code-hl { visibility: hidden; }
+.code-input::selection { background: color-mix(in srgb, var(--wors-accent) 35%, transparent); }
+
+.token.comment, .token.prolog, .token.doctype, .token.cdata { color: var(--wors-code-comment); font-style: italic; }
+.token.keyword, .token.boolean, .token.important, .token.atrule, .token.rule { color: var(--wors-code-keyword); }
+.token.string, .token.char, .token.template-string, .token.attr-value, .token.regex, .token.inserted { color: var(--wors-code-string); }
+.token.number, .token.constant, .token.symbol, .token.unit, .token.deleted { color: var(--wors-code-number); }
+.token.function, .token.class-name, .token.selector, .token.title { color: var(--wors-code-function); }
+.token.tag, .token.property, .token.builtin { color: var(--wors-code-tag); }
+.token.attr-name, .token.variable, .token.parameter { color: var(--wors-code-attr); }
+.token.punctuation, .token.operator { color: var(--wors-code-punct); }
+.token.bold { font-weight: 700; }
+.token.italic { font-style: italic; }

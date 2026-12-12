@@ -62,9 +62,10 @@ Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To mak
 
 ## What's in the box
 
-- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
+- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
 - **Files**: places sidebar, thumbnails, Open with, Trash (with restore), zip and unzip, upload or drag and drop, download, and install apps.
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
+- **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `hack` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
 - **Photos** and **Media Player**: view images (zoom, rotate, set as wallpaper) and play audio and video, with seeking, served out of the filesystem by the kernel with real `206 Partial Content` responses.
 - **App Store**: see above.
 - **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs, back and forward, history, bookmarks and downloads, all kept in the WOrS filesystem (`~/.config/browser/`, `~/Downloads`). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) (change it with `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
@@ -150,6 +151,9 @@ POST   sys/update                install it (needs sudo) {tag}
 POST   sys/panic                 exactly what it sounds like
 POST   sys/reset                 factory reset (needs sudo)
 POST   sys/oauth/token           exchange an authorization code for a token
+GET    sys/hack                  list dev machines (WOrS booted from a source folder)
+POST   sys/hack/<name>           make one {src: "/home/user/src/wors"}; it runs at hack/<name>/
+DELETE sys/hack/<name>           delete it, and its disk
 
 GET    dev/null | dev/zero | dev/random | dev/urandom
 ```

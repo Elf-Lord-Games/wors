@@ -59,7 +59,7 @@ test('boots the QuickJS kernel and desktop, then opens Terminal', async ({ page 
   await page.keyboard.press('Alt+e');
   await expect(page.frameLocator('iframe[src*="apps/files/index.html"]').getByRole('button', { name: 'New folder', exact: true })).toBeVisible();
   await page.screenshot({ path: '.cache/desktop.png' });
-  for (const app of ['settings', 'taskmgr', 'media', 'photos', 'store', 'browser']) {
+  for (const app of ['settings', 'taskmgr', 'media', 'photos', 'store', 'browser', 'code']) {
     await page.evaluate(async app => {
       const r = await fetch('/sys/proc', { method: 'POST', body: JSON.stringify({ name: app, entry: `apps/${app}/index.html` }) });
       if (!r.ok) throw new Error('spawn failed');

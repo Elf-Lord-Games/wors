@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.3.1";
+var VERSION = "0.4.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -163,6 +163,7 @@ var SYSTEM = {
   terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
   files: { name: "Files", icon: "\u{1F4C1}", entry: "apps/files/index.html" },
   notepad: { name: "Notepad", icon: "\u{1F4DD}", entry: "apps/notepad/index.html" },
+  code: { name: "Code", icon: "\u{1F9D1}\u200D\u{1F4BB}", entry: "apps/code/index.html" },
   browser: { name: "Browser", icon: "\u{1F310}", entry: "apps/browser/index.html" },
   taskmgr: { name: "Task Manager", icon: "\u{1F4CA}", entry: "apps/taskmgr/index.html" },
   settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
@@ -176,6 +177,7 @@ function run(app, a = {}) {
   return proc.spawn({ ...s, title: s.name, args: a });
 }
 var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+var CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
 var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
@@ -185,9 +187,11 @@ function handlersFor(p) {
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
   if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
   if (TEXT_EXT.test(p) || !list.length) list.push(["Notepad", () => run("notepad", { path: p })]);
   if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (TEXT_EXT.test(p) && !list.some(([n]) => n === "Code")) list.push(["Code", () => run("code", { path: p })]);
   return list;
 }
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
@@ -441,7 +445,7 @@ function forwardHotkeys() {
   }, true);
 }
 async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true } = {}) {
-  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
   const names = files.map((f) => f.name.replace(/^\/+/, ""));
   const tops = new Set(names.map((n) => n.split("/")[0]));
   let strip = "";
@@ -449,7 +453,7 @@ async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true
   const rel = files.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
   const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
   if (!index) throw new Error("no index.html found: a web app needs one");
-  const root = `/apps/${slug}`;
+  const root = `/apps/${slug2}`;
   if (await fs.exists(root)) await fs.rm(root, { recursive: true });
   for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
   const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
@@ -461,14 +465,14 @@ async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true
     size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
     installed: (/* @__PURE__ */ new Date()).toISOString()
   };
-  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
-  return `/apps/${slug}.wapp`;
+  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug2}.wapp`;
 }
 async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } = {}) {
-  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
   const wapp = { name: appName, icon, entry: url, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
-  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
-  return `/apps/${slug}.wapp`;
+  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug2}.wapp`;
 }
 var update = {
   async check() {
@@ -528,10 +532,413 @@ var WOrS = {
   hotkeyName,
   IMAGE_EXT,
   MEDIA_EXT,
+  CODE_EXT,
   update
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
+
+// os/gh.js
+var API = "https://api.github.com";
+var RAW = "https://raw.githubusercontent.com";
+var TOKEN_FILE = "/home/user/.config/gh/token";
+var META = ".git/wors.json";
+var DEFAULT_REPO = "Elf-Lord-Games/wors";
+var DEFAULT_DIR = "/home/user/src/wors";
+var GhError = class extends Error {
+  constructor(status2, statusText, message) {
+    super(message);
+    this.status = status2;
+    this.statusText = statusText;
+  }
+};
+async function token() {
+  try {
+    return (await fs.read(TOKEN_FILE)).trim() || null;
+  } catch {
+    return null;
+  }
+}
+async function setToken(t) {
+  await fs.write(TOKEN_FILE, t.trim() + "\n", { parents: true });
+}
+async function clearToken() {
+  await fs.rm(TOKEN_FILE).catch(() => {
+  });
+}
+async function api(method, path, body, { tok } = {}) {
+  const t = tok === void 0 ? await token() : tok;
+  const headers = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  if (t) headers.Authorization = `Bearer ${t}`;
+  const r = await req(method, API + path, { body, headers });
+  if (r.status === 0) throw new GhError(0, "Network Error", "could not reach api.github.com (offline, or blocked by something)");
+  let data = null;
+  const text = await r.text();
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!r.ok) {
+    let msg = data && data.message || r.statusText;
+    if (data && Array.isArray(data.errors)) msg += ": " + data.errors.map((e) => e.message || e.code || JSON.stringify(e)).join("; ");
+    if ((r.status === 403 || r.status === 429) && r.headers.get("x-ratelimit-remaining") === "0") {
+      msg = `GitHub rate limit reached${t ? "" : " (60 requests an hour without a token; `gh auth login` makes it 5,000)"}.`;
+    }
+    if (r.status === 401) msg += t ? " (the token in " + TOKEN_FILE + " was refused; run `gh auth login` again)" : " (run `gh auth login` first)";
+    throw new GhError(r.status, r.statusText, msg);
+  }
+  return { data, headers: r.headers };
+}
+var get = async (path) => (await api("GET", path)).data;
+var post = async (path, body) => (await api("POST", path, body)).data;
+function parseRepo(s) {
+  const m = String(s || DEFAULT_REPO).trim().replace(/\.git$/, "").match(/(?:github\.com[/:])?([\w.-]+)\/([\w.-]+)\/?$/);
+  if (!m) throw new GhError(400, "Bad Request", `'${s}' is not owner/repo`);
+  return `${m[1]}/${m[2]}`;
+}
+var hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function blobSha(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
+  const all = new Uint8Array(head.length + bytes.length);
+  all.set(head);
+  all.set(bytes, head.length);
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  return subtle ? hex(await subtle.digest("SHA-1", all)) : sha1(all);
+}
+function sha1(bytes) {
+  const n = bytes.length;
+  const words = new Uint32Array(((n + 8 >> 6) + 1) * 16);
+  for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << 24 - i % 4 * 8;
+  words[n >> 2] |= 128 << 24 - n % 4 * 8;
+  words[words.length - 1] = n * 8 >>> 0;
+  words[words.length - 2] = Math.floor(n / 536870912);
+  let h0 = 1732584193, h1 = 4023233417, h2 = 2562383102, h3 = 271733878, h4 = 3285377520;
+  const w = new Uint32Array(80);
+  const rol = (x, c) => x << c | x >>> 32 - c;
+  for (let o = 0; o < words.length; o += 16) {
+    for (let t = 0; t < 16; t++) w[t] = words[o + t];
+    for (let t = 16; t < 80; t++) w[t] = rol(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
+    let a = h0, b = h1, c = h2, d = h3, e = h4;
+    for (let t = 0; t < 80; t++) {
+      const f = t < 20 ? b & c | ~b & d : t < 40 ? b ^ c ^ d : t < 60 ? b & c | b & d | c & d : b ^ c ^ d;
+      const k = t < 20 ? 1518500249 : t < 40 ? 1859775393 : t < 60 ? 2400959708 : 3395469782;
+      const tmp = rol(a, 5) + f + e + k + w[t] >>> 0;
+      e = d;
+      d = c;
+      c = rol(b, 30) >>> 0;
+      b = a;
+      a = tmp;
+    }
+    h0 = h0 + a >>> 0;
+    h1 = h1 + b >>> 0;
+    h2 = h2 + c >>> 0;
+    h3 = h3 + d >>> 0;
+    h4 = h4 + e >>> 0;
+  }
+  return [h0, h1, h2, h3, h4].map((x) => x.toString(16).padStart(8, "0")).join("");
+}
+function toBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(s);
+}
+function fromBase64(b64) {
+  const s = atob(b64.replace(/\s/g, ""));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+async function pool(items, n, fn) {
+  let i = 0;
+  const workers = Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) {
+      const k = i++;
+      await fn(items[k], k);
+    }
+  });
+  await Promise.all(workers);
+}
+var rawUrl = (repo, sha, path) => `${RAW}/${repo}/${sha}/${path.split("/").map(encodeURIComponent).join("/")}`;
+async function fetchBlob(repo, commit, path, sha, tok) {
+  if (tok) {
+    const b = await get(`/repos/${repo}/git/blobs/${sha}`);
+    return new Blob([fromBase64(b.content)]);
+  }
+  const r = await req("GET", rawUrl(repo, commit, path));
+  if (!r.ok) throw new GhError(r.status || 502, r.statusText || "Bad Gateway", `could not download ${path}`);
+  return r.blob;
+}
+async function resolveRef(repo, ref) {
+  if (/^[0-9a-f]{40}$/i.test(ref)) return ref;
+  for (const kind of ["heads", "tags"]) {
+    try {
+      const r = await get(`/repos/${repo}/git/ref/${kind}/${ref.split("/").map(encodeURIComponent).join("/")}`);
+      if (r.object.type === "commit") return r.object.sha;
+      if (r.object.type === "tag") return (await get(`/repos/${repo}/git/tags/${r.object.sha}`)).object.sha;
+    } catch (e) {
+      if (e.status !== 404) throw e;
+    }
+  }
+  throw new GhError(404, "Not Found", `no branch or tag '${ref}' in ${repo}`);
+}
+async function clone(repoArg, dir = DEFAULT_DIR, { ref, onProgress = () => {
+} } = {}) {
+  const repo = parseRepo(repoArg);
+  dir = norm(dir);
+  const existing = await fs.stat(dir);
+  if (existing) {
+    const list = existing.type === "dir" ? await fs.list(dir) : [1];
+    if (list.length) throw new GhError(409, "Conflict", `${dir} already exists and is not empty`);
+  }
+  const info = await get(`/repos/${repo}`);
+  const base2 = ref || info.default_branch;
+  const commit = await resolveRef(repo, base2);
+  const c = await get(`/repos/${repo}/git/commits/${commit}`);
+  const tree = await get(`/repos/${repo}/git/trees/${c.tree.sha}?recursive=1`);
+  if (tree.truncated) throw new GhError(507, "Insufficient Storage", `${repo} is too big for GitHub to list in one request`);
+  const files = tree.tree.filter((e) => e.type === "blob" && e.mode !== "120000");
+  onProgress(`${repo}@${base2} (${commit.slice(0, 7)}): ${files.length} files`);
+  const tok = await token();
+  let done = 0;
+  await pool(files, 8, async (f) => {
+    const blob = await fetchBlob(repo, commit, f.path, f.sha, tok);
+    await fs.write(`${dir}/${f.path}`, blob, { parents: true });
+    done++;
+    if (done % 10 === 0 || done === files.length) onProgress(`  ${done}/${files.length} files`);
+  });
+  const meta = {
+    note: "Not a git repository. This is how gh (the WOrS one) remembers where this folder came from.",
+    repo,
+    base: base2,
+    commit,
+    tree: c.tree.sha,
+    pushRepo: null,
+    branch: null,
+    pr: null,
+    files: Object.fromEntries(files.map((f) => [f.path, { sha: f.sha, mode: f.mode }]))
+  };
+  await writeMeta(dir, meta);
+  return { repo, base: base2, commit, files: files.length, dir };
+}
+async function findRoot(from) {
+  let d = norm(from);
+  for (; ; ) {
+    if (await fs.exists(`${d}/${META}`)) return d;
+    if (d === "/") return null;
+    d = d.slice(0, d.lastIndexOf("/")) || "/";
+  }
+}
+async function needRoot(from) {
+  const root = await findRoot(from);
+  if (!root) throw new GhError(404, "Not Found", `not inside a clone (no ${META} here or above). Try \`gh repo clone\`.`);
+  return root;
+}
+async function readMeta(root) {
+  return fs.readJson(`${root}/${META}`);
+}
+async function writeMeta(root, meta) {
+  await fs.write(`${root}/${META}`, JSON.stringify(meta, null, 2), { parents: true });
+}
+async function status(from) {
+  const root = await needRoot(from);
+  const meta = await readMeta(root);
+  const local = (await walk(root, { maxDepth: 64 })).filter((f) => !f.path.slice(root.length + 1).startsWith(".git/"));
+  const seen = /* @__PURE__ */ new Set();
+  const changes = [];
+  await pool(local, 8, async (f) => {
+    const path = f.path.slice(root.length + 1);
+    seen.add(path);
+    const known = meta.files[path];
+    const sha = await blobSha(await fs.readBlob(f.path));
+    if (!known) changes.push({ path, status: "A", sha });
+    else if (known.sha !== sha) changes.push({ path, status: "M", sha });
+  });
+  for (const path of Object.keys(meta.files)) if (!seen.has(path)) changes.push({ path, status: "D" });
+  changes.sort((a, b) => a.path.localeCompare(b.path));
+  return { root, meta, changes };
+}
+function unifiedDiff(a, b, name) {
+  const lines = (s) => s === "" ? [] : s.replace(/\n$/, "").split("\n");
+  const A = lines(a);
+  const B = lines(b);
+  let pre = 0;
+  while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre++;
+  let suf = 0;
+  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf++;
+  const a2 = A.slice(pre, A.length - suf);
+  const b2 = B.slice(pre, B.length - suf);
+  if ((a2.length + 1) * (b2.length + 1) > 4e6) return `--- a/${name}
++++ b/${name}
+(too many changes to diff in a browser tab, which is saying something)`;
+  const W = b2.length + 1;
+  const L = new Uint32Array((a2.length + 1) * W);
+  for (let i = a2.length - 1; i >= 0; i--) {
+    for (let j = b2.length - 1; j >= 0; j--) {
+      L[i * W + j] = a2[i] === b2[j] ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+    }
+  }
+  const ops = A.slice(0, pre).map((l) => [" ", l]);
+  for (let i = 0, j = 0; i < a2.length || j < b2.length; ) {
+    if (i < a2.length && j < b2.length && a2[i] === b2[j]) {
+      ops.push([" ", a2[i]]);
+      i++;
+      j++;
+    } else if (i < a2.length && (j === b2.length || L[(i + 1) * W + j] >= L[i * W + j + 1])) {
+      ops.push(["-", a2[i]]);
+      i++;
+    } else {
+      ops.push(["+", b2[j]]);
+      j++;
+    }
+  }
+  for (const l of A.slice(A.length - suf)) ops.push([" ", l]);
+  const out = [`--- a/${name}`, `+++ b/${name}`];
+  const CTX = 3;
+  const aAt = [];
+  const bAt = [];
+  for (let k2 = 0, an = 1, bn = 1; k2 < ops.length; k2++) {
+    aAt.push(an);
+    bAt.push(bn);
+    if (ops[k2][0] !== "+") an++;
+    if (ops[k2][0] !== "-") bn++;
+  }
+  let k = 0;
+  while (k < ops.length) {
+    if (ops[k][0] === " ") {
+      k++;
+      continue;
+    }
+    const start = Math.max(0, k - CTX);
+    let end = k;
+    let t = k;
+    while (t < ops.length) {
+      if (ops[t][0] !== " ") {
+        end = ++t;
+        continue;
+      }
+      let run2 = 0;
+      while (t + run2 < ops.length && ops[t + run2][0] === " ") run2++;
+      if (t + run2 >= ops.length || run2 > CTX * 2) break;
+      t += run2;
+    }
+    const stop = Math.min(ops.length, end + CTX);
+    const hunk = ops.slice(start, stop);
+    const aLen = hunk.filter((o) => o[0] !== "+").length;
+    const bLen = hunk.filter((o) => o[0] !== "-").length;
+    out.push(`@@ -${aLen ? aAt[start] : aAt[start] - 1},${aLen} +${bLen ? bAt[start] : bAt[start] - 1},${bLen} @@`);
+    for (const [op, l] of hunk) out.push(op + l);
+    k = stop;
+  }
+  return out.join("\n");
+}
+async function diff(from, paths = []) {
+  const { root, meta, changes } = await status(from);
+  const want = paths.map((p) => norm(p, from).slice(root.length + 1));
+  const tok = await token();
+  const src = meta.pushRepo || meta.repo;
+  const out = [];
+  for (const c of changes) {
+    if (want.length && !want.some((w) => c.path === w || c.path.startsWith(w + "/"))) continue;
+    const before = c.status === "A" ? "" : await (await fetchBlob(src, meta.commit, c.path, meta.files[c.path].sha, tok)).text();
+    const after = c.status === "D" ? "" : await fs.read(`${root}/${c.path}`);
+    if (before.includes("\0") || after.includes("\0")) {
+      out.push(`Binary file ${c.path} ${c.status === "A" ? "added" : c.status === "D" ? "deleted" : "changed"}`);
+      continue;
+    }
+    out.push(`diff --wors a/${c.path} b/${c.path}`, unifiedDiff(before, after, c.path));
+  }
+  return out.join("\n");
+}
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "change";
+async function pullRequest(from, { title, body = "", branch, draft = false, onProgress = () => {
+} } = {}) {
+  const tok = await token();
+  if (!tok) throw new GhError(401, "Unauthorized", "no GitHub token. Run `gh auth login` first.");
+  const { root, meta, changes } = await status(from);
+  if (!title && !meta.pr) throw new GhError(400, "Bad Request", 'a pull request needs a title: gh pr create -t "what it does"');
+  if (!changes.length) {
+    if (meta.pr) return { pr: meta.pr, pushed: 0, branch: meta.branch };
+    throw new GhError(304, "Not Modified", "nothing to commit: every file matches " + meta.commit.slice(0, 7));
+  }
+  const me = await get("/user");
+  let pushRepo = meta.pushRepo;
+  if (!pushRepo) {
+    const info = await get(`/repos/${meta.repo}`);
+    if (info.permissions && info.permissions.push) pushRepo = meta.repo;
+    else {
+      onProgress(`You can't push to ${meta.repo}, so forking it to ${me.login}/...`);
+      const f = await post(`/repos/${meta.repo}/forks`, { default_branch_only: true });
+      pushRepo = f.full_name;
+      for (let i = 0; ; i++) {
+        try {
+          await get(`/repos/${pushRepo}/git/commits/${meta.commit}`);
+          break;
+        } catch (e) {
+          if (i > 30) throw new GhError(504, "Gateway Timeout", `GitHub is still making the fork ${pushRepo}. Try again in a minute.`);
+          await sleep(2e3);
+        }
+      }
+    }
+  }
+  const br = meta.branch || branch || `wors/${slug(title)}`;
+  const message = (title || `Update ${meta.pr ? "#" + meta.pr.number : ""}`.trim()) + (body ? `
+
+${body}` : "");
+  onProgress(`Uploading ${changes.filter((c) => c.status !== "D").length} blob(s) to ${pushRepo}`);
+  const entries = [];
+  await pool(changes, 4, async (c) => {
+    const mode = meta.files[c.path] && meta.files[c.path].mode || "100644";
+    if (c.status === "D") {
+      entries.push({ path: c.path, mode, type: "blob", sha: null });
+      return;
+    }
+    const bytes = new Uint8Array(await (await fs.readBlob(`${root}/${c.path}`)).arrayBuffer());
+    const b = await post(`/repos/${pushRepo}/git/blobs`, { content: toBase64(bytes), encoding: "base64" });
+    entries.push({ path: c.path, mode, type: "blob", sha: b.sha });
+  });
+  const tree = await post(`/repos/${pushRepo}/git/trees`, { base_tree: meta.tree, tree: entries });
+  const commit = await post(`/repos/${pushRepo}/git/commits`, { message, tree: tree.sha, parents: [meta.commit] });
+  onProgress(`Committed ${commit.sha.slice(0, 7)} (${changes.length} file${changes.length === 1 ? "" : "s"})`);
+  if (meta.branch) {
+    await api("PATCH", `/repos/${pushRepo}/git/refs/heads/${br}`, { sha: commit.sha, force: false });
+  } else {
+    try {
+      await post(`/repos/${pushRepo}/git/refs`, { ref: `refs/heads/${br}`, sha: commit.sha });
+    } catch (e) {
+      if (e.status === 422) throw new GhError(409, "Conflict", `branch '${br}' already exists on ${pushRepo}. Pick another with --branch.`);
+      throw e;
+    }
+  }
+  onProgress(`Pushed ${pushRepo}:${br}`);
+  meta.commit = commit.sha;
+  meta.tree = tree.sha;
+  meta.pushRepo = pushRepo;
+  meta.branch = br;
+  for (const c of changes) {
+    if (c.status === "D") delete meta.files[c.path];
+    else meta.files[c.path] = { sha: c.sha, mode: meta.files[c.path] && meta.files[c.path].mode || "100644" };
+  }
+  await writeMeta(root, meta);
+  if (!meta.pr) {
+    const owner = pushRepo.split("/")[0];
+    const needsBuild = meta.files["scripts/build.mjs"] && changes.some((c) => /\.(js|html)$/.test(c.path) && !c.path.startsWith("runtime/dist/") && c.path !== "sw.js");
+    const footer = "_Sent from WOrS, by WOrS._" + (needsBuild ? " It changes source that gets bundled, and WOrS can't run esbuild: run `npm run build` and commit the result before merging." : "");
+    const pr = await post(`/repos/${meta.repo}/pulls`, {
+      title,
+      body: body + (body ? "\n\n" : "") + footer,
+      head: pushRepo === meta.repo ? br : `${owner}:${br}`,
+      base: meta.base,
+      draft
+    });
+    meta.pr = { number: pr.number, url: pr.html_url };
+    await writeMeta(root, meta);
+    return { pr: meta.pr, pushed: changes.length, branch: br, commit: commit.sha, created: true };
+  }
+  return { pr: meta.pr, pushed: changes.length, branch: br, commit: commit.sha, created: false };
+}
 
 // vendor/gbajs/arm.js
 function ARMCoreArm(cpu) {
@@ -4804,7 +5211,36 @@ function renderPrompt() {
 term.addEventListener("mouseup", () => {
   if (!getSelection().toString()) input.focus();
 });
+var asking = null;
+function ask(label, { secret = false } = {}) {
+  return new Promise((resolve) => {
+    asking = { resolve, secret, label };
+    promptEl.textContent = label;
+    input.type = secret ? "password" : "text";
+    inputLine.style.visibility = "";
+    input.focus();
+  });
+}
+function answer(value) {
+  const a = asking;
+  asking = null;
+  input.value = "";
+  input.type = "text";
+  inputLine.style.visibility = "hidden";
+  print(a.label + (value === null ? "^C" : a.secret ? "(hidden)" : value));
+  a.resolve(value);
+}
 input.addEventListener("keydown", async (e) => {
+  if (asking) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      answer(input.value);
+    } else if (e.key === "c" && e.ctrlKey) {
+      e.preventDefault();
+      answer(null);
+    }
+    return;
+  }
   if (e.key === "Enter") {
     const line = input.value;
     input.value = "";
@@ -5081,6 +5517,9 @@ Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
            sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
+Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b ref]   gh status
+           gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
+           code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
 
 Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
 var COMMANDS = {
@@ -5450,8 +5889,9 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
   async panic() {
     await req("POST", "sys/panic", { body: { reason: "User typed `panic` into a terminal. They knew what they were doing." } });
   },
+  // The parent is this machine's window manager (window.top might be a WOrS running a dev machine).
   reboot() {
-    window.top.location.reload();
+    window.parent.location.reload();
   },
   shutdown() {
     if (window.parent && window.parent.wors && window.parent.wors.shutdown) window.parent.wors.shutdown();
@@ -5513,6 +5953,124 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
   async store() {
     await sdk_default.run("store");
     return "Opened App Store.";
+  },
+  /* ---- developing WOrS in WOrS (docs/self-hosting.md) ---- */
+  async gh(args2) {
+    const [cmd, sub, ...rest] = args2;
+    const opt = (names, list = rest) => {
+      const i = list.findIndex((a) => names.includes(a));
+      if (i < 0) return void 0;
+      const v = list[i + 1];
+      list.splice(i, 2);
+      return v;
+    };
+    const bool = (name, list = rest) => {
+      const i = list.indexOf(name);
+      if (i >= 0) list.splice(i, 1);
+      return i >= 0;
+    };
+    const progress = (m) => print(m, "term-dim");
+    if (cmd === "auth") {
+      if (sub === "login") {
+        print("Paste a GitHub token. A classic token with the public_repo scope works; so does a fine-grained one with", "term-dim");
+        print("Contents and Pull requests (read and write). Make one at https://github.com/settings/tokens", "term-dim");
+        const t = await ask("? Token: ", { secret: true });
+        if (!t || !t.trim()) throw Object.assign(new Error("no token given"), { status: 400, statusText: "Bad Request" });
+        const { data, headers } = await api("GET", "/user", void 0, { tok: t.trim() });
+        await setToken(t);
+        const scopes = headers.get("x-oauth-scopes");
+        return `Logged in to github.com as ${data.login}${scopes ? ` (scopes: ${scopes})` : ""}.
+The token is in ${TOKEN_FILE}. It leaves WOrS only as an Authorization header to api.github.com.`;
+      }
+      if (sub === "logout") {
+        await clearToken();
+        return `Logged out. Deleted ${TOKEN_FILE}.`;
+      }
+      if (sub === "status" || !sub) {
+        if (!await token()) return "Not logged in. Run `gh auth login`. (Cloning public repositories works without it.)";
+        const { data, headers } = await api("GET", "/user");
+        return `Logged in to github.com as ${data.login}. Token: ${TOKEN_FILE}${headers.get("x-oauth-scopes") ? ` (scopes: ${headers.get("x-oauth-scopes")})` : ""}`;
+      }
+    }
+    if (cmd === "repo" && sub === "clone") {
+      const ref = opt(["-b", "--branch"]);
+      const [repo, dir] = rest;
+      const target = dir ? P(dir) : repo ? P(`/home/user/src/${parseRepo(repo).split("/")[1]}`) : DEFAULT_DIR;
+      const r = await clone(repo || DEFAULT_REPO, target, { ref, onProgress: progress });
+      return `Cloned ${r.repo}@${r.base} (${r.commit.slice(0, 7)}) into ${r.dir}.
+Next: cd ${tilde(r.dir)}, \`code .\` to edit, \`hack\` to boot it, \`gh pr create\` to send it back.`;
+    }
+    if (cmd === "status") {
+      const { root, meta, changes } = await status(cwd);
+      const head = `On ${meta.branch ? `branch ${meta.branch} (${meta.pushRepo})` : `${meta.repo}@${meta.base}`}, at ${meta.commit.slice(0, 7)}${meta.pr ? `, PR #${meta.pr.number}` : ""}. Clone: ${tilde(root)}`;
+      if (!changes.length) return head + "\nNothing changed. 304 Not Modified.";
+      return [head, ...changes.map((c) => `  ${c.status}  ${c.path}`)].join("\n");
+    }
+    if (cmd === "diff") {
+      const d = await diff(cwd, [sub, ...rest].filter(Boolean));
+      return d || "No changes.";
+    }
+    if (cmd === "pr" && sub === "create") {
+      const title = opt(["-t", "--title"]);
+      const body = opt(["-b", "--body"]) || "";
+      const branch = opt(["--branch", "-H", "--head"]);
+      const draft = bool("--draft") || bool("-d");
+      const r = await pullRequest(cwd, { title, body, branch, draft, onProgress: progress });
+      if (!r.pushed) return `Nothing new to push. Pull request: ${r.pr.url}`;
+      return r.created ? `Opened pull request #${r.pr.number}: ${r.pr.url}` : `Pushed ${r.commit.slice(0, 7)} to ${r.branch}, which updates #${r.pr.number}: ${r.pr.url}`;
+    }
+    if (cmd === "pr" && (sub === "view" || sub === "status")) {
+      const root = await findRoot(cwd);
+      const meta = root && await readMeta(root);
+      if (!meta || !meta.pr) return 'No pull request yet for this clone. Make one: gh pr create -t "what it does"';
+      if (bool("--web") || bool("-w")) {
+        await sdk_default.run("browser", { url: meta.pr.url });
+        return `Opened ${meta.pr.url}`;
+      }
+      return `#${meta.pr.number} ${meta.pr.url}  (branch ${meta.branch} on ${meta.pushRepo})`;
+    }
+    return "usage: gh auth login|status|logout\n       gh repo clone [owner/repo] [dir] [-b ref]\n       gh status | gh diff [path..]\n       gh pr create -t <title> [-b <body>] [--branch name] [--draft] | gh pr view [--web]";
+  },
+  git() {
+    throw Object.assign(new Error("Git's wire protocol has no CORS headers, so browsers can't speak it to GitHub. Use `gh`, which speaks HTTP: gh repo clone, gh status, gh diff, gh pr create."), { status: 501, statusText: "Not Implemented" });
+  },
+  async code([target]) {
+    const p = P(target || ".");
+    await sdk_default.run("code", { path: p });
+    return `Opened ${p} in Code.`;
+  },
+  async hack(args2) {
+    const [sub, ...rest] = args2;
+    const must2 = async (r) => {
+      if (r.ok) return r;
+      let msg = r.statusText;
+      try {
+        msg = (await r.json()).error || msg;
+      } catch {
+      }
+      throw Object.assign(new Error(msg), { status: r.status, statusText: r.statusText });
+    };
+    if (sub === "ls") {
+      const list = await (await must2(await req("GET", "sys/hack"))).json();
+      if (!list.length) return "No dev machines. `hack` boots one from ~/src/wors.";
+      return list.map((d) => `${pad(d.name, 16)} ${pad(tilde(d.src), 28)} ${d.url}`).join("\n");
+    }
+    if (sub === "rm") {
+      if (!rest[0]) throw new Error("usage: hack rm <name>");
+      await must2(await req("DELETE", `sys/hack/${encodeURIComponent(rest[0])}`));
+      return `Deleted dev machine ${rest[0]} (and its disk). The source folder is untouched.`;
+    }
+    const bundles = args2.includes("--bundles");
+    const target = args2.find((a) => !a.startsWith("--"));
+    const dir = target ? P(target) : await findRoot(cwd) || DEFAULT_DIR;
+    const name = dir.split("/").pop().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "dev";
+    const info = await (await must2(await req("POST", `sys/hack/${name}`, { body: { src: dir, mode: bundles ? "bundles" : "source" } }))).json();
+    for (const p2 of await proc.list()) if (p2.entry === info.url) await proc.kill(p2.pid).catch(() => {
+    });
+    const p = await proc.spawn({ name: `WOrS (${name})`, title: `WOrS, booted from ${tilde(dir)}`, icon: "\u{1F9EA}", entry: info.url });
+    return `Booted ${tilde(dir)} as dev machine '${name}' (pid ${p.pid}).
+Its kernel runs inside this one, and its apps run ${bundles ? "their built bundles, in QuickJS" : "straight from source (no build step)"}. Its disk is separate from yours.
+Edit, then reload it (or run \`hack\` again).`;
   }
 };
 (async () => {
