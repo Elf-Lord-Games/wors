@@ -70,6 +70,10 @@ rsync -a --delete \
 install -m 0755 "$SRC/boot/host/wors-host.py" config/includes.chroot/opt/wors-host/wors-host.py
 install -D -m 0644 "$SRC/boot/host/wors-host.service" config/includes.chroot/etc/systemd/system/wors-host.service
 install -D -m 0755 "$SRC/boot/host/wors-session" config/includes.chroot/usr/local/bin/wors-session
+# WOrS Unchained, so the Browser can load any site. Debian's chromium wrapper
+# passes --load-extension for everything in this folder (/etc/chromium.d/extensions).
+install -d config/includes.chroot/usr/share/chromium/extensions
+ln -sfn /opt/wors/extension config/includes.chroot/usr/share/chromium/extensions/wors-unchained
 
 # Log straight in on tty1 and start the WOrS session.
 install -d config/includes.chroot/etc/systemd/system/getty@tty1.service.d

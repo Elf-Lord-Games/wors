@@ -4048,7 +4048,8 @@ for (const name of [
   "cancelAnimationFrame",
   "atob",
   "btoa",
-  "matchMedia"
+  "matchMedia",
+  "postMessage"
 ]) bindings[name] = window[name].bind(window);
 bindings.setTimeout = (fn, ms, ...args) => {
   if (typeof fn !== "function") throw new TypeError("WOrS timers require a function");
