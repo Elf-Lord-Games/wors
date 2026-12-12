@@ -22,7 +22,7 @@
  *                        with its own (edited) kernel. See docs/self-hosting.md.
  */
 
-const KERNEL_VERSION = '0.4.0';
+const KERNEL_VERSION = '0.4.1';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 const SERVER = `WOrS-kernel/${KERNEL_VERSION}`;
 
