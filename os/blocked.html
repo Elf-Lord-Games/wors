@@ -28,7 +28,7 @@
     <summary>The technical bit</summary>
     <p style="margin-top:8px">The site sends <code>X-Frame-Options</code> or a <code>Content-Security-Policy: frame-ancestors</code> header. Browsers obey it, so the page can't load in an iframe. Plenty of sites allow embedding: the App Store has a list that's been checked. The <b>WOrS Unchained</b> extension removes those headers for frames inside WOrS, and then every site loads.</p>
   </details>
-  <script type="module">
+  <script type="application/wors" data-bundle="../runtime/dist/os-blocked-0.js">
     import W from './sdk.js';
     W.applyTheme('blocked');
     const qs = new URLSearchParams(location.search);
@@ -51,5 +51,6 @@
       u.onclick = () => parent.postMessage({ worsBrowser: 'unchained' }, location.origin);
     }
   </script>
+  <script type="module" src="../runtime/dist/browser.js"></script>
 </body>
 </html>

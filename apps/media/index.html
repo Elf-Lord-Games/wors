@@ -34,7 +34,7 @@
   </div>
   <div class="statusbar" id="status">Plays audio and video straight out of the filesystem (GET /fs/…, streamed by the kernel).</div>
   <input type="file" id="pick" accept="audio/*,video/*" multiple hidden>
-  <script type="module">
+  <script type="application/wors" data-bundle="../../runtime/dist/apps-media-0.js">
     import W, { fs, norm } from '../../os/sdk.js';
     W.applyTheme('media');
     const $ = (id) => document.getElementById(id);
@@ -103,5 +103,6 @@
       renderList();
     }
   </script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
 </body>
 </html>

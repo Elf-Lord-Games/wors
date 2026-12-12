@@ -1,0 +1,911 @@
+(async () => {
+// os/sdk.js
+var VERSION = "0.3.1";
+var base = new URL("../", globalThis.__worsSdkURL).href;
+var qs = new URLSearchParams(location.search);
+var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
+var pid = parseInt(qs.get("pid") || "0", 10) || null;
+var args = {};
+try {
+  args = JSON.parse(qs.get("args") || "{}");
+} catch {
+  args = {};
+}
+var prefix = base + (machine === "main" ? "" : `vm/${machine}/`);
+var enc = (p) => p.split("/").map(encodeURIComponent).join("/");
+var traceListeners = /* @__PURE__ */ new Set();
+function onTrace(fn) {
+  traceListeners.add(fn);
+  return () => traceListeners.delete(fn);
+}
+var sudoNext = false;
+function sudo(on2 = true) {
+  sudoNext = on2;
+}
+var SysError = class extends Error {
+  constructor(r, message) {
+    super(message);
+    this.status = r.status;
+    this.statusText = r.statusText;
+    this.response = r;
+  }
+};
+async function req(method, path, { body, headers = {} } = {}) {
+  const h = { ...headers };
+  let b = body;
+  if (b !== void 0 && b !== null && typeof b === "object" && !(b instanceof Blob) && !(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b) && !(b instanceof FormData)) {
+    b = JSON.stringify(b);
+    h["Content-Type"] = h["Content-Type"] || "application/json";
+  }
+  if (sudoNext) h["X-WOrS-Sudo"] = "please";
+  const url = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
+  const t0 = performance.now();
+  let res;
+  try {
+    res = await fetch(url, { method, body: b, headers: h, cache: "no-store" });
+  } catch (e) {
+    const r2 = { status: 0, statusText: "Network Error", ok: false, method, url, ms: performance.now() - t0, error: e };
+    traceListeners.forEach((fn) => fn(r2));
+    throw new SysError(r2, `${method} ${url}: ${e.message}`);
+  }
+  const blob = await res.blob();
+  const r = {
+    status: res.status,
+    statusText: res.statusText,
+    ok: res.ok,
+    method,
+    url,
+    path: url.startsWith(prefix) ? "/" + url.slice(prefix.length) : url,
+    ms: performance.now() - t0,
+    headers: res.headers,
+    blob,
+    text: () => blob.text(),
+    json: async () => JSON.parse(await blob.text())
+  };
+  traceListeners.forEach((fn) => fn(r));
+  return r;
+}
+async function errorMessage(r) {
+  try {
+    const j = await r.json();
+    if (j && j.error) return j.error;
+  } catch {
+  }
+  return `${r.status} ${r.statusText}`;
+}
+async function must(promise) {
+  const r = await promise;
+  if (!r.ok) throw new SysError(r, await errorMessage(r));
+  return r;
+}
+var fs = {
+  url: (p) => prefix + "fs" + enc(norm(p)),
+  async stat(p) {
+    const r = await req("HEAD", "fs" + enc(norm(p)));
+    if (!r.ok) return null;
+    return { type: r.headers.get("X-WOrS-Type") || "file", size: +(r.headers.get("Content-Length") || 0), mtime: r.headers.get("Last-Modified") };
+  },
+  async list(p) {
+    return (await must(req("GET", "fs" + enc(norm(p)), { headers: { Accept: "application/json" } }))).json();
+  },
+  async read(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).text();
+  },
+  async readBlob(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).blob;
+  },
+  async readJson(p) {
+    return JSON.parse(await fs.read(p));
+  },
+  async write(p, data, { parents = false } = {}) {
+    const headers = {};
+    if (parents) headers["X-WOrS-Parents"] = "1";
+    if (typeof data === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
+    return must(req("PUT", "fs" + enc(norm(p)), { body: data instanceof Blob || typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data, null, 2), headers }));
+  },
+  async mkdir(p, { parents = false } = {}) {
+    return must(req("MKCOL", "fs" + enc(norm(p)), { headers: parents ? { "X-WOrS-Parents": "1" } : {} }));
+  },
+  async rm(p, { recursive = false } = {}) {
+    return must(req("DELETE", "fs" + enc(norm(p)), { headers: recursive ? { Depth: "infinity" } : {} }));
+  },
+  async move(from, to) {
+    return must(req("MOVE", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async copy(from, to) {
+    return must(req("COPY", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async exists(p) {
+    return !!await fs.stat(p);
+  }
+};
+function norm(p, cwd2 = "/") {
+  const parts = [];
+  const full2 = (p || "").startsWith("/") ? p : cwd2 + "/" + (p || "");
+  for (const s of full2.replace(/^~(?=\/|$)/, "/home/user").split("/")) {
+    if (!s || s === ".") continue;
+    if (s === "..") parts.pop();
+    else parts.push(s);
+  }
+  return "/" + parts.join("/");
+}
+var proc = {
+  async list() {
+    return (await must(req("GET", "sys/proc"))).json();
+  },
+  async get(p) {
+    return (await must(req("GET", `sys/proc/${p}`))).json();
+  },
+  async spawn(spec) {
+    return (await must(req("POST", "sys/proc", { body: { ppid: pid || 1, ...spec } }))).json();
+  },
+  async kill(p, signal = "TERM") {
+    return (await must(req("DELETE", `sys/proc/${p}?signal=${encodeURIComponent(signal)}`))).json();
+  },
+  async update(p, patch) {
+    return (await must(req("PATCH", `sys/proc/${p}`, { body: patch }))).json();
+  }
+};
+async function setTitle(title) {
+  if (pid) await proc.update(pid, { title });
+  document.title = title;
+}
+async function exit() {
+  if (pid) await proc.kill(pid, "TERM").catch(() => {
+  });
+}
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf)$/i;
+async function launch(wappPath, extra = {}) {
+  const w = await fs.readJson(wappPath);
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+}
+var SYSTEM = {
+  terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
+  files: { name: "Files", icon: "\u{1F4C1}", entry: "apps/files/index.html" },
+  notepad: { name: "Notepad", icon: "\u{1F4DD}", entry: "apps/notepad/index.html" },
+  browser: { name: "Browser", icon: "\u{1F310}", entry: "apps/browser/index.html" },
+  taskmgr: { name: "Task Manager", icon: "\u{1F4CA}", entry: "apps/taskmgr/index.html" },
+  settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
+  photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
+  media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" }
+};
+function run(app, a = {}) {
+  const s = SYSTEM[app];
+  if (!s) throw new Error(`no such system app: ${app}`);
+  return proc.spawn({ ...s, title: s.name, args: a });
+}
+var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
+function handlersFor(p) {
+  const list = [];
+  if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
+  if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
+  if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
+  if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (TEXT_EXT.test(p) || !list.length) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
+  return list;
+}
+var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+async function open(target) {
+  if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
+  const p = norm(target);
+  const st = await fs.stat(p);
+  if (!st) throw new Error(`404: ${p}: no such file or directory`);
+  if (st.type === "dir") return run("files", { path: p });
+  if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
+    const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
+    if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+  }
+  return handlersFor(p)[0][1]();
+}
+async function notify(title, body = "", icon = "\u{1F514}") {
+  return req("POST", "sys/notify", { body: { title, body, icon } });
+}
+var TRASH = "/home/user/.Trash";
+var TRASH_INFO = `${TRASH}/.trashinfo.json`;
+async function trashInfo() {
+  try {
+    return await fs.readJson(TRASH_INFO);
+  } catch {
+    return {};
+  }
+}
+async function trash(p) {
+  p = norm(p);
+  if (p === TRASH || p.startsWith(TRASH + "/")) return fs.rm(p, { recursive: true });
+  if (!await fs.exists(TRASH)) await fs.mkdir(TRASH, { parents: true });
+  const base_ = p.split("/").pop();
+  let name = base_;
+  for (let i = 2; await fs.exists(`${TRASH}/${name}`); i++) name = `${base_} (${i})`;
+  await fs.move(p, `${TRASH}/${name}`);
+  const info = await trashInfo();
+  info[name] = { from: p, deleted: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return name;
+}
+async function restoreFromTrash(name) {
+  const info = await trashInfo();
+  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const parent = to.slice(0, to.lastIndexOf("/")) || "/";
+  if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
+  await fs.move(`${TRASH}/${name}`, to);
+  delete info[name];
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return to;
+}
+async function emptyTrash() {
+  for (const e of await fs.list(TRASH).catch(() => [])) await fs.rm(`${TRASH}/${e.name}`, { recursive: true });
+}
+async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = false } = {}) {
+  const out = [];
+  async function go(d, depth) {
+    let list;
+    try {
+      list = await fs.list(d);
+    } catch {
+      return;
+    }
+    for (const e of list) {
+      if (skipHidden && e.name.startsWith(".")) continue;
+      const p = d === "/" ? "/" + e.name : `${d}/${e.name}`;
+      if (e.type === "dir") {
+        if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
+        if (depth < maxDepth) await go(p, depth + 1);
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+    }
+  }
+  await go(norm(dir), 0);
+  return out;
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+var handlers = /* @__PURE__ */ new Set();
+function on(fn) {
+  handlers.add(fn);
+  return () => handlers.delete(fn);
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const msg = e.data;
+    if (!msg || !msg.wors) return;
+    handlers.forEach((fn) => fn(msg));
+  });
+  navigator.serviceWorker.startMessages();
+}
+function applyTheme(appName) {
+  if (appName) document.body.dataset.app = appName;
+  document.body.classList.add("wors-app");
+  let link = document.getElementById("wors-user-css");
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.id = "wors-user-css";
+    document.head.appendChild(link);
+  }
+  const reload = () => {
+    link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
+  };
+  reload();
+  on((m) => {
+    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+  });
+  on((m) => {
+    if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
+  });
+  forwardHotkeys();
+}
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do {
+    n /= 1024;
+    i++;
+  } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
+}
+var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+async function unzip(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 101010256) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("not a zip file");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const out = [];
+  const td = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
+    const method = dv.getUint16(off + 10, true);
+    const csize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const local = dv.getUint32(off + 42, true);
+    const name = td.decode(buf.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/")) continue;
+    const lNameLen = dv.getUint16(local + 26, true);
+    const lExtraLen = dv.getUint16(local + 28, true);
+    const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    out.push({ name, blob: new Blob([bytes]) });
+  }
+  return out;
+}
+var CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 4294967295;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+  return (c ^ 4294967295) >>> 0;
+}
+async function zip(files) {
+  const te = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const crc = crc32(data);
+    let comp = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    let method = 8;
+    if (comp.length >= data.length) {
+      comp = data;
+      method = 0;
+    }
+    const name = te.encode(f.name);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 67324752, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 2048, true);
+    lh.setUint16(8, method, true);
+    lh.setUint16(10, 0, true);
+    lh.setUint16(12, 33, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true);
+    lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, comp);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 33639248, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 2048, true);
+    ch.setUint16(10, method, true);
+    ch.setUint16(12, 0, true);
+    ch.setUint16(14, 33, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, comp.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 101010256, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+function hotkeyName(e) {
+  if (e.ctrlKey && e.code === "Space") return "launcher";
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files" }[e.code] || null;
+}
+function forwardHotkeys() {
+  if (window.parent === window) return;
+  document.addEventListener("keydown", (e) => {
+    const name = hotkeyName(e);
+    if (!name) return;
+    try {
+      if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } catch {
+    }
+  }, true);
+}
+async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true } = {}) {
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const names = files.map((f) => f.name.replace(/^\/+/, ""));
+  const tops = new Set(names.map((n) => n.split("/")[0]));
+  let strip = "";
+  if (tops.size === 1 && names.every((n) => n.includes("/"))) strip = [...tops][0] + "/";
+  const rel = files.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
+  const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
+  if (!index) throw new Error("no index.html found: a web app needs one");
+  const root = `/apps/${slug}`;
+  if (await fs.exists(root)) await fs.rm(root, { recursive: true });
+  for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
+  const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
+  const wapp = {
+    name: appName,
+    icon,
+    entry: `fs:${root}/${index.path}`,
+    bundled,
+    size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
+    installed: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } = {}) {
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const wapp = { name: appName, icon, entry: url, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
+var WOrS = {
+  VERSION,
+  base,
+  machine,
+  pid,
+  args,
+  prefix,
+  req,
+  fs,
+  proc,
+  norm,
+  run,
+  open,
+  launch,
+  handlersFor,
+  on,
+  onTrace,
+  sudo,
+  setTitle,
+  exit,
+  applyTheme,
+  fmtBytes,
+  esc,
+  unzip,
+  zip,
+  installFiles,
+  installUrl,
+  SysError,
+  enc,
+  notify,
+  trash,
+  restoreFromTrash,
+  emptyTrash,
+  TRASH,
+  walk,
+  download,
+  hotkeyName,
+  IMAGE_EXT,
+  MEDIA_EXT,
+  update
+};
+globalThis.WOrS = WOrS;
+var sdk_default = WOrS;
+
+// apps/files/files.js
+sdk_default.applyTheme("files");
+var $ = (id) => document.getElementById(id);
+var cwd = sdk_default.args.path || "/home/user";
+var selected = null;
+var history_ = [];
+sdk_default.onTrace((r) => {
+  $("status").textContent = `${r.method} ${r.path} -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`;
+});
+var PLACES = [
+  ["\u{1F3E0}", "Home", "/home/user"],
+  ["\u{1F5A5}\uFE0F", "Desktop", "/home/user/Desktop"],
+  ["\u{1F4C4}", "Documents", "/home/user/Documents"],
+  ["\u2B07\uFE0F", "Downloads", "/home/user/Downloads"],
+  ["\u{1F5BC}\uFE0F", "Pictures", "/home/user/Pictures"],
+  ["\u{1F3B5}", "Music", "/home/user/Music"],
+  ["\u{1F3AC}", "Videos", "/home/user/Videos"],
+  "-",
+  ["\u{1F680}", "Apps", "/apps"],
+  ["\u2699\uFE0F", "Config", "/etc"],
+  ["\u{1F4BD}", "Root", "/"],
+  "-",
+  ["\u{1F5D1}\uFE0F", "Trash", TRASH]
+];
+var ICONS = { dir: "\u{1F4C1}", wapp: "\u{1F680}", txt: "\u{1F4C4}", md: "\u{1F4C4}", css: "\u{1F3A8}", js: "\u{1F4DC}", json: "\u{1F9FE}", html: "\u{1F310}", png: "\u{1F5BC}\uFE0F", jpg: "\u{1F5BC}\uFE0F", jpeg: "\u{1F5BC}\uFE0F", gif: "\u{1F5BC}\uFE0F", svg: "\u{1F5BC}\uFE0F", webp: "\u{1F5BC}\uFE0F", mp3: "\u{1F3B5}", wav: "\u{1F3B5}", ogg: "\u{1F3B5}", flac: "\u{1F3B5}", m4a: "\u{1F3B5}", mp4: "\u{1F3AC}", webm: "\u{1F3AC}", mov: "\u{1F3AC}", zip: "\u{1F5DC}\uFE0F", pdf: "\u{1F4D5}" };
+var iconFor = (e) => e.type === "dir" ? ICONS.dir : ICONS[(e.name.split(".").pop() || "").toLowerCase()] || "\u{1F4C4}";
+var inTrash = () => cwd === TRASH;
+var full = (name) => norm(name, cwd);
+var fail = (e) => alert(`${e.status || ""} ${e.message}`);
+function renderPlaces() {
+  $("places").replaceChildren(...PLACES.map((p) => {
+    if (p === "-") {
+      const d = document.createElement("div");
+      d.className = "sep";
+      return d;
+    }
+    const b = document.createElement("button");
+    b.textContent = `${p[0]} ${p[1]}`;
+    b.title = p[2];
+    b.classList.toggle("active", cwd === p[2]);
+    b.onclick = () => nav(p[2]);
+    return b;
+  }));
+}
+async function nav(p, push = true) {
+  const target = norm(p, cwd);
+  try {
+    let list = await fs.list(target);
+    if (target === TRASH) list = list.filter((e) => e.name !== ".trashinfo.json");
+    if (push && target !== cwd) history_.push(cwd);
+    cwd = target;
+    selected = null;
+    document.body.classList.toggle("in-trash", inTrash());
+    render(list);
+    renderPlaces();
+    sdk_default.setTitle(`Files: ${cwd === TRASH ? "Trash" : cwd}`).catch(() => {
+    });
+  } catch (e) {
+    fail(e);
+  }
+  $("path").value = cwd;
+}
+function render(list) {
+  const grid = $("grid");
+  grid.replaceChildren();
+  if (!list.length) {
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.innerHTML = inTrash() ? "The Trash is empty. Clean." : "This folder is empty. It is also a JSON array: <code>[]</code><br><br>Drop files here to upload them.";
+    grid.append(d);
+  }
+  for (const e of list) {
+    const b = document.createElement("button");
+    b.className = "item";
+    b.type = "button";
+    b.innerHTML = '<span class="glyph"></span><span class="name"></span>';
+    const p = full(e.name);
+    if (e.type === "file" && sdk_default.IMAGE_EXT.test(e.name) && e.size < 4e6) {
+      const img = document.createElement("img");
+      img.src = fs.url(p);
+      img.alt = "";
+      img.loading = "lazy";
+      b.querySelector(".glyph").append(img);
+    } else b.querySelector(".glyph").textContent = iconFor(e);
+    b.querySelector(".name").textContent = e.name;
+    b.title = e.type === "dir" ? e.name : `${e.name}
+${sdk_default.fmtBytes(e.size)}
+${e.mime || ""}`;
+    b.addEventListener("click", () => select(e, b));
+    b.addEventListener("dblclick", () => openEntry(e));
+    b.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") openEntry(e);
+      if (ev.key === "Delete") del();
+      if (ev.key === "F2") rename();
+    });
+    b.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      select(e, b);
+      itemMenu(ev.clientX, ev.clientY, e);
+    });
+    grid.append(b);
+  }
+  updateButtons();
+}
+function select(e, el) {
+  document.querySelectorAll(".item.selected").forEach((x) => x.classList.remove("selected"));
+  selected = e;
+  el.classList.add("selected");
+  updateButtons();
+}
+function updateButtons() {
+  $("rename").disabled = $("delete").disabled = !selected;
+  $("download").disabled = !selected || selected.type !== "file";
+  $("restore").disabled = !selected;
+}
+async function openEntry(e) {
+  const p = full(e.name);
+  if (e.type === "dir") return nav(p);
+  if (inTrash()) return alert("Restore it from the Trash first.");
+  try {
+    await sdk_default.open(p);
+  } catch (err) {
+    fail(err);
+  }
+}
+async function del() {
+  if (!selected) return;
+  const p = full(selected.name);
+  if (inTrash()) {
+    if (!confirm(`Permanently delete ${selected.name}? This sends a DELETE and cannot be undone.`)) return;
+    await fs.rm(p, { recursive: true }).catch(fail);
+    const info = await fs.readJson(`${TRASH}/.trashinfo.json`).catch(() => ({}));
+    delete info[selected.name];
+    await fs.write(`${TRASH}/.trashinfo.json`, JSON.stringify(info, null, 2)).catch(() => {
+    });
+  } else {
+    try {
+      await sdk_default.trash(p);
+      $("status").textContent = `Moved ${selected.name} to the Trash (a MOVE request, not a DELETE).`;
+    } catch (e) {
+      fail(e);
+    }
+  }
+  nav(cwd, false);
+}
+async function rename() {
+  if (!selected) return;
+  const name = prompt("New name:", selected.name);
+  if (!name || name === selected.name) return;
+  await fs.move(full(selected.name), full(name)).catch(fail);
+  nav(cwd, false);
+}
+async function downloadSel(e = selected) {
+  if (!e || e.type !== "file") return;
+  sdk_default.download(await fs.readBlob(full(e.name)), e.name);
+}
+async function extract(p) {
+  const dir = p.replace(/\.zip$/i, "");
+  if (!confirm(`Extract ${p.split("/").pop()} into ${dir}/ ?`)) return;
+  try {
+    const entries = await sdk_default.unzip(await fs.readBlob(p));
+    for (const x of entries) await fs.write(`${dir}/${x.name}`, x.blob, { parents: true });
+    $("status").textContent = `Extracted ${entries.length} files into ${dir}`;
+    nav(cwd, false);
+  } catch (err) {
+    fail(err);
+  }
+}
+async function setWallpaper(p) {
+  let css = await fs.read("/etc/user.css").catch(() => "");
+  css = css.replace(/\/\* wors:wallpaper \*\/[\s\S]*?\/\* \/wors:wallpaper \*\/\n?/, "");
+  css += `/* wors:wallpaper */
+:root { --wors-bg: url("${fs.url(p)}") center / cover no-repeat, #111; }
+/* /wors:wallpaper */
+`;
+  await fs.write("/etc/user.css", css);
+  $("status").textContent = "Wallpaper set (it's a few lines in /etc/user.css).";
+}
+var ctx = null;
+function closeCtx() {
+  if (ctx) {
+    ctx.remove();
+    ctx = null;
+  }
+}
+function menu(x, y, items) {
+  closeCtx();
+  ctx = document.createElement("div");
+  ctx.className = "wors-context";
+  for (const it of items) {
+    if (it === "-") {
+      const s = document.createElement("div");
+      s.className = "wors-menu-sep";
+      ctx.append(s);
+      continue;
+    }
+    if (!it) continue;
+    const b = document.createElement("button");
+    b.className = "wors-menu-item";
+    b.type = "button";
+    b.innerHTML = '<span class="wors-menu-icon"></span><span class="wors-menu-label"></span>';
+    b.querySelector(".wors-menu-icon").textContent = it.icon || "";
+    b.querySelector(".wors-menu-label").textContent = it.label;
+    b.onclick = () => {
+      closeCtx();
+      Promise.resolve(it.action()).catch(fail);
+    };
+    ctx.append(b);
+  }
+  document.body.append(ctx);
+  const r = ctx.getBoundingClientRect();
+  ctx.style.left = Math.min(x, innerWidth - r.width - 4) + "px";
+  ctx.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
+}
+document.addEventListener("pointerdown", (e) => {
+  if (ctx && !ctx.contains(e.target)) closeCtx();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeCtx();
+});
+function itemMenu(x, y, e) {
+  const p = full(e.name);
+  if (inTrash()) {
+    return menu(x, y, [
+      { label: "Restore", icon: "\u21A9\uFE0F", action: async () => {
+        const to = await sdk_default.restoreFromTrash(e.name);
+        $("status").textContent = `Restored to ${to}`;
+        nav(cwd, false);
+      } },
+      { label: "Delete permanently", icon: "\u{1F525}", action: del }
+    ]);
+  }
+  const items = [{ label: "Open", icon: "\u25B6\uFE0F", action: () => openEntry(e) }];
+  if (e.type === "file") {
+    for (const [name, fn] of sdk_default.handlersFor(p)) items.push({ label: `Open with ${name}`, icon: "\u21AA\uFE0F", action: fn });
+    items.push("-");
+    if (/\.zip$/i.test(e.name)) items.push({ label: "Extract here", icon: "\u{1F5DC}\uFE0F", action: () => extract(p) });
+    if (/\.zip$/i.test(e.name)) items.push({ label: "Install as app", icon: "\u{1F680}", action: async () => install(e.name.replace(/\.zip$/i, ""), await sdk_default.unzip(await fs.readBlob(p))) });
+    if (sdk_default.IMAGE_EXT.test(e.name)) items.push({ label: "Set as wallpaper", icon: "\u{1F5BC}\uFE0F", action: () => setWallpaper(p) });
+    items.push({ label: "Download", icon: "\u2B07\uFE0F", action: () => downloadSel(e) });
+  } else {
+    items.push({ label: "Open in Terminal", icon: "\u{1F5A5}\uFE0F", action: () => sdk_default.run("terminal", { cwd: p }) });
+  }
+  items.push({ label: "Copy", icon: "\u{1F4CB}", action: async () => {
+    await fs.copy(p, full(e.name.replace(/(\.[^.]*)?$/, " copy$1")));
+    nav(cwd, false);
+  } });
+  items.push({ label: "Rename", icon: "\u270F\uFE0F", action: rename });
+  items.push({ label: "Move to Trash", icon: "\u{1F5D1}\uFE0F", action: del });
+  menu(x, y, items);
+}
+$("content").addEventListener("contextmenu", (e) => {
+  if (e.target.closest(".item")) return;
+  e.preventDefault();
+  if (inTrash()) return menu(e.clientX, e.clientY, [{ label: "Empty Trash", icon: "\u{1F525}", action: emptyTrash2 }]);
+  menu(e.clientX, e.clientY, [
+    { label: "New folder", icon: "\u{1F4C1}", action: () => $("newfolder").click() },
+    { label: "New file", icon: "\u{1F4DD}", action: () => $("newfile").click() },
+    { label: "Upload files\u2026", icon: "\u2B06\uFE0F", action: () => $("upload").click() },
+    { label: "Open Terminal here", icon: "\u{1F5A5}\uFE0F", action: () => sdk_default.run("terminal", { cwd }) },
+    { label: "Refresh", icon: "\u27F3", action: () => nav(cwd, false) }
+  ]);
+});
+async function emptyTrash2() {
+  if (!confirm("Permanently delete everything in the Trash?")) return;
+  await sdk_default.emptyTrash().catch(fail);
+  nav(cwd, false);
+}
+$("back").onclick = () => {
+  if (history_.length) nav(history_.pop(), false);
+};
+$("up").onclick = () => nav("..");
+$("go").onclick = () => nav($("path").value);
+$("path").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") nav($("path").value);
+});
+$("delete").onclick = del;
+$("rename").onclick = rename;
+$("download").onclick = () => downloadSel();
+$("empty").onclick = emptyTrash2;
+$("restore").onclick = async () => {
+  if (selected) {
+    const to = await sdk_default.restoreFromTrash(selected.name).catch(fail);
+    if (to) $("status").textContent = `Restored to ${to}`;
+    nav(cwd, false);
+  }
+};
+$("newfolder").onclick = async () => {
+  const name = prompt("Folder name:", "New folder");
+  if (!name) return;
+  await fs.mkdir(full(name)).catch(fail);
+  nav(cwd, false);
+};
+$("newfile").onclick = async () => {
+  const name = prompt("File name:", "untitled.txt");
+  if (!name) return;
+  try {
+    await fs.write(full(name), "");
+    await sdk_default.open(full(name));
+  } catch (e) {
+    fail(e);
+  }
+  nav(cwd, false);
+};
+async function uploadFiles(files) {
+  for (const f of files) {
+    try {
+      await fs.write(full(f.name), f);
+    } catch (e) {
+      alert(`${f.name}: ${e.status || ""} ${e.message}`);
+    }
+  }
+  nav(cwd, false);
+}
+$("upload").onclick = () => $("uploadInput").click();
+$("uploadInput").onchange = (e) => {
+  uploadFiles([...e.target.files]);
+  e.target.value = "";
+};
+$("install").onclick = () => {
+  const zip2 = confirm("Install a web app.\n\nOK: pick a .zip file\nCancel: pick a folder\n\nEither way it needs an index.html.");
+  (zip2 ? $("installZip") : $("installFolder")).click();
+};
+async function install(name, files) {
+  const appName = prompt("App name:", name);
+  if (!appName) return;
+  const bundled = !/--wapp-mode:\s*shared/.test(await fs.read("/etc/kernel.css").catch(() => ""));
+  $("status").textContent = `Installing ${appName} (${files.length} files)...`;
+  try {
+    const wapp = await sdk_default.installFiles(appName, files, { bundled });
+    $("status").textContent = `Installed ${appName} -> ${wapp}${bundled ? " (2.4 GB with its bundled WOrS)" : ""}`;
+    if (confirm(`${appName} is installed. Launch it now?`)) sdk_default.launch(wapp);
+  } catch (e) {
+    alert(`Install failed: ${e.message}`);
+  }
+}
+$("installFolder").onchange = (e) => {
+  const list = [...e.target.files];
+  e.target.value = "";
+  if (!list.length) return;
+  const files = list.map((f) => ({ name: f.webkitRelativePath || f.name, blob: f }));
+  install(files[0].name.split("/")[0], files);
+};
+$("installZip").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  try {
+    install(f.name.replace(/\.zip$/i, ""), await sdk_default.unzip(f));
+  } catch (err) {
+    alert(`Could not read zip: ${err.message}`);
+  }
+};
+var content = $("content");
+content.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  content.classList.add("drop");
+});
+content.addEventListener("dragleave", () => content.classList.remove("drop"));
+content.addEventListener("drop", (e) => {
+  e.preventDefault();
+  content.classList.remove("drop");
+  uploadFiles([...e.dataTransfer.files]);
+});
+sdk_default.on((m) => {
+  if (m.type !== "fs-change" || m.machine !== sdk_default.machine) return;
+  const touched = [m.path, m.to].filter(Boolean).some((p) => (p.slice(0, p.lastIndexOf("/")) || "/") === cwd);
+  if (touched) nav(cwd, false);
+});
+renderPlaces();
+nav(cwd, false).then(() => {
+  if (sdk_default.args.extract) extract(sdk_default.args.extract);
+});
+
+})().catch(error => console.error('WOrS application failed', error));

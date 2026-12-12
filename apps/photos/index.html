@@ -29,7 +29,7 @@
   <div class="stage" id="stage"><img id="img" alt=""><div class="empty" id="empty">No image open. Use Open…, or double-click an image in Files.</div></div>
   <div class="statusbar" id="status"></div>
   <input type="file" id="pick" accept="image/*" hidden>
-  <script type="module">
+  <script type="application/wors" data-bundle="../../runtime/dist/apps-photos-0.js">
     import W, { fs, norm } from '../../os/sdk.js';
     W.applyTheme('photos');
     const $ = (id) => document.getElementById(id);
@@ -99,5 +99,6 @@
     });
     if (path) load(path); else { $('img').hidden = true; }
   </script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
 </body>
 </html>

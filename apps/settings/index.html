@@ -27,6 +27,7 @@
       <button data-tab="appearance" class="active">🎨 Appearance</button>
       <button data-tab="kernel">🧠 Kernel</button>
       <button data-tab="storage">💾 Storage</button>
+      <button data-tab="updates">⬆️ Updates</button>
       <button data-tab="about">ℹ️ About</button>
     </nav>
 
@@ -74,6 +75,28 @@
       </div>
     </section>
 
+    <section id="updates">
+      <h2>Updates</h2>
+      <p>New versions of WOrS come from <a href="https://github.com/Elf-Lord-Games/wors/releases" target="_blank" rel="noopener">GitHub releases</a>. Checking is <code>GET /sys/update</code>, which answers <code>426 Upgrade Required</code> when there's something newer.</p>
+      <div id="updateInfo" class="mono">Not checked yet.</div>
+      <div class="row">
+        <button id="checkUpdate">Check now</button>
+        <button id="installUpdate" class="primary" hidden>Install update</button>
+        <button id="rebootUpdate" hidden>Reboot now</button>
+      </div>
+      <pre id="updateNotes" class="mono" hidden></pre>
+      <div class="row">
+        <label for="autoUpdate">Automatic updates</label>
+        <select id="autoUpdate">
+          <option value="notify">Tell me when there's an update</option>
+          <option value="install">Install updates, then tell me to reboot</option>
+          <option value="off">Off</option>
+        </select>
+        <span class="muted">Saved as <code>--auto-update</code> in <code>/etc/kernel.css</code>, because updates are configured in CSS.</span>
+      </div>
+      <p class="muted" id="updateHostNote"></p>
+    </section>
+
     <section id="about">
       <h2>About WOrS</h2>
       <p id="aboutText"></p>
@@ -83,6 +106,7 @@
       </div>
     </section>
   </div>
-  <script type="module" src="settings.js"></script>
+  <script type="application/wors" src="../../runtime/dist/apps-settings-0.js" data-source="settings.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
 </body>
 </html>

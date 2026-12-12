@@ -1,6 +1,7 @@
 /* wsh: the WOrS web shell. Every command is a pile of fetch() calls. */
 
 import W, { fs, proc, req, norm, VERSION } from '../../os/sdk.js';
+import { runARM } from '../../os/arm/run.js';
 
 W.applyTheme('terminal');
 
@@ -11,6 +12,10 @@ let showHttp = localStorage.getItem('wors-term-http') !== 'off';
 const hist = JSON.parse(localStorage.getItem('wors-term-history') || '[]');
 let histPos = hist.length;
 let busy = false;
+let armController = null;
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && e.key === 'c' && armController) { e.preventDefault(); armController.abort(); }
+});
 
 /* ---------------------------------------------------------------- output */
 
@@ -161,11 +166,7 @@ async function execLine(line) {
   for (let i = 0; i < stages.length; i++) {
     const [cmd, ...args] = stages[i];
     if (!cmd) return print('wsh: syntax error near |', 'term-err');
-    const fn = COMMANDS[cmd];
-    if (!fn) {
-      print(`wsh: ${cmd}: 404 Not Found (command not found). Try \`help\`.`, 'term-err');
-      return;
-    }
+    const fn = COMMANDS[cmd] || ((args, stdin, ctx) => execARMCommand(cmd, args, stdin, ctx));
     try {
       const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect });
       data = out === undefined || out === null ? '' : String(out);
@@ -189,6 +190,44 @@ async function execLine(line) {
 }
 
 /* -------------------------------------------------------------- commands */
+
+async function execARMCommand(command, args, stdin, ctx = {}) {
+  let path;
+  for (const candidate of command.includes('/') ? [P(command)] : [`/bin/${command}`, `/usr/bin/${command}`]) {
+    if ((await fs.stat(candidate))?.type === 'file') { path = candidate; break; }
+  }
+  if (!path) throw new Error(`${command}: command not found; try help`);
+  const bytes = new Uint8Array(await (await fs.readBlob(path)).arrayBuffer());
+  if (bytes.length < 4 || bytes[0] !== 127 || bytes[1] !== 69 || bytes[2] !== 76 || bytes[3] !== 70) throw new Error(`${path}: not an ARM Linux ELF executable`);
+  const process = await proc.spawn({ name: command.split('/').pop(), entry: `arm:${path}`, headless: true, architecture: 'armv4t' });
+  const controller = armController = new AbortController();
+  const off = W.on(message => { if (message.type === 'signal' && message.machine === W.machine && message.pid === process.pid) controller.abort(); });
+  let output = '';
+  const out = new TextDecoder(), err = new TextDecoder();
+  let outLine = null, errLine = null;
+  const stream = (text, stderr = false) => {
+    for (const [i, part] of text.split('\n').entries()) {
+      let line = stderr ? errLine : outLine;
+      if (!line) { line = print('', stderr ? 'term-err' : ''); if (stderr) errLine = line; else outLine = line; }
+      if (i) { line = print('', stderr ? 'term-err' : ''); if (stderr) errLine = line; else outLine = line; }
+      line.textContent += part;
+    }
+  };
+  try {
+    const result = await runARM(bytes, { fs, cwd, path, args, stdin: stdin || '', pid: process.pid, signal: controller.signal,
+      stdout: bytes => { const text = out.decode(bytes, { stream: true }); if (ctx.piped) output += text; else stream(text); },
+      stderr: bytes => stream(err.decode(bytes, { stream: true }), true) });
+    const tail = out.decode(); if (ctx.piped) output += tail; else if (tail) stream(tail);
+    const errTail = err.decode(); if (errTail) stream(errTail, true);
+    globalThis.lastExitCode = result.exitCode;
+    if (result.exitCode) print(`${command}: exited with status ${result.exitCode}`, 'term-dim');
+    if (result.unsupportedSyscalls.length) print(`ARM: unsupported Linux syscalls: ${result.unsupportedSyscalls.join(', ')} (returned ENOSYS)`, 'term-dim');
+    return ctx.piped ? output : '';
+  } finally {
+    off(); armController = null;
+    await proc.kill(process.pid).catch(() => {});
+  }
+}
 
 const flags = (args) => {
   const f = new Set(); const rest = [];
@@ -228,15 +267,19 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
+ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
+           ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
+           Pipes, redirects and Ctrl+C work.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
-           sudo <cmd>   http on|off   panic   reboot   shutdown   history   clear   exit
+           sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
 
 Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
 
 const COMMANDS = {
   help: () => HELP,
+  arm: ([path, ...args], stdin, ctx) => { if (!path) throw new Error('usage: arm <ELF path> [args...]'); return execARMCommand(P(path), args, stdin, ctx); },
   man: ([page]) => (page ? `No manual entry for ${page}. It's a web app: try clicking things until it works.` : 'What manual page do you want?'),
 
   async ls(args, stdin, ctx) {
@@ -539,6 +582,15 @@ const COMMANDS = {
   history: () => hist.map((h, i) => `${lpad(i + 1, 4)}  ${h}`).join('\n'),
   clear() { clear(); },
   async exit() { await W.exit(); },
+  async update([sub]) {
+    if (sub && sub !== 'check' && sub !== 'install') throw new Error('usage: update [check|install]');
+    const u = await W.update.check();
+    const lines = [`WOrS ${u.current} (${u.host}). Latest release: ${u.latest.tag}, ${u.latest.published ? u.latest.published.slice(0, 10) : 'unknown date'}.`];
+    if (!u.available) return lines.concat('You are up to date.').join('\n');
+    if (sub !== 'install') return lines.concat(`426 Upgrade Required. Run \`update install\` to install ${u.latest.tag}.`).join('\n');
+    const r = await W.update.install(u.latest.tag);
+    return lines.concat(r.note || 'Installed.', r.reboot ? 'Run `reboot` to start using it.' : '').filter(Boolean).join('\n');
+  },
   async notify(args) {
     if (!args.length) throw new Error('usage: notify <title> [body]');
     await W.notify(args[0], args.slice(1).join(' '));

@@ -6,7 +6,7 @@
  * worker), and errors are HTTP status codes.
  */
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.1';
 export const base = new URL('../', import.meta.url).href;
 const qs = new URLSearchParams(location.search);
 export const machine = ((qs.get('m') || 'main').toLowerCase().replace(/[^a-z0-9-]/g, '')) || 'main';
@@ -169,6 +169,7 @@ export const MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|
 /** Which apps can open a path, best first. */
 export function handlersFor(p) {
   const list = [];
+  if (/\.(elf|arm)$/i.test(p)) list.push(['ARM Linux executable', () => run('terminal', { run: 'arm ' + shellPath(p) })]);
   if (/\.wapp$/i.test(p)) list.push(['Launch', () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(['Photos', () => run('photos', { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(['Media Player', () => run('media', { path: p })]);
@@ -181,12 +182,17 @@ export function handlersFor(p) {
 }
 
 /** Open a path or URL with whatever makes sense. */
+const shellPath = path => path.replace(/([\s\\'"|>])/g, '\\$1');
 export async function open(target) {
   if (/^https?:\/\//i.test(target)) return run('browser', { url: target });
   const p = norm(target);
   const st = await fs.stat(p);
   if (!st) throw new Error(`404: ${p}: no such file or directory`);
   if (st.type === 'dir') return run('files', { path: p });
+  if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
+    const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
+    if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run('terminal', { run: 'arm ' + shellPath(p) });
+  }
   return handlersFor(p)[0][1]();
 }
 
@@ -450,10 +456,31 @@ export async function installUrl(appName, url, { icon = '🌍', bundled = true }
   return `/apps/${slug}.wapp`;
 }
 
+/* ------------------------------------------------------------- updates */
+
+// GET sys/update answers 426 Upgrade Required when there's a newer release.
+export const update = {
+  async check() {
+    const r = await req('GET', 'sys/update');
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req('POST', 'sys/update', { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally { sudo(false); }
+  },
+};
+
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
-  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT,
+  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, update,
 };
 globalThis.WOrS = WOrS;
 export default WOrS;

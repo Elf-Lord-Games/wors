@@ -88,6 +88,7 @@ async function boot() {
   document.body.dataset.machine = machine;
   if (KIOSK) document.body.classList.add('wors-kiosk');
   await line(`WOrS BIOS v${VERSION}  (c) ${new Date().getFullYear()} Elf Lord Studios`, 'wors-boot-title');
+  await line('JavaScript inception: WOrS → QuickJS → WebAssembly → browser', 'wors-boot-title');
   await line(`Detecting hardware: 1 x browser tab, ${navigator.hardwareConcurrency || '?'} x CPU core (borrowed), ${screen.width}x${screen.height} display`);
   if (!KIOSK && !NESTED) {
     try {
@@ -285,6 +286,33 @@ async function desktop() {
     localStorage.setItem('wors-welcomed', '1');
     if (!restored) W.open('/home/user/README.md').catch(() => {});
   }
+  if (!NESTED && machine === 'main') {
+    setTimeout(autoUpdate, 20000);
+    setInterval(autoUpdate, 24 * 3600 * 1000);
+  }
+}
+
+/* -------------------------------------------------------------- updates */
+
+// --auto-update in /etc/kernel.css: notify | install | off.
+async function autoUpdate() {
+  const policy = kernelVar('--auto-update', 'notify');
+  if (policy === 'off') return;
+  let u;
+  try { u = await W.update.check(); } catch { return; } // offline, or GitHub is having a day
+  if (!u.available) return;
+  const tag = u.latest.tag;
+  if (policy === 'install' && u.canInstall) {
+    if (localStorage.getItem('wors-update-installed') === tag) return;
+    try {
+      await W.update.install(tag); // the kernel announces it with a notification
+      localStorage.setItem('wors-update-installed', tag);
+    } catch (e) { toast(`Couldn't install WOrS ${tag}: ${e.message}`, 'wors-toast-error', 'Update failed'); }
+    return;
+  }
+  if (localStorage.getItem('wors-update-notified') === tag) return;
+  localStorage.setItem('wors-update-notified', tag);
+  toast(`WOrS ${tag} is out (you have ${u.current}). Open Settings > Updates to install it.`, '', '426 Upgrade Required');
 }
 
 /* ------------------------------------------------------- tray: net, power */
@@ -621,6 +649,7 @@ function saveGeom(w) {
 }
 
 function openWindow(p) {
+  if (p.headless) return;
   if (p.pid === 1 || wins.has(p.pid)) return;
   if (wins.size >= cssMs('--max-processes', 64)) {
     proc.kill(p.pid).catch(() => {});
@@ -964,6 +993,7 @@ Press any key to reboot.`;
 }
 
 window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu };
+if (typeof __publish === 'function') __publish(window.wors);
 
 boot().catch((e) => {
   if (e && e.message === 'halt') return;

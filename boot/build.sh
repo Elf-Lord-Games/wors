@@ -35,6 +35,8 @@ lb config \
 cat > config/package-lists/wors.list.chroot <<'EOF'
 live-boot
 live-config
+user-setup
+sudo
 live-config-systemd
 systemd-sysv
 linux-image-amd64
@@ -47,6 +49,7 @@ network-manager
 dbus-user-session
 libpam-systemd
 cage
+xwayland
 chromium
 python3
 pipewire
@@ -62,6 +65,7 @@ EOF
 mkdir -p config/includes.chroot/opt/wors config/includes.chroot/opt/wors-host
 rsync -a --delete \
   --exclude '.git' --exclude '.github' --exclude 'boot' --exclude 'out' --exclude '.claude' \
+  --exclude 'node_modules' --exclude '.cache' --exclude 'test-results' --exclude 'playwright-report' \
   "$SRC/" config/includes.chroot/opt/wors/
 install -m 0755 "$SRC/boot/host/wors-host.py" config/includes.chroot/opt/wors-host/wors-host.py
 install -D -m 0644 "$SRC/boot/host/wors-host.service" config/includes.chroot/etc/systemd/system/wors-host.service
@@ -99,6 +103,13 @@ cat > config/hooks/live/0100-wors.hook.chroot <<'EOF'
 set -e
 systemctl enable wors-host.service
 systemctl enable wors-diag.service
+# The account WOrS runs as. live-config only creates it when user-setup is
+# installed, so make it here and don't depend on that.
+id user >/dev/null 2>&1 || useradd -m -s /bin/bash -c WOrS user
+for g in audio video input render netdev; do
+  getent group "$g" >/dev/null && usermod -aG "$g" user
+done
+passwd -d user
 systemctl enable NetworkManager.service || true
 # Chromium policy: no first-run nags, no default-browser prompts.
 mkdir -p /etc/chromium/policies/managed

@@ -1,0 +1,1746 @@
+(async () => {
+// os/sdk.js
+var VERSION = "0.3.1";
+var base = new URL("../", globalThis.__worsSdkURL).href;
+var qs = new URLSearchParams(location.search);
+var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
+var pid = parseInt(qs.get("pid") || "0", 10) || null;
+var args = {};
+try {
+  args = JSON.parse(qs.get("args") || "{}");
+} catch {
+  args = {};
+}
+var prefix = base + (machine === "main" ? "" : `vm/${machine}/`);
+var enc = (p) => p.split("/").map(encodeURIComponent).join("/");
+var traceListeners = /* @__PURE__ */ new Set();
+function onTrace(fn) {
+  traceListeners.add(fn);
+  return () => traceListeners.delete(fn);
+}
+var sudoNext = false;
+function sudo(on2 = true) {
+  sudoNext = on2;
+}
+var SysError = class extends Error {
+  constructor(r, message) {
+    super(message);
+    this.status = r.status;
+    this.statusText = r.statusText;
+    this.response = r;
+  }
+};
+async function req(method, path, { body, headers = {} } = {}) {
+  const h2 = { ...headers };
+  let b = body;
+  if (b !== void 0 && b !== null && typeof b === "object" && !(b instanceof Blob) && !(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b) && !(b instanceof FormData)) {
+    b = JSON.stringify(b);
+    h2["Content-Type"] = h2["Content-Type"] || "application/json";
+  }
+  if (sudoNext) h2["X-WOrS-Sudo"] = "please";
+  const url = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
+  const t0 = performance.now();
+  let res;
+  try {
+    res = await fetch(url, { method, body: b, headers: h2, cache: "no-store" });
+  } catch (e) {
+    const r2 = { status: 0, statusText: "Network Error", ok: false, method, url, ms: performance.now() - t0, error: e };
+    traceListeners.forEach((fn) => fn(r2));
+    throw new SysError(r2, `${method} ${url}: ${e.message}`);
+  }
+  const blob = await res.blob();
+  const r = {
+    status: res.status,
+    statusText: res.statusText,
+    ok: res.ok,
+    method,
+    url,
+    path: url.startsWith(prefix) ? "/" + url.slice(prefix.length) : url,
+    ms: performance.now() - t0,
+    headers: res.headers,
+    blob,
+    text: () => blob.text(),
+    json: async () => JSON.parse(await blob.text())
+  };
+  traceListeners.forEach((fn) => fn(r));
+  return r;
+}
+async function errorMessage(r) {
+  try {
+    const j = await r.json();
+    if (j && j.error) return j.error;
+  } catch {
+  }
+  return `${r.status} ${r.statusText}`;
+}
+async function must(promise) {
+  const r = await promise;
+  if (!r.ok) throw new SysError(r, await errorMessage(r));
+  return r;
+}
+var fs = {
+  url: (p) => prefix + "fs" + enc(norm(p)),
+  async stat(p) {
+    const r = await req("HEAD", "fs" + enc(norm(p)));
+    if (!r.ok) return null;
+    return { type: r.headers.get("X-WOrS-Type") || "file", size: +(r.headers.get("Content-Length") || 0), mtime: r.headers.get("Last-Modified") };
+  },
+  async list(p) {
+    return (await must(req("GET", "fs" + enc(norm(p)), { headers: { Accept: "application/json" } }))).json();
+  },
+  async read(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).text();
+  },
+  async readBlob(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).blob;
+  },
+  async readJson(p) {
+    return JSON.parse(await fs.read(p));
+  },
+  async write(p, data, { parents = false } = {}) {
+    const headers = {};
+    if (parents) headers["X-WOrS-Parents"] = "1";
+    if (typeof data === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
+    return must(req("PUT", "fs" + enc(norm(p)), { body: data instanceof Blob || typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data, null, 2), headers }));
+  },
+  async mkdir(p, { parents = false } = {}) {
+    return must(req("MKCOL", "fs" + enc(norm(p)), { headers: parents ? { "X-WOrS-Parents": "1" } : {} }));
+  },
+  async rm(p, { recursive = false } = {}) {
+    return must(req("DELETE", "fs" + enc(norm(p)), { headers: recursive ? { Depth: "infinity" } : {} }));
+  },
+  async move(from, to) {
+    return must(req("MOVE", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async copy(from, to) {
+    return must(req("COPY", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async exists(p) {
+    return !!await fs.stat(p);
+  }
+};
+function norm(p, cwd = "/") {
+  const parts = [];
+  const full = (p || "").startsWith("/") ? p : cwd + "/" + (p || "");
+  for (const s of full.replace(/^~(?=\/|$)/, "/home/user").split("/")) {
+    if (!s || s === ".") continue;
+    if (s === "..") parts.pop();
+    else parts.push(s);
+  }
+  return "/" + parts.join("/");
+}
+var proc = {
+  async list() {
+    return (await must(req("GET", "sys/proc"))).json();
+  },
+  async get(p) {
+    return (await must(req("GET", `sys/proc/${p}`))).json();
+  },
+  async spawn(spec) {
+    return (await must(req("POST", "sys/proc", { body: { ppid: pid || 1, ...spec } }))).json();
+  },
+  async kill(p, signal = "TERM") {
+    return (await must(req("DELETE", `sys/proc/${p}?signal=${encodeURIComponent(signal)}`))).json();
+  },
+  async update(p, patch) {
+    return (await must(req("PATCH", `sys/proc/${p}`, { body: patch }))).json();
+  }
+};
+async function setTitle(title) {
+  if (pid) await proc.update(pid, { title });
+  document.title = title;
+}
+async function exit() {
+  if (pid) await proc.kill(pid, "TERM").catch(() => {
+  });
+}
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf)$/i;
+async function launch(wappPath, extra = {}) {
+  const w = await fs.readJson(wappPath);
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+}
+var SYSTEM = {
+  terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
+  files: { name: "Files", icon: "\u{1F4C1}", entry: "apps/files/index.html" },
+  notepad: { name: "Notepad", icon: "\u{1F4DD}", entry: "apps/notepad/index.html" },
+  browser: { name: "Browser", icon: "\u{1F310}", entry: "apps/browser/index.html" },
+  taskmgr: { name: "Task Manager", icon: "\u{1F4CA}", entry: "apps/taskmgr/index.html" },
+  settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
+  photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
+  media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" }
+};
+function run(app, a = {}) {
+  const s = SYSTEM[app];
+  if (!s) throw new Error(`no such system app: ${app}`);
+  return proc.spawn({ ...s, title: s.name, args: a });
+}
+var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
+function handlersFor(p) {
+  const list = [];
+  if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
+  if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
+  if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
+  if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (TEXT_EXT.test(p) || !list.length) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
+  return list;
+}
+var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+async function open(target) {
+  if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
+  const p = norm(target);
+  const st = await fs.stat(p);
+  if (!st) throw new Error(`404: ${p}: no such file or directory`);
+  if (st.type === "dir") return run("files", { path: p });
+  if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
+    const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
+    if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+  }
+  return handlersFor(p)[0][1]();
+}
+async function notify(title, body = "", icon = "\u{1F514}") {
+  return req("POST", "sys/notify", { body: { title, body, icon } });
+}
+var TRASH = "/home/user/.Trash";
+var TRASH_INFO = `${TRASH}/.trashinfo.json`;
+async function trashInfo() {
+  try {
+    return await fs.readJson(TRASH_INFO);
+  } catch {
+    return {};
+  }
+}
+async function trash(p) {
+  p = norm(p);
+  if (p === TRASH || p.startsWith(TRASH + "/")) return fs.rm(p, { recursive: true });
+  if (!await fs.exists(TRASH)) await fs.mkdir(TRASH, { parents: true });
+  const base_ = p.split("/").pop();
+  let name = base_;
+  for (let i = 2; await fs.exists(`${TRASH}/${name}`); i++) name = `${base_} (${i})`;
+  await fs.move(p, `${TRASH}/${name}`);
+  const info = await trashInfo();
+  info[name] = { from: p, deleted: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return name;
+}
+async function restoreFromTrash(name) {
+  const info = await trashInfo();
+  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const parent = to.slice(0, to.lastIndexOf("/")) || "/";
+  if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
+  await fs.move(`${TRASH}/${name}`, to);
+  delete info[name];
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return to;
+}
+async function emptyTrash() {
+  for (const e of await fs.list(TRASH).catch(() => [])) await fs.rm(`${TRASH}/${e.name}`, { recursive: true });
+}
+async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = false } = {}) {
+  const out = [];
+  async function go(d, depth) {
+    let list;
+    try {
+      list = await fs.list(d);
+    } catch {
+      return;
+    }
+    for (const e of list) {
+      if (skipHidden && e.name.startsWith(".")) continue;
+      const p = d === "/" ? "/" + e.name : `${d}/${e.name}`;
+      if (e.type === "dir") {
+        if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
+        if (depth < maxDepth) await go(p, depth + 1);
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+    }
+  }
+  await go(norm(dir), 0);
+  return out;
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+var handlers = /* @__PURE__ */ new Set();
+function on(fn) {
+  handlers.add(fn);
+  return () => handlers.delete(fn);
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const msg = e.data;
+    if (!msg || !msg.wors) return;
+    handlers.forEach((fn) => fn(msg));
+  });
+  navigator.serviceWorker.startMessages();
+}
+function applyTheme(appName) {
+  if (appName) document.body.dataset.app = appName;
+  document.body.classList.add("wors-app");
+  let link = document.getElementById("wors-user-css");
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.id = "wors-user-css";
+    document.head.appendChild(link);
+  }
+  const reload = () => {
+    link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
+  };
+  reload();
+  on((m) => {
+    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+  });
+  on((m) => {
+    if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
+  });
+  forwardHotkeys();
+}
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do {
+    n /= 1024;
+    i++;
+  } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
+}
+var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+async function unzip(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 101010256) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("not a zip file");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const out = [];
+  const td = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
+    const method = dv.getUint16(off + 10, true);
+    const csize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const local = dv.getUint32(off + 42, true);
+    const name = td.decode(buf.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/")) continue;
+    const lNameLen = dv.getUint16(local + 26, true);
+    const lExtraLen = dv.getUint16(local + 28, true);
+    const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    out.push({ name, blob: new Blob([bytes]) });
+  }
+  return out;
+}
+var CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 4294967295;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+  return (c ^ 4294967295) >>> 0;
+}
+async function zip(files) {
+  const te = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const crc = crc32(data);
+    let comp = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    let method = 8;
+    if (comp.length >= data.length) {
+      comp = data;
+      method = 0;
+    }
+    const name = te.encode(f.name);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 67324752, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 2048, true);
+    lh.setUint16(8, method, true);
+    lh.setUint16(10, 0, true);
+    lh.setUint16(12, 33, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true);
+    lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, comp);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 33639248, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 2048, true);
+    ch.setUint16(10, method, true);
+    ch.setUint16(12, 0, true);
+    ch.setUint16(14, 33, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, comp.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 101010256, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+function hotkeyName(e) {
+  if (e.ctrlKey && e.code === "Space") return "launcher";
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files" }[e.code] || null;
+}
+function forwardHotkeys() {
+  if (window.parent === window) return;
+  document.addEventListener("keydown", (e) => {
+    const name = hotkeyName(e);
+    if (!name) return;
+    try {
+      if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } catch {
+    }
+  }, true);
+}
+async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true } = {}) {
+  const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const names = files.map((f) => f.name.replace(/^\/+/, ""));
+  const tops = new Set(names.map((n) => n.split("/")[0]));
+  let strip = "";
+  if (tops.size === 1 && names.every((n) => n.includes("/"))) strip = [...tops][0] + "/";
+  const rel = files.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
+  const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
+  if (!index) throw new Error("no index.html found: a web app needs one");
+  const root = `/apps/${slug2}`;
+  if (await fs.exists(root)) await fs.rm(root, { recursive: true });
+  for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
+  const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
+  const wapp = {
+    name: appName,
+    icon,
+    entry: `fs:${root}/${index.path}`,
+    bundled,
+    size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
+    installed: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug2}.wapp`;
+}
+async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } = {}) {
+  const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const wapp = { name: appName, icon, entry: url, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug2}.wapp`;
+}
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
+var WOrS = {
+  VERSION,
+  base,
+  machine,
+  pid,
+  args,
+  prefix,
+  req,
+  fs,
+  proc,
+  norm,
+  run,
+  open,
+  launch,
+  handlersFor,
+  on,
+  onTrace,
+  sudo,
+  setTitle,
+  exit,
+  applyTheme,
+  fmtBytes,
+  esc,
+  unzip,
+  zip,
+  installFiles,
+  installUrl,
+  SysError,
+  enc,
+  notify,
+  trash,
+  restoreFromTrash,
+  emptyTrash,
+  TRASH,
+  walk,
+  download,
+  hotkeyName,
+  IMAGE_EXT,
+  MEDIA_EXT,
+  update
+};
+globalThis.WOrS = WOrS;
+var sdk_default = WOrS;
+
+// os/wm.js
+var qs2 = new URLSearchParams(location.search);
+var KIOSK = qs2.get("kiosk");
+var KIOSK_TITLE = qs2.get("title") || "App";
+var NESTED = window.top !== window;
+var SESSION_FILE = "/var/lib/session.json";
+var DESKTOP_DIR = "/home/user/Desktop";
+var HOST = null;
+var $ = (sel, root = document) => root.querySelector(sel);
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === void 0 || v === null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== void 0 && kid !== false) el.append(kid);
+  return el;
+}
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+var kernelVar = (name, fallback = "") => getComputedStyle(document.documentElement).getPropertyValue(name).trim().replace(/^["']|["']$/g, "") || fallback;
+function cssMs(name, fallback) {
+  const v = kernelVar(name);
+  const m = v.match(/^([\d.]+)\s*(ms|s)?$/);
+  if (!m) return fallback;
+  const n = parseFloat(m[1]) * (m[2] === "s" ? 1e3 : 1);
+  return Math.max(50, n || fallback);
+}
+function debounce(fn, ms) {
+  let t;
+  return (...a) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...a), ms);
+  };
+}
+var bootEl = $("#wors-boot");
+var fastBoot = !!qs2.get("code") || KIOSK !== null || sessionStorage.getItem("wors-fastboot") === "1";
+sessionStorage.removeItem("wors-fastboot");
+var skipBoot = () => {
+  fastBoot = true;
+};
+addEventListener("keydown", skipBoot, { once: true });
+addEventListener("pointerdown", skipBoot, { once: true });
+async function line(text, cls = "") {
+  const d = h("div", { class: `wors-boot-line ${cls}` }, text);
+  bootEl.append(d);
+  bootEl.scrollTop = bootEl.scrollHeight;
+  if (!fastBoot) await sleep(90 + Math.random() * 120);
+  return d;
+}
+async function step(text, fn) {
+  const d = await line(text + " ... ");
+  try {
+    const r = await fn();
+    d.append(h("span", { class: "wors-boot-ok" }, "[  OK  ]"));
+    return r;
+  } catch (e) {
+    d.append(h("span", { class: "wors-boot-fail" }, "[FAILED]"));
+    await line(String(e && e.message ? e.message : e), "wors-boot-error");
+    throw e;
+  }
+}
+function loadCss(id, path) {
+  return new Promise((resolve) => {
+    let link = document.getElementById(id);
+    if (!link) {
+      link = h("link", { rel: "stylesheet", id });
+      document.head.append(link);
+    }
+    link.onload = () => resolve(true);
+    link.onerror = () => resolve(false);
+    link.href = fs.url(path) + "?t=" + Date.now();
+  });
+}
+async function boot() {
+  document.body.dataset.machine = machine;
+  if (KIOSK) document.body.classList.add("wors-kiosk");
+  await line(`WOrS BIOS v${VERSION}  (c) ${(/* @__PURE__ */ new Date()).getFullYear()} Elf Lord Studios`, "wors-boot-title");
+  await line("JavaScript inception: WOrS \u2192 QuickJS \u2192 WebAssembly \u2192 browser", "wors-boot-title");
+  await line(`Detecting hardware: 1 x browser tab, ${navigator.hardwareConcurrency || "?"} x CPU core (borrowed), ${screen.width}x${screen.height} display`);
+  if (!KIOSK && !NESTED) {
+    try {
+      const r = await fetch(base + "_host/info", { headers: { "X-WOrS-Host": "1" }, cache: "no-store" });
+      if (r.ok && (r.headers.get("content-type") || "").includes("json")) HOST = await r.json();
+    } catch {
+    }
+    await line(HOST ? `Probing for bare metal: found ${HOST.name || "a real computer"}. WOrS is your actual operating system now. Condolences.` : "Probing for bare metal: none found. Running in a browser tab, as nature intended.");
+    if (HOST) document.body.classList.add("wors-bare-metal");
+  }
+  if (KIOSK) {
+    await step(`Unpacking bundled copy of WOrS ${VERSION} for "${KIOSK_TITLE}" (2.4 GB)`, () => sleep(fastBoot ? 0 : 300));
+  }
+  if (!("serviceWorker" in navigator)) {
+    await line("FATAL: this browser has no service workers, so WOrS has no kernel. Try a newer browser, or a non-private window.", "wors-boot-error");
+    return;
+  }
+  await step("Loading kernel /sw.js (service worker)", async () => {
+    const reg = await navigator.serviceWorker.register(base + "sw.js", { scope: base });
+    reg.update().catch(() => {
+    });
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((r) => {
+        navigator.serviceWorker.addEventListener("controllerchange", r, { once: true });
+        setTimeout(r, 4e3);
+      });
+    }
+    if (!navigator.serviceWorker.controller) throw new Error("kernel did not take control of this tab; rebooting");
+  }).catch(async () => {
+    if (!sessionStorage.getItem("wors-reloaded-twice")) {
+      sessionStorage.setItem("wors-reloaded-twice", "1");
+      await sleep(600);
+      location.reload();
+    }
+    throw new Error("halt");
+  });
+  sessionStorage.removeItem("wors-reloaded-twice");
+  await step(`Mounting / (IndexedDB) on machine "${machine}"`, async () => {
+    const r = await req("POST", "sys/boot", { body: { kiosk: !!KIOSK } });
+    if (!r.ok) throw new Error(`POST /sys/boot -> ${r.status} ${r.statusText}`);
+  });
+  await step("Applying /etc/kernel.css", () => loadCss("wors-kernel-css", "/etc/kernel.css"));
+  await step("Applying /etc/user.css", () => loadCss("wors-user-css", "/etc/user.css"));
+  await step("Synchronising clock via GET /sys/time", async () => (await req("GET", "sys/time")).json());
+  await step("Starting init (pid 1)", () => sleep(fastBoot ? 0 : 150));
+  if (!fastBoot) await sleep(400);
+  if (KIOSK) return desktop();
+  return login();
+}
+var TOKEN_KEY = "wors-oauth-token";
+async function login() {
+  const code = qs2.get("code");
+  if (code) {
+    const state = qs2.get("state");
+    const expected = sessionStorage.getItem("wors-oauth-state");
+    const clean = new URL(location.href);
+    ["code", "state"].forEach((k) => clean.searchParams.delete(k));
+    history.replaceState(null, "", clean.href);
+    if (state && state === expected) {
+      await step("Exchanging OAuth authorization code via POST /sys/oauth/token", async () => {
+        const r = await req("POST", "sys/oauth/token", { body: { code, scope: "fs proc soul" } });
+        const j = await r.json();
+        localStorage.setItem(TOKEN_KEY, j.access_token);
+      });
+    }
+  }
+  if (localStorage.getItem(TOKEN_KEY)) return desktop();
+  bootEl.remove();
+  const btn = h("button", { class: "wors-login-button", type: "button" }, h("span", { class: "wors-login-button-logo" }, "W"), "Sign in with WOrS");
+  btn.addEventListener("click", () => {
+    const state = Math.random().toString(36).slice(2);
+    sessionStorage.setItem("wors-oauth-state", state);
+    const u = new URL("os/oauth.html", base);
+    u.searchParams.set("client_id", "wors-desktop");
+    u.searchParams.set("response_type", "code");
+    u.searchParams.set("scope", "fs proc soul");
+    u.searchParams.set("state", state);
+    u.searchParams.set("redirect_uri", location.href);
+    location.href = u.href;
+  });
+  document.body.append(h(
+    "div",
+    { class: "wors-login" },
+    h(
+      "div",
+      { class: "wors-login-card" },
+      h("div", { class: "wors-login-avatar" }, "\u{1F464}"),
+      h("div", { class: "wors-login-user" }, "user"),
+      btn,
+      h("div", { class: "wors-login-fineprint" }, "Single sign-on for your own computer, powered by OAuth 2.0.")
+    )
+  ));
+  btn.focus();
+}
+var iconsEl;
+var windowsEl;
+var tasksEl;
+var clockEl;
+var menuEl;
+var procTableEl;
+var toastsEl;
+var snapEl;
+var netEl;
+var battEl;
+var ctxEl = null;
+var wins = /* @__PURE__ */ new Map();
+var zTop = 10;
+var cascade = 0;
+var apps = [];
+var deskFiles = [];
+var shuttingDown = false;
+function toast(msg, cls = "", title = "") {
+  if (!toastsEl) return;
+  const t = h("div", { class: `wors-toast ${cls}` }, title ? h("div", { class: "wors-toast-title" }, title) : null, h("div", { class: "wors-toast-body" }, msg));
+  toastsEl.append(t);
+  setTimeout(() => t.classList.add("wors-toast-out"), 4600);
+  setTimeout(() => t.remove(), 5200);
+}
+async function desktop() {
+  bootEl.remove();
+  document.body.classList.add("wors-booted");
+  iconsEl = h("div", { class: "wors-icons", role: "list" });
+  windowsEl = h("div", { class: "wors-windows" });
+  snapEl = h("div", { class: "wors-snap-preview", hidden: true });
+  const desk = h("div", { id: "wors-desktop", class: "wors-desktop" }, iconsEl, windowsEl, snapEl);
+  desk.addEventListener("pointerdown", (e) => {
+    if (e.target === desk || e.target === iconsEl) {
+      closeMenu();
+      document.querySelectorAll(".wors-icon.wors-selected").forEach((x) => x.classList.remove("wors-selected"));
+    }
+  });
+  desk.addEventListener("contextmenu", (e) => {
+    if (e.target !== desk && e.target !== iconsEl && e.target !== windowsEl) return;
+    e.preventDefault();
+    desktopMenu(e.clientX, e.clientY);
+  });
+  desk.addEventListener("dragover", (e) => {
+    if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) {
+      e.preventDefault();
+      desk.classList.add("wors-drop");
+    }
+  });
+  desk.addEventListener("dragleave", (e) => {
+    if (e.target === desk || e.target === iconsEl) desk.classList.remove("wors-drop");
+  });
+  desk.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    desk.classList.remove("wors-drop");
+    const files = [...e.dataTransfer ? e.dataTransfer.files : []];
+    for (const f of files) {
+      try {
+        await fs.write(`${DESKTOP_DIR}/${f.name}`, f, { parents: true });
+      } catch (err) {
+        toast(`${f.name}: ${err.status || ""} ${err.message}`, "wors-toast-error");
+      }
+    }
+    if (files.length) toast(`Uploaded ${files.length} file${files.length > 1 ? "s" : ""} to the Desktop via PUT.`);
+  });
+  const startBtn = h("button", { class: "wors-start", type: "button", "aria-haspopup": "menu", title: "Start (Ctrl+Space)" }, h("span", { class: "wors-start-logo" }, "W"), h("span", { class: "wors-start-label" }, "WOrS"));
+  startBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleMenu();
+  });
+  tasksEl = h("div", { class: "wors-tasks" });
+  clockEl = h("button", { class: "wors-clock", type: "button", title: "GET /sys/time" }, "--:--");
+  clockEl.addEventListener("click", () => toast((/* @__PURE__ */ new Date()).toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" }), "", "Today"));
+  netEl = h("span", { class: "wors-tray-net", title: "" });
+  battEl = h("span", { class: "wors-tray-battery", hidden: true });
+  const taskbar = h(
+    "div",
+    { class: "wors-taskbar", role: "toolbar" },
+    startBtn,
+    tasksEl,
+    h("div", { class: "wors-tray" }, netEl, battEl, h("span", { class: "wors-tray-kernel", title: `Kernel ${VERSION}, machine "${machine}"${HOST ? ", on bare metal" : ""}` }, machine === "main" ? "\u{1F9E0}" : "\u{1F4E6}"), clockEl)
+  );
+  taskbar.addEventListener("contextmenu", (e) => {
+    if (e.target === taskbar || e.target === tasksEl) {
+      e.preventDefault();
+      taskbarMenu(e.clientX, e.clientY);
+    }
+  });
+  menuEl = h("div", { class: "wors-menu", role: "menu", hidden: true });
+  procTableEl = h(
+    "div",
+    { id: "wors-proctable", class: "wors-proctable", "aria-hidden": "true" },
+    h("div", { class: "process", "data-pid": "1", "data-name": "init" }, "init")
+  );
+  toastsEl = h("div", { class: "wors-toasts", "aria-live": "polite" });
+  document.body.append(desk, taskbar, menuEl, procTableEl, toastsEl);
+  document.addEventListener("pointerdown", (e) => {
+    if (!menuEl.contains(e.target) && !startBtn.contains(e.target)) closeMenu();
+    if (ctxEl && !ctxEl.contains(e.target)) closeCtx();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeMenu();
+      closeCtx();
+    }
+    const name = hotkeyName(e);
+    if (name && hotkey(name)) e.preventDefault();
+  });
+  sdk_default.on(onKernelMessage);
+  window.addEventListener("blur", () => setTimeout(() => {
+    const a = document.activeElement;
+    if (a && a.tagName === "IFRAME") {
+      const w = a.closest(".wors-window");
+      if (w) focusWin(+w.dataset.pid);
+    }
+  }));
+  window.addEventListener("beforeunload", (e) => {
+    if (!shuttingDown && !NESTED && !HOST && wins.size > 0) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+  window.addEventListener("resize", debounce(() => {
+    for (const [, w] of wins) clampToScreen(w.el);
+  }, 150));
+  tick();
+  schedule();
+  trayStatus();
+  if (KIOSK) {
+    await proc.spawn({ name: KIOSK_TITLE, title: KIOSK_TITLE, entry: KIOSK, icon: "\u{1F4E6}" });
+    return;
+  }
+  await refreshApps();
+  await refreshDesktopFiles();
+  const restored = await restoreSession();
+  if (kernelVar("--wapp-mode") === "shared") {
+    toast("Shared kernel mode is on. Apps will share one copy of WOrS. This is efficient, sensible, and not the WOrS way.");
+  }
+  if (!localStorage.getItem("wors-welcomed")) {
+    localStorage.setItem("wors-welcomed", "1");
+    if (!restored) sdk_default.open("/home/user/README.md").catch(() => {
+    });
+  }
+  if (!NESTED && machine === "main") {
+    setTimeout(autoUpdate, 2e4);
+    setInterval(autoUpdate, 24 * 3600 * 1e3);
+  }
+}
+async function autoUpdate() {
+  const policy = kernelVar("--auto-update", "notify");
+  if (policy === "off") return;
+  let u;
+  try {
+    u = await sdk_default.update.check();
+  } catch {
+    return;
+  }
+  if (!u.available) return;
+  const tag = u.latest.tag;
+  if (policy === "install" && u.canInstall) {
+    if (localStorage.getItem("wors-update-installed") === tag) return;
+    try {
+      await sdk_default.update.install(tag);
+      localStorage.setItem("wors-update-installed", tag);
+    } catch (e) {
+      toast(`Couldn't install WOrS ${tag}: ${e.message}`, "wors-toast-error", "Update failed");
+    }
+    return;
+  }
+  if (localStorage.getItem("wors-update-notified") === tag) return;
+  localStorage.setItem("wors-update-notified", tag);
+  toast(`WOrS ${tag} is out (you have ${u.current}). Open Settings > Updates to install it.`, "", "426 Upgrade Required");
+}
+async function trayStatus() {
+  const net = () => {
+    netEl.textContent = navigator.onLine ? "\u{1F4F6}" : "\u{1F6AB}";
+    netEl.title = navigator.onLine ? "Online. The OS works offline too, apart from the internet." : "Offline. Your OS still works; the internet doesn't.";
+  };
+  net();
+  addEventListener("online", () => {
+    net();
+    toast("Back online.");
+  });
+  addEventListener("offline", () => {
+    net();
+    toast("You are offline. WOrS keeps running: the kernel is local.");
+  });
+  if (navigator.getBattery) {
+    try {
+      const b = await navigator.getBattery();
+      const upd = () => {
+        const pct = Math.round(b.level * 100);
+        battEl.hidden = b.charging && pct === 100 && !HOST;
+        battEl.textContent = `${b.charging ? "\u26A1" : "\u{1F50B}"}${pct}%`;
+        battEl.title = `Battery ${pct}% (navigator.getBattery())`;
+      };
+      upd();
+      b.addEventListener("levelchange", upd);
+      b.addEventListener("chargingchange", upd);
+    } catch {
+    }
+  }
+}
+async function refreshApps() {
+  let entries = [];
+  try {
+    entries = await fs.list("/apps");
+  } catch {
+    entries = [];
+  }
+  const loaded = [];
+  for (const e of entries) {
+    if (e.type !== "file" || !e.name.endsWith(".wapp")) continue;
+    try {
+      loaded.push({ path: `/apps/${e.name}`, ...await fs.readJson(`/apps/${e.name}`) });
+    } catch {
+    }
+  }
+  const order = ["Files", "Terminal", "Browser", "App Store", "Notepad", "Photos", "Media Player", "Task Manager", "Settings"];
+  loaded.sort((a, b) => {
+    const ia = order.indexOf(a.name), ib = order.indexOf(b.name);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.name.localeCompare(b.name);
+  });
+  apps = loaded;
+  renderIcons();
+}
+async function refreshDesktopFiles() {
+  try {
+    deskFiles = (await fs.list(DESKTOP_DIR)).filter((e) => !e.name.startsWith("."));
+  } catch {
+    deskFiles = [];
+  }
+  renderIcons();
+}
+var FILE_ICONS = { dir: "\u{1F4C1}", wapp: "\u{1F680}", txt: "\u{1F4C4}", md: "\u{1F4C4}", css: "\u{1F3A8}", js: "\u{1F4DC}", json: "\u{1F9FE}", html: "\u{1F310}", png: "\u{1F5BC}\uFE0F", jpg: "\u{1F5BC}\uFE0F", jpeg: "\u{1F5BC}\uFE0F", gif: "\u{1F5BC}\uFE0F", svg: "\u{1F5BC}\uFE0F", webp: "\u{1F5BC}\uFE0F", mp3: "\u{1F3B5}", wav: "\u{1F3B5}", ogg: "\u{1F3B5}", flac: "\u{1F3B5}", m4a: "\u{1F3B5}", mp4: "\u{1F3AC}", webm: "\u{1F3AC}", mov: "\u{1F3AC}", zip: "\u{1F5DC}\uFE0F", pdf: "\u{1F4D5}" };
+function iconButton({ glyph, label, title, dataApp, open: open2, menu }) {
+  const b = h(
+    "button",
+    { class: "wors-icon", type: "button", role: "listitem", "data-app": dataApp, title },
+    h("span", { class: "wors-icon-glyph" }, glyph),
+    h("span", { class: "wors-icon-label" }, label)
+  );
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".wors-icon.wors-selected").forEach((x) => x.classList.remove("wors-selected"));
+    b.classList.add("wors-selected");
+  });
+  b.addEventListener("dblclick", open2);
+  b.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") open2();
+  });
+  b.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    b.click();
+    contextMenu(e.clientX, e.clientY, menu());
+  });
+  return b;
+}
+function renderIcons() {
+  if (!iconsEl) return;
+  const appIcons = apps.map((a) => iconButton({
+    glyph: a.icon || "\u{1F5D4}",
+    label: a.name,
+    dataApp: slug(a.name),
+    title: `${a.name}${a.bundled ? " (bundles its own WOrS, " + (a.size || "2.4 GB") + ")" : ""}`,
+    open: () => launchApp(a),
+    menu: () => [
+      { label: "Open", icon: "\u25B6\uFE0F", action: () => launchApp(a) },
+      { label: a.bundled ? "Open with the shared kernel" : "Open", icon: "\u{1F9E0}", action: () => sdk_default.launch(a.path, { bundled: false }), hidden: !a.bundled },
+      "-",
+      { label: "Show .wapp file", icon: "\u{1F9FE}", action: () => sdk_default.run("notepad", { path: a.path }) },
+      { label: a.system ? "Uninstall (system app)" : "Uninstall", icon: "\u{1F5D1}\uFE0F", disabled: !!a.system, action: () => uninstall(a) }
+    ]
+  }));
+  const fileIcons = deskFiles.map((e) => {
+    const p = `${DESKTOP_DIR}/${e.name}`;
+    const ext = (e.name.split(".").pop() || "").toLowerCase();
+    return iconButton({
+      glyph: e.type === "dir" ? FILE_ICONS.dir : FILE_ICONS[ext] || "\u{1F4C4}",
+      label: e.name,
+      dataApp: "file",
+      title: e.type === "dir" ? e.name : `${e.name}
+${sdk_default.fmtBytes(e.size)}`,
+      open: () => sdk_default.open(p).catch((err) => toast(err.message, "wors-toast-error")),
+      menu: () => [
+        { label: "Open", icon: "\u25B6\uFE0F", action: () => sdk_default.open(p) },
+        ...e.type === "file" ? sdk_default.handlersFor(p).map(([n, fn]) => ({ label: `Open with ${n}`, icon: "\u21AA\uFE0F", action: fn })) : [],
+        ...e.type === "file" && sdk_default.IMAGE_EXT.test(p) ? [{ label: "Set as wallpaper", icon: "\u{1F5BC}\uFE0F", action: () => setWallpaper(p) }] : [],
+        "-",
+        { label: "Rename\u2026", icon: "\u270F\uFE0F", action: async () => {
+          const n = prompt("New name:", e.name);
+          if (n && n !== e.name) await fs.move(p, `${DESKTOP_DIR}/${n}`).catch((err) => toast(err.message, "wors-toast-error"));
+        } },
+        { label: "Move to Trash", icon: "\u{1F5D1}\uFE0F", action: () => sdk_default.trash(p).catch((err) => toast(err.message, "wors-toast-error")) }
+      ]
+    });
+  });
+  const trashIcon = iconButton({
+    glyph: "\u{1F5D1}\uFE0F",
+    label: "Trash",
+    dataApp: "trash",
+    title: "Trash (a folder: /home/user/.Trash)",
+    open: () => sdk_default.run("files", { path: sdk_default.TRASH }),
+    menu: () => [
+      { label: "Open", icon: "\u25B6\uFE0F", action: () => sdk_default.run("files", { path: sdk_default.TRASH }) },
+      { label: "Empty Trash", icon: "\u{1F525}", action: async () => {
+        if (confirm("Permanently delete everything in the Trash?")) {
+          await sdk_default.emptyTrash();
+          toast("Trash emptied with a series of DELETE requests.");
+        }
+      } }
+    ]
+  });
+  iconsEl.replaceChildren(...appIcons, trashIcon, ...fileIcons);
+}
+function launchApp(a, extra = {}) {
+  closeMenu();
+  if (wins.size >= cssMs("--max-processes", 64)) {
+    toast("429 Too Many Requests: --max-processes reached. Edit /etc/kernel.css if you disagree.", "wors-toast-error");
+    return;
+  }
+  sdk_default.launch(a.path, extra).catch((e) => toast(`${e.status || ""} ${e.message}`, "wors-toast-error"));
+}
+async function uninstall(a) {
+  if (a.system) return;
+  if (!confirm(`Uninstall ${a.name}?`)) return;
+  try {
+    await fs.rm(a.path);
+    if (a.entry && a.entry.startsWith("fs:/apps/")) await fs.rm("/apps/" + a.entry.slice(9).split("/")[0], { recursive: true }).catch(() => {
+    });
+    toast(`${a.name} uninstalled. ${a.bundled ? "2.4 GB freed. (Not really.)" : ""}`);
+  } catch (e) {
+    toast(e.message, "wors-toast-error");
+  }
+}
+async function setWallpaper(p) {
+  let css = await fs.read("/etc/user.css").catch(() => "");
+  css = css.replace(/\/\* wors:wallpaper \*\/[\s\S]*?\/\* \/wors:wallpaper \*\/\n?/, "");
+  css += `/* wors:wallpaper */
+:root { --wors-bg: url("${fs.url(p)}") center / cover no-repeat, #111; }
+/* /wors:wallpaper */
+`;
+  await fs.write("/etc/user.css", css);
+  toast("Wallpaper set. It's a line in /etc/user.css.");
+}
+function closeCtx() {
+  if (ctxEl) {
+    ctxEl.remove();
+    ctxEl = null;
+  }
+}
+function contextMenu(x, y, items) {
+  closeCtx();
+  closeMenu();
+  const m = h("div", { class: "wors-context", role: "menu" });
+  for (const it of items) {
+    if (it === "-") {
+      m.append(h("div", { class: "wors-menu-sep" }));
+      continue;
+    }
+    if (!it || it.hidden) continue;
+    const b = h(
+      "button",
+      { class: "wors-menu-item", type: "button", role: "menuitem", disabled: !!it.disabled },
+      h("span", { class: "wors-menu-icon" }, it.icon || ""),
+      h("span", { class: "wors-menu-label" }, it.label)
+    );
+    b.addEventListener("click", () => {
+      closeCtx();
+      Promise.resolve(it.action()).catch((e) => toast(e.message, "wors-toast-error"));
+    });
+    m.append(b);
+  }
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 6) + "px";
+  m.style.top = Math.min(y, innerHeight - r.height - 6) + "px";
+  ctxEl = m;
+}
+function desktopMenu(x, y) {
+  contextMenu(x, y, [
+    { label: "Open Terminal", icon: "\u{1F5A5}\uFE0F", action: () => sdk_default.run("terminal", { cwd: DESKTOP_DIR }) },
+    { label: "Open Files", icon: "\u{1F4C1}", action: () => sdk_default.run("files", { path: DESKTOP_DIR }) },
+    "-",
+    { label: "New folder", icon: "\u{1F4C1}", action: async () => {
+      const n = prompt("Folder name:", "New folder");
+      if (n) await fs.mkdir(`${DESKTOP_DIR}/${n}`, { parents: true });
+    } },
+    { label: "New text file", icon: "\u{1F4DD}", action: async () => {
+      const n = prompt("File name:", "note.txt");
+      if (n) {
+        await fs.write(`${DESKTOP_DIR}/${n}`, "", { parents: true });
+        sdk_default.run("notepad", { path: `${DESKTOP_DIR}/${n}` });
+      }
+    } },
+    "-",
+    { label: "Get more apps", icon: "\u{1F6CD}\uFE0F", action: () => sdk_default.run("store") },
+    { label: "Change wallpaper\u2026", icon: "\u{1F5BC}\uFE0F", action: () => sdk_default.run("settings", { tab: "appearance" }) },
+    { label: "Edit /etc/user.css", icon: "\u{1F3A8}", action: () => sdk_default.run("notepad", { path: "/etc/user.css" }) },
+    { label: "Settings", icon: "\u2699\uFE0F", action: () => sdk_default.run("settings") }
+  ]);
+}
+function taskbarMenu(x, y) {
+  contextMenu(x, y, [
+    { label: "Task Manager", icon: "\u{1F4CA}", action: () => sdk_default.run("taskmgr") },
+    { label: "Show desktop", icon: "\u{1F5A5}\uFE0F", action: () => {
+      for (const pid2 of wins.keys()) minimize(pid2);
+    } },
+    { label: "Close all windows", icon: "\u2716\uFE0F", action: () => {
+      for (const pid2 of [...wins.keys()]) closeWin(pid2);
+    } }
+  ]);
+}
+var fileIndex = null;
+var fileIndexAt = 0;
+async function getFileIndex() {
+  if (fileIndex && Date.now() - fileIndexAt < 15e3) return fileIndex;
+  fileIndex = await sdk_default.walk("/home/user", { maxDepth: 6, includeDirs: true, skipHidden: true });
+  fileIndexAt = Date.now();
+  return fileIndex;
+}
+function closeMenu() {
+  if (menuEl) menuEl.hidden = true;
+}
+function toggleMenu() {
+  if (!menuEl.hidden) return closeMenu();
+  closeCtx();
+  const item = (label, icon, fn, cls = "", sub = "") => {
+    const b = h(
+      "button",
+      { class: `wors-menu-item ${cls}`, type: "button", role: "menuitem" },
+      h("span", { class: "wors-menu-icon" }, icon),
+      h("span", { class: "wors-menu-label" }, label, sub ? h("small", { class: "wors-menu-sub" }, sub) : null)
+    );
+    b.addEventListener("click", () => {
+      closeMenu();
+      Promise.resolve(fn()).catch((e) => toast(e.message, "wors-toast-error"));
+    });
+    return b;
+  };
+  const search = h("input", { class: "wors-menu-search", type: "search", placeholder: "Search apps, files, the web\u2026", "aria-label": "Search", spellcheck: "false" });
+  const results = h("div", { class: "wors-menu-apps" });
+  const footer = h(
+    "div",
+    { class: "wors-menu-footer" },
+    item("Run\u2026", "\u25B6\uFE0F", () => {
+      const t = prompt("Open a path, an app name, or a URL:", "/home/user");
+      if (!t) return;
+      const a = apps.find((x) => x.name.toLowerCase() === t.toLowerCase());
+      if (a) return launchApp(a);
+      return sdk_default.open(t);
+    }),
+    item("About WOrS", "\u2139\uFE0F", () => sdk_default.run("browser", { url: base + "os/home.html" })),
+    item("Kernel panic", "\u{1FAD6}", () => req("POST", "sys/panic", { body: { reason: 'User clicked "Kernel panic" in the start menu. On purpose.' } })),
+    h("div", { class: "wors-menu-sep" }),
+    h(
+      "div",
+      { class: "wors-menu-power" },
+      item("Sign out", "\u{1F6AA}", () => {
+        localStorage.removeItem(TOKEN_KEY);
+        reboot();
+      }),
+      item("Reboot", "\u{1F504}", reboot),
+      item("Shut down", "\u23FB", shutdown, "wors-menu-danger")
+    )
+  );
+  const renderApps = () => results.replaceChildren(...apps.map((a) => item(a.name, a.icon || "\u{1F5D4}", () => launchApp(a))));
+  const doSearch = debounce(async () => {
+    const q = search.value.trim().toLowerCase();
+    if (!q) return renderApps();
+    const hits = [];
+    for (const a of apps) if (a.name.toLowerCase().includes(q)) hits.push(item(a.name, a.icon || "\u{1F5D4}", () => launchApp(a), "", "App"));
+    const idx = await getFileIndex();
+    for (const f of idx.filter((x) => x.path.split("/").pop().toLowerCase().includes(q)).slice(0, 8)) {
+      hits.push(item(f.path.split("/").pop(), f.type === "dir" ? "\u{1F4C1}" : "\u{1F4C4}", () => sdk_default.open(f.path), "", f.path));
+    }
+    hits.push(item(`Search the web for "${search.value.trim()}"`, "\u{1F50E}", () => sdk_default.run("browser", { url: search.value.trim() })));
+    hits.push(item(`Run "${search.value.trim()}" in Terminal`, "\u{1F5A5}\uFE0F", () => sdk_default.run("terminal", { run: search.value.trim() })));
+    if (search.value.trim().toLowerCase() === q) results.replaceChildren(...hits);
+  }, 120);
+  search.addEventListener("input", doSearch);
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      const first = results.querySelector(".wors-menu-item");
+      if (first) first.click();
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const first = results.querySelector(".wors-menu-item");
+      if (first) first.focus();
+    }
+  });
+  menuEl.replaceChildren(
+    h("div", { class: "wors-menu-header" }, h("span", { class: "wors-menu-user" }, "\u{1F464} user"), h("span", { class: "wors-menu-version" }, `WOrS ${VERSION}${HOST ? " \xB7 bare metal" : ""}`)),
+    search,
+    results,
+    h("div", { class: "wors-menu-sep" }),
+    footer
+  );
+  renderApps();
+  menuEl.hidden = false;
+  search.focus();
+  getFileIndex().catch(() => {
+  });
+}
+function reboot() {
+  shuttingDown = true;
+  if (HOST) {
+    hostPower("reboot");
+    return;
+  }
+  sessionStorage.setItem("wors-fastboot", "1");
+  location.reload();
+}
+async function hostPower(action) {
+  try {
+    await fetch(base + `_host/${action}`, { method: "POST", headers: { "X-WOrS-Host": "1" } });
+  } catch {
+  }
+}
+async function shutdown() {
+  shuttingDown = true;
+  await saveSessionNow();
+  await Promise.all([...wins.keys()].map((pid2) => proc.kill(pid2).catch(() => {
+  })));
+  document.body.replaceChildren(h(
+    "div",
+    { class: "wors-shutdown" },
+    h("div", { class: "wors-shutdown-text" }, HOST ? "Shutting down\u2026" : "It is now safe to close your tab."),
+    HOST ? null : h("button", { class: "wors-shutdown-button", type: "button", onclick: () => location.reload() }, "Turn on")
+  ));
+  if (HOST) {
+    await sleep(800);
+    hostPower("poweroff");
+  }
+}
+function focusedPid() {
+  let best = null;
+  for (const [pid2, w] of wins) if (w.el.classList.contains("wors-focused")) best = pid2;
+  return best;
+}
+function hotkey(name, fromPid) {
+  const pid2 = fromPid || focusedPid();
+  switch (name) {
+    case "launcher":
+      toggleMenu();
+      return true;
+    case "close":
+      if (pid2) closeWin(pid2);
+      return true;
+    case "minimize":
+      if (pid2) minimize(pid2);
+      return true;
+    case "maximize":
+      if (pid2) toggleMax(pid2);
+      return true;
+    case "snap-left":
+      if (pid2) snapTo(pid2, "left");
+      return true;
+    case "snap-right":
+      if (pid2) snapTo(pid2, "right");
+      return true;
+    case "terminal":
+      sdk_default.run("terminal");
+      return true;
+    case "files":
+      sdk_default.run("files");
+      return true;
+    case "cycle": {
+      const order = [...wins.values()].filter((w) => !w.minimized).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
+      if (order.length) {
+        const w = order[0];
+        restore(w.proc.pid);
+        focusWin(w.proc.pid);
+        try {
+          w.frame.focus();
+        } catch {
+        }
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+function frameSrc(p) {
+  let url;
+  if (/^https?:\/\//i.test(p.entry)) url = p.entry;
+  else if (p.entry.startsWith("fs:")) url = prefix + "fs" + enc(p.entry.slice(3));
+  else {
+    const u = new URL(p.entry, base);
+    u.searchParams.set("m", machine);
+    u.searchParams.set("pid", p.pid);
+    if (p.args && Object.keys(p.args).length) u.searchParams.set("args", JSON.stringify(p.args));
+    url = u.href;
+  }
+  if (p.bundled && kernelVar("--wapp-mode", "bundled") !== "shared") {
+    const n = new URL("index.html", base);
+    n.searchParams.set("m", "bundle-" + slug(p.name));
+    n.searchParams.set("kiosk", url);
+    n.searchParams.set("title", p.name);
+    return n.href;
+  }
+  return url;
+}
+var geomKey = (name) => `wors-geom-${machine}-${slug(name)}`;
+function deskSize() {
+  return { w: windowsEl.clientWidth || innerWidth, h: windowsEl.clientHeight || innerHeight - 46 };
+}
+function clampToScreen(el) {
+  if (el.classList.contains("wors-maximized") || el.dataset.snap) return;
+  const { w, h: H } = deskSize();
+  el.style.width = Math.min(el.offsetWidth, w) + "px";
+  el.style.height = Math.min(el.offsetHeight, H) + "px";
+  el.style.left = Math.max(-el.offsetWidth + 80, Math.min(el.offsetLeft, w - 80)) + "px";
+  el.style.top = Math.max(0, Math.min(el.offsetTop, H - 36)) + "px";
+}
+function saveGeom(w) {
+  const el = w.el;
+  if (el.classList.contains("wors-maximized") || el.dataset.snap) return;
+  localStorage.setItem(geomKey(w.proc.name), JSON.stringify({ left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight }));
+  saveSession();
+}
+function openWindow(p) {
+  if (p.headless) return;
+  if (p.pid === 1 || wins.has(p.pid)) return;
+  if (wins.size >= cssMs("--max-processes", 64)) {
+    proc.kill(p.pid).catch(() => {
+    });
+    toast("429 Too Many Requests: --max-processes reached.", "wors-toast-error");
+    return;
+  }
+  const bundled = p.bundled && kernelVar("--wapp-mode", "bundled") !== "shared";
+  const titleText = h("span", { class: "wors-title-text" }, p.title || p.name);
+  const titleMeta = bundled ? h("span", { class: "wors-title-meta" }, ` (bundled WOrS ${VERSION}, 2.4 GB)`) : null;
+  const btn = (cls, label, sym, fn) => {
+    const b = h("button", { class: `wors-win-btn ${cls}`, type: "button", "aria-label": label, title: label }, sym);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fn();
+    });
+    b.addEventListener("pointerdown", (e) => e.stopPropagation());
+    return b;
+  };
+  const titlebar = h(
+    "div",
+    { class: "wors-titlebar" },
+    h("span", { class: "wors-title-icon" }, p.icon || "\u{1F5D4}"),
+    h("span", { class: "wors-title" }, titleText, titleMeta),
+    h(
+      "div",
+      { class: "wors-win-controls" },
+      btn("wors-win-min", "Minimize (Alt+\u2193)", "\u2013", () => minimize(p.pid)),
+      btn("wors-win-max", "Maximize (Alt+\u2191)", "\u25A1", () => toggleMax(p.pid)),
+      btn("wors-win-close", "Close (Alt+Q)", "\xD7", () => closeWin(p.pid))
+    )
+  );
+  const frame = h("iframe", {
+    class: "wors-frame",
+    src: frameSrc(p),
+    title: p.title || p.name,
+    allow: "clipboard-read; clipboard-write; fullscreen; autoplay; microphone; camera; geolocation; encrypted-media; picture-in-picture; display-capture; web-share",
+    allowfullscreen: true
+  });
+  const resize = h("div", { class: "wors-resize", "aria-hidden": "true" });
+  const el = h(
+    "div",
+    { class: "wors-window" + (bundled ? " wors-bundled" : ""), "data-pid": p.pid, "data-app": slug(p.name), role: "dialog", "aria-label": p.title || p.name },
+    titlebar,
+    h("div", { class: "wors-body" }, frame),
+    resize
+  );
+  const { w: DW, h: DH } = deskSize();
+  let g = null;
+  try {
+    g = p.args && p.args.geom ? p.args.geom : JSON.parse(localStorage.getItem(geomKey(p.name)) || "null");
+  } catch {
+    g = null;
+  }
+  if (g && wins.size && [...wins.values()].some((o) => o.proc.name === p.name)) g = { ...g, left: g.left + 28, top: g.top + 28 };
+  if (!g) {
+    const W_ = Math.min(p.args && p.args.width ? p.args.width : 820, DW - 24);
+    const H_ = Math.min(p.args && p.args.height ? p.args.height : 540, DH - 24);
+    const off = cascade++ % 8 * 28;
+    g = { left: Math.max(8, (DW - W_) / 2 - 100 + off), top: Math.max(8, (DH - H_) / 2 - 60 + off), width: W_, height: H_ };
+  }
+  Object.assign(el.style, { left: g.left + "px", top: g.top + "px", width: Math.min(g.width, DW) + "px", height: Math.min(g.height, DH) + "px" });
+  const task = h(
+    "button",
+    { class: "wors-task", type: "button", "data-pid": p.pid, title: p.title || p.name },
+    h("span", { class: "wors-task-icon" }, p.icon || "\u{1F5D4}"),
+    h("span", { class: "wors-task-label" }, p.title || p.name)
+  );
+  task.addEventListener("click", () => {
+    const w2 = wins.get(p.pid);
+    if (!w2) return;
+    if (w2.minimized) {
+      restore(p.pid);
+      focusWin(p.pid);
+    } else if (w2.el.classList.contains("wors-focused")) minimize(p.pid);
+    else focusWin(p.pid);
+  });
+  task.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    contextMenu(e.clientX, e.clientY, [
+      { label: wins.get(p.pid)?.minimized ? "Restore" : "Minimize", icon: "\u2013", action: () => wins.get(p.pid).minimized ? (restore(p.pid), focusWin(p.pid)) : minimize(p.pid) },
+      { label: "Maximize", icon: "\u25A1", action: () => toggleMax(p.pid) },
+      { label: "Snap left", icon: "\u25E7", action: () => snapTo(p.pid, "left") },
+      { label: "Snap right", icon: "\u25E8", action: () => snapTo(p.pid, "right") },
+      "-",
+      { label: `Kill (pid ${p.pid})`, icon: "\u{1F480}", action: () => proc.kill(p.pid, "KILL") },
+      { label: "Close", icon: "\xD7", action: () => closeWin(p.pid) }
+    ]);
+  });
+  const procEl = h("div", { class: "process", "data-pid": p.pid, "data-name": p.name, "data-entry": p.entry }, p.title || p.name);
+  procTableEl.append(procEl);
+  windowsEl.append(el);
+  tasksEl.append(task);
+  const w = { proc: p, el, frame, task, procEl, titleText, minimized: false, suspended: false, prio: 0 };
+  wins.set(p.pid, w);
+  el.addEventListener("pointerdown", () => focusWin(p.pid));
+  titlebar.addEventListener("dblclick", () => toggleMax(p.pid));
+  titlebar.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    task.dispatchEvent(new MouseEvent("contextmenu", { clientX: e.clientX, clientY: e.clientY, bubbles: true }));
+  });
+  makeDraggable(w, titlebar);
+  makeResizable(w, resize);
+  if (KIOSK || p.args && p.args.maximized) el.classList.add("wors-maximized");
+  focusWin(p.pid);
+  saveSession();
+}
+function focusWin(pid2) {
+  const w = wins.get(pid2);
+  if (!w) return;
+  for (const [, o] of wins) {
+    o.el.classList.remove("wors-focused");
+    o.task.classList.remove("wors-task-active");
+  }
+  w.el.classList.add("wors-focused");
+  w.task.classList.add("wors-task-active");
+  w.el.style.zIndex = ++zTop;
+}
+function minimize(pid2) {
+  const w = wins.get(pid2);
+  if (!w) return;
+  w.minimized = true;
+  w.el.classList.add("wors-minimized");
+  w.el.classList.remove("wors-focused");
+  w.task.classList.remove("wors-task-active");
+}
+function restore(pid2) {
+  const w = wins.get(pid2);
+  if (!w) return;
+  w.minimized = false;
+  w.el.classList.remove("wors-minimized");
+}
+function toggleMax(pid2) {
+  const w = wins.get(pid2);
+  if (!w) return;
+  if (w.el.dataset.snap) unsnap(w);
+  w.el.classList.toggle("wors-maximized");
+  saveSession();
+}
+function closeWin(pid2) {
+  proc.kill(pid2).catch(() => removeWindow(pid2));
+}
+function removeWindow(pid2) {
+  const w = wins.get(pid2);
+  if (!w) return;
+  w.el.classList.add("wors-closing");
+  w.task.remove();
+  w.procEl.remove();
+  wins.delete(pid2);
+  setTimeout(() => w.el.remove(), 160);
+  saveSession();
+}
+function snapRect(zone) {
+  const { w, h: H } = deskSize();
+  if (zone === "left") return { left: 0, top: 0, width: Math.floor(w / 2), height: H };
+  if (zone === "right") return { left: Math.ceil(w / 2), top: 0, width: Math.floor(w / 2), height: H };
+  return { left: 0, top: 0, width: w, height: H };
+}
+function snapTo(pid2, zone) {
+  const w = wins.get(pid2);
+  if (!w) return;
+  if (!w.el.dataset.snap) w.el.dataset.prev = JSON.stringify({ width: w.el.offsetWidth, height: w.el.offsetHeight, left: w.el.offsetLeft, top: w.el.offsetTop });
+  w.el.classList.remove("wors-maximized");
+  if (zone === "top") {
+    delete w.el.dataset.snap;
+    w.el.classList.add("wors-maximized");
+    saveSession();
+    return;
+  }
+  const r = snapRect(zone);
+  w.el.dataset.snap = zone;
+  Object.assign(w.el.style, { left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
+  saveSession();
+}
+function unsnap(w, cursorX) {
+  const prev = w.el.dataset.prev ? JSON.parse(w.el.dataset.prev) : null;
+  delete w.el.dataset.snap;
+  if (prev) {
+    w.el.style.width = prev.width + "px";
+    w.el.style.height = prev.height + "px";
+    if (cursorX !== void 0) w.el.style.left = Math.max(0, cursorX - prev.width / 2) + "px";
+  }
+}
+function makeDraggable(w, handle) {
+  const el = w.el;
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    focusWin(w.proc.pid);
+    const sx = e.clientX, sy = e.clientY;
+    let ox = el.offsetLeft, oy = el.offsetTop;
+    let started = false;
+    let zone = null;
+    handle.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      if (!started) {
+        if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 4) return;
+        started = true;
+        document.body.classList.add("wors-dragging");
+        if (el.classList.contains("wors-maximized") || el.dataset.snap) {
+          const prev = el.dataset.prev ? JSON.parse(el.dataset.prev) : { width: Math.min(820, el.offsetWidth), height: Math.min(540, el.offsetHeight) };
+          if (!el.dataset.prev) el.dataset.prev = JSON.stringify(prev);
+          el.classList.remove("wors-maximized");
+          unsnap(w, ev.clientX);
+          ox = Math.max(0, ev.clientX - prev.width / 2);
+          oy = 0;
+          el.style.left = ox + "px";
+          el.style.top = "0px";
+        }
+      }
+      el.style.left = ox + ev.clientX - sx + "px";
+      el.style.top = Math.max(0, oy + ev.clientY - sy) + "px";
+      const { w: DW } = deskSize();
+      zone = ev.clientX <= 6 ? "left" : ev.clientX >= DW - 6 ? "right" : ev.clientY <= 4 ? "top" : null;
+      if (zone && kernelVar("--window-snapping", "on") !== "off") {
+        const r = snapRect(zone);
+        Object.assign(snapEl.style, { left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
+        snapEl.hidden = false;
+      } else snapEl.hidden = true;
+    };
+    const up = () => {
+      document.body.classList.remove("wors-dragging");
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      snapEl.hidden = true;
+      if (!started) return;
+      if (zone && kernelVar("--window-snapping", "on") !== "off") {
+        el.dataset.prev = JSON.stringify({ width: el.offsetWidth, height: el.offsetHeight });
+        snapTo(w.proc.pid, zone);
+      } else saveGeom(w);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  });
+}
+function makeResizable(w, handle) {
+  const el = w.el;
+  handle.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    if (el.dataset.snap) delete el.dataset.snap;
+    const sx = e.clientX, sy = e.clientY, ow = el.offsetWidth, oh = el.offsetHeight;
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add("wors-dragging");
+    const move = (ev) => {
+      el.style.width = Math.max(260, ow + ev.clientX - sx) + "px";
+      el.style.height = Math.max(160, oh + ev.clientY - sy) + "px";
+    };
+    const up = () => {
+      document.body.classList.remove("wors-dragging");
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      saveGeom(w);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+  });
+}
+function sessionData() {
+  return [...wins.values()].sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0)).map((w) => ({
+    name: w.proc.name,
+    title: w.proc.title,
+    icon: w.proc.icon,
+    entry: w.proc.entry,
+    bundled: !!w.proc.bundled,
+    args: { ...w.proc.args || {}, geom: { left: w.el.offsetLeft, top: w.el.offsetTop, width: w.el.offsetWidth, height: w.el.offsetHeight }, maximized: w.el.classList.contains("wors-maximized") }
+  })).filter((s) => s.name !== "Notepad" || s.args && s.args.path);
+}
+async function saveSessionNow() {
+  if (KIOSK) return;
+  try {
+    await fs.write(SESSION_FILE, JSON.stringify({ saved: (/* @__PURE__ */ new Date()).toISOString(), windows: sessionData() }, null, 2), { parents: true });
+  } catch {
+  }
+}
+var saveSession = debounce(() => {
+  if (!shuttingDown) saveSessionNow();
+}, 1200);
+async function restoreSession() {
+  if (kernelVar("--session-restore", "on") === "off") return false;
+  let s;
+  try {
+    s = await fs.readJson(SESSION_FILE);
+  } catch {
+    return false;
+  }
+  if (!s || !Array.isArray(s.windows) || !s.windows.length) return false;
+  for (const win of s.windows) {
+    await proc.spawn({ name: win.name, title: win.title, icon: win.icon, entry: win.entry, bundled: win.bundled, args: win.args || {} }).catch(() => {
+    });
+  }
+  toast(`Restored ${s.windows.length} window${s.windows.length > 1 ? "s" : ""} from ${SESSION_FILE}.`);
+  return true;
+}
+function onKernelMessage(msg) {
+  if (msg.machine !== machine) return;
+  switch (msg.type) {
+    case "spawn":
+      openWindow(msg.proc);
+      break;
+    case "signal":
+      removeWindow(msg.pid);
+      break;
+    case "proc-update": {
+      const w = wins.get(msg.proc.pid);
+      if (w) {
+        w.proc.args = msg.proc.args || w.proc.args;
+        if (msg.proc.title && w.titleText.textContent !== msg.proc.title) {
+          w.proc.title = msg.proc.title;
+          w.titleText.textContent = msg.proc.title;
+          w.task.querySelector(".wors-task-label").textContent = msg.proc.title;
+          w.task.title = msg.proc.title;
+        }
+      }
+      break;
+    }
+    case "fs-change": {
+      const paths = [msg.path, msg.to].filter(Boolean);
+      if (paths.some((p) => p === "/apps" || p.startsWith("/apps/") || p === "/")) refreshApps();
+      if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + "/") || DESKTOP_DIR.startsWith(p + "/"))) refreshDesktopFiles();
+      if (paths.includes("/etc/user.css")) loadCss("wors-user-css", "/etc/user.css");
+      if (paths.includes("/etc/kernel.css")) loadCss("wors-kernel-css", "/etc/kernel.css");
+      if (paths.some((p) => p.startsWith("/home/user"))) fileIndex = null;
+      break;
+    }
+    case "notify":
+      toast(msg.body, "", `${msg.icon || "\u{1F514}"} ${msg.title}`);
+      break;
+    case "panic":
+      panic(msg.reason);
+      break;
+    case "reset":
+      shuttingDown = true;
+      location.reload();
+      break;
+    default:
+      break;
+  }
+}
+function schedule() {
+  for (const [pid2, w] of wins) {
+    const cs = getComputedStyle(w.procEl);
+    const hidden = cs.display === "none";
+    const prio = parseInt(cs.zIndex, 10) || 0;
+    if (hidden !== w.suspended) {
+      w.suspended = hidden;
+      w.el.classList.toggle("wors-suspended", hidden);
+      w.el.inert = hidden;
+      w.task.classList.toggle("wors-task-suspended", hidden);
+      proc.update(pid2, { state: hidden ? "T" : "R" }).catch(() => {
+      });
+      toast(`${w.proc.name} (pid ${pid2}) ${hidden ? "suspended" : "resumed"} by a CSS selector`);
+    }
+    if (prio !== w.prio) {
+      w.prio = prio;
+      proc.update(pid2, { priority: prio }).catch(() => {
+      });
+    }
+  }
+  setTimeout(schedule, cssMs("--scheduler-quantum", 500));
+}
+async function tick() {
+  try {
+    const r = await req("GET", "sys/time");
+    const j = await r.json();
+    clockEl.textContent = new Date(j.now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    clockEl.title = `GET /sys/time -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`;
+  } catch {
+    clockEl.textContent = "--:--";
+    clockEl.title = "The time API is down, so time has stopped.";
+  }
+  setTimeout(tick, cssMs("--clock-poll-interval", 1e3));
+}
+function panic(reason) {
+  if ($(".wors-panic")) return;
+  shuttingDown = true;
+  const text = `Kernel panic - not syncing: ${reason}
+CPU: 0 PID: 1 Comm: init Tainted: G        W  JS     ${VERSION} #1
+Hardware name: ${navigator.userAgent}
+Call Trace:
+ <TASK>
+ dump_stack+0x64/0x88
+ panic+0x101/0x2e3
+ onfetch+0x42/0x42 [sw.js]
+ respondWith+0x88/0x100
+ Promise.prototype.then+0x0/0x0
+ microtask_checkpoint+0x1f/0x2a
+ </TASK>
+---[ end Kernel panic - not syncing: ${reason} ]---
+
+Press any key to reboot.`;
+  const el = h("div", { class: "wors-panic", role: "alert" }, h("pre", { class: "wors-panic-text" }, text));
+  document.body.append(el);
+  const go = () => {
+    sessionStorage.setItem("wors-fastboot", "1");
+    location.reload();
+  };
+  setTimeout(() => {
+    addEventListener("keydown", go, { once: true });
+    el.addEventListener("click", go, { once: true });
+  }, 600);
+}
+window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu };
+if (typeof __publish === "function") __publish(window.wors);
+boot().catch((e) => {
+  if (e && e.message === "halt") return;
+  console.error(e);
+  line(`Boot failed: ${e && e.message ? e.message : e}`, "wors-boot-error");
+});
+
+})().catch(error => console.error('WOrS application failed', error));

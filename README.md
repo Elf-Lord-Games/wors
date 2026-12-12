@@ -7,11 +7,21 @@ WOrS is an operating system where **everything is a web app**, including the ope
 
 **Try it:** https://elf-lord-games.github.io/wors/
 
+WOrS now runs its JavaScript inside **QuickJS compiled to WebAssembly**. The
+kernel, desktop, built-in apps, and included Calculator execute in the inner
+engine. A small host adapter supplies the browser's DOM, IndexedDB, network,
+events, and timers. Embedded websites and user-installed web apps still use
+the outer browser's engine.
+
+There is also an **ARMv4T Linux executable runner**. Its ARM/Thumb interpreter
+is JavaScript running inside QuickJS. Yes: ARM machine code → JavaScript →
+QuickJS → WebAssembly → the browser.
+
 ## The philosophy, implemented
 
 | Normal OS | WOrS |
 |---|---|
-| Kernel | A **service worker** ([`sw.js`](sw.js)). Its source is at `/boot/kernel.js` in your filesystem, and you can delete it (`sudo rm /boot/kernel.js`). |
+| Kernel | JavaScript in **QuickJS/WebAssembly**, hosted by a service worker ([`os/kernel.js`](os/kernel.js), with [`sw.js`](sw.js) as its host loader). Its source is at `/boot/kernel.js` in your filesystem, and you can delete it (`sudo rm /boot/kernel.js`). |
 | Syscalls | **HTTP requests.** Reading a file is `GET /fs/etc/motd`. Spawning a process is `POST /sys/proc`. Killing one is `DELETE /sys/proc/42`. Open DevTools > Network and watch your OS think. |
 | Error codes | **HTTP status codes.** File not found is a real `404`. Permission denied is `403`. A non-empty directory is `409`. Deleting the kernel or killing init gets you `418 I'm a teapot`. |
 | Filesystem | **IndexedDB**, accessed over (mostly) **WebDAV**: `PUT`, `DELETE`, `MKCOL`, `MOVE`, `COPY`, `Depth: infinity`. `GET /fs/` returns an Apache-style directory index. |
@@ -60,7 +70,7 @@ The desktop has the things you'd expect: a start menu that searches apps and fil
 
 ## Booting it for real
 
-WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), about 100 lines of Python that serves WOrS on `127.0.0.1` and lets the Shut down and Reboot buttons actually power off the machine. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
+WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), a couple of hundred lines of Python that serves WOrS on `127.0.0.1`, lets the Shut down and Reboot buttons actually power off the machine, and installs updates. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
 
 Download `wors.iso` from the [releases](../../releases) or the latest [Bootable ISO](../../actions/workflows/iso.yml) run, then boot it in a VM, or write it to a USB stick (with Etcher, Rufus in DD mode, or `dd`). CI also boots every build in QEMU and uploads screenshots.
 
@@ -72,6 +82,15 @@ docker run --rm --privileged -v "$PWD:/src" -w /src debian:bookworm bash boot/bu
 ```
 
 It's a live image, so your WOrS filesystem lives in RAM and is gone when you power off. Use Settings > Storage > Back up to save a .zip to a USB stick first. (Ironically, the web-only version is the one that keeps your files.)
+
+## Updates
+
+WOrS updates itself from [GitHub releases](../../releases). The kernel checks with `GET sys/update`, which answers **426 Upgrade Required** when there's a newer release and 200 when you're current. `POST sys/update` (with sudo) installs it:
+
+- **WOrS Lite** (in a browser) always runs whatever the website serves, so installing just asks the browser for the newest kernel. Reboot to use it.
+- **Bare metal**: `wors-host` downloads the release, unpacks it into `/var/lib/wors`, and serves it from there after a reboot. `POST _host/rollback` goes back to the version the image shipped with. On the live USB, `/var/lib` lives in RAM, so an update lasts until you power off.
+
+Use Settings > Updates or `update` / `update install` in the Terminal. Automatic updates are configured in CSS, obviously: `--auto-update: notify | install | off` in `/etc/kernel.css` (default `notify`).
 
 ## Syscall reference
 
@@ -94,6 +113,8 @@ PATCH  sys/proc/<pid>            {title, state, priority}
 DELETE sys/proc/<pid>?signal=X   kill (pid 1 panics the kernel)
 GET    sys/time | sys/uname | sys/meminfo | sys/dmesg | sys/machines
 POST   sys/notify                show a notification {title, body}
+GET    sys/update                check for a newer release (426 Upgrade Required if there is one)
+POST   sys/update                install it (needs sudo) {tag}
 POST   sys/panic                 exactly what it sounds like
 POST   sys/reset                 factory reset (needs sudo)
 POST   sys/oauth/token           exchange an authorization code for a token
@@ -105,7 +126,9 @@ Writing your own WOrS-aware app? Import [`os/sdk.js`](os/sdk.js) (`fs`, `proc`, 
 
 ## Running it locally
 
-It's static files, with no build step and no dependencies. Service workers need `localhost` or HTTPS:
+The checkout includes generated runtime assets and the WASM engine, so it can
+be served directly as static files without installing dependencies. Service
+workers need `localhost` or HTTPS:
 
 ```sh
 python -m http.server 8000
@@ -114,9 +137,111 @@ python -m http.server 8000
 
 To start fresh: Settings > Storage > Factory reset, or clear the site's data in your browser.
 
+To change the source and regenerate the checked-in bundles, use Node.js 22+:
+
+```sh
+npm ci
+npm run build
+npm test
+npm run serve
+```
+
+Then open `http://127.0.0.1:8000`. `npm run test:browser` exercises boot, OAuth,
+the desktop, ARM executables, pipes, redirects, cancellation, Files and Notepad.
+On Windows it uses installed Edge; elsewhere run `npx playwright install chromium`
+first. Nothing is downloaded by WOrS at runtime. The engine's WASM bytes are
+bundled locally, so GitHub Pages and the bootable image both work.
+
+The sources for browser API adaptation and VM startup are in [`runtime/`](runtime).
+Scripts marked `application/wors` are inert to the outer browser; the host loader
+fetches their generated bundles and evaluates them in QuickJS. Inline app source
+stays in the HTML for editing. Rebuild after changing app, kernel, or runtime code.
+The build fingerprints the inner kernel in `sw.js` so service-worker updates
+also notice changes to the inner kernel. Third-party licenses are recorded in
+[`runtime/THIRD_PARTY_NOTICES.md`](runtime/THIRD_PARTY_NOTICES.md).
+
+## ARMv4T Linux programs
+
+Open Terminal and try the included, compiler-produced static executable:
+
+```sh
+arm-hello hello inception
+arm-hello -f
+cat arm-output.txt
+arm-hello | wc -l
+arm-dynamic-hello
+arm-pie-hello
+arm-thumb-pie
+```
+
+Upload a binary through Files, then run `arm ./program.elf arg1 arg2` or
+`./program.elf arg1 arg2`. Commands without a slash are searched in `/bin` and
+`/usr/bin`; ELF files opened from Files launch Terminal automatically. Programs
+appear in Task Manager and `ps`. Ctrl+C or killing their process cancels execution.
+Closing their Terminal also ends execution. Pipes provide stdin as bytes, stdout
+supports piping and redirection, and stderr appears in Terminal.
+
+The supported format is **32-bit, little-endian ARM Linux ELF**, using
+ARMv4T/ARM7TDMI instructions and the soft-float ABI. Static `ET_EXEC` programs
+and dynamically linked `ET_EXEC`/PIE (`ET_DYN`) programs with `PT_INTERP` are
+accepted.
+Both ARM and Thumb code, including BX interworking, are supported. EABI uses
+`svc 0` with the syscall number in `r7`; legacy ARM OABI SWIs are also decoded.
+The adapter supplies a Linux argc/argv/envp/auxv stack, heap, memory mappings,
+TLS helpers, and filesystem access backed by the same WOrS IndexedDB filesystem.
+
+For dynamic programs, install the ARM dynamic linker at the exact absolute path
+named by the executable's `PT_INTERP` (for example, `/lib/ld-linux.so.3`), along
+with its matching shared libraries in the WOrS filesystem. The runner maps the
+program and interpreter, starts the interpreter, and supplies `AT_BASE`,
+`AT_ENTRY`, and the relocated program headers. The **guest linker** handles
+relocations, library search paths (including `LD_LIBRARY_PATH` in the guest
+environment), and `DT_NEEDED` dependencies through Linux file/mapping syscalls.
+The bundled demos use a small purpose-built interpreter and shared ELF file
+in `/lib/wors`; see [the demo guide](examples/arm/README.md). No system linker
+or libc is bundled or downloaded automatically. Missing interpreters
+are reported before execution. Static PIE without `PT_INTERP` is not supported.
+
+This is an initial Linux **user ABI subset**: basic file operations, read/write
+and readv/writev, pread64, open/openat, seeks, stat/stat64, cwd, brk/mmap2/munmap/mprotect,
+identity, time, uname, random bytes, and exit. Unsupported syscalls return
+`-ENOSYS` and are listed after the program finishes. Libc-linked tools and linkers
+work only when their instructions and syscall requirements fit this subset;
+general BusyBox/glibc/musl compatibility is not established. Dynamic-loading
+tests use small ARM/Thumb fixtures, not a distribution's libc/linker. There is
+no FPU, networking, fork/exec, threads, signal
+delivery, or interactive terminal/PTY emulation yet. This does not boot an ARM
+Linux kernel and does not emulate GBA peripherals.
+
+Each process is bounded to 128 MiB of guest memory, 4 MiB of output, 50 million
+instructions, and 30 seconds. The CPU interpreter yields between instruction
+batches so the desktop can handle input and cancellation. This is intentionally
+slower than running ARM emulation directly in the browser's native JS engine.
+
+See [`examples/arm/`](examples/arm) for a freestanding C demo (the included
+`hello.elf`) and a libc-based example for a suitable ARM cross toolchain. A
+typical GCC command for the libc example is:
+
+```sh
+arm-linux-gnueabi-gcc -march=armv4t -mfloat-abi=soft -static -no-pie -O1 examples/arm/hello.c -o hello.elf
+```
+
+The provided freestanding demo is tested. To rebuild it with Zig 0.16:
+
+```sh
+zig cc -target arm-linux-musleabi -mcpu=arm7tdmi -mfloat-abi=soft -marm -nostdlib -ffreestanding -fno-builtin -fno-stack-protector -static -fno-pie -O1 '-Wl,-e,_start' examples/arm/hello-syscalls.c -o examples/arm/hello.elf
+```
+
 ## Honest limitations
 
 WOrS can't fake everything a browser won't allow: there's no hardware drivers of its own (the bootable image borrows Linux's), and process isolation is only as strong as an iframe. Everything else is real: the files persist, the processes are separate documents, the status codes are genuine HTTP responses, and the CSS does schedule your processes.
+
+The QuickJS API bridge deliberately grants browser access; it is an execution
+layer, not a security sandbox. It retains bridged references for the lifetime
+of each VM, so long sessions can grow memory usage; reloading releases the page
+VMs, and a suspended service worker recreates its kernel VM on the next request.
+Browser rendering and I/O remain host operations. WOrS does not ship an entire
+browser inside WebAssembly.
 
 ## Contributing
 
