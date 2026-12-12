@@ -1,0 +1,555 @@
+/* wsh: the WOrS web shell. Every command is a pile of fetch() calls. */
+
+import W, { fs, proc, req, norm, VERSION } from '../../os/sdk.js';
+
+W.applyTheme('terminal');
+
+const term = document.getElementById('term');
+let cwd = W.args.cwd || '/home/user';
+let host = 'wors';
+let showHttp = localStorage.getItem('wors-term-http') !== 'off';
+const hist = JSON.parse(localStorage.getItem('wors-term-history') || '[]');
+let histPos = hist.length;
+let busy = false;
+
+/* ---------------------------------------------------------------- output */
+
+function print(text = '', cls = '') {
+  const d = document.createElement('div');
+  d.className = 'term-line ' + cls;
+  d.textContent = text;
+  term.insertBefore(d, inputLine);
+  term.scrollTop = term.scrollHeight;
+  return d;
+}
+
+W.onTrace((r) => {
+  if (!showHttp || !busy) return;
+  const d = print('', 'term-http');
+  const cls = r.status === 418 ? 'status-418' : `status-${Math.floor(r.status / 100)}xx`;
+  const m = document.createElement('span'); m.className = 'm'; m.textContent = `  ↳ ${r.method} `;
+  const p = document.createTextNode(r.path.length > 70 ? r.path.slice(0, 67) + '...' : r.path);
+  const s = document.createElement('span'); s.className = cls; s.textContent = `  ${r.status} ${r.statusText}`;
+  const t = document.createTextNode(`  ${r.ms.toFixed(1)}ms`);
+  d.append(m, p, s, t);
+});
+
+/* ----------------------------------------------------------------- input */
+
+const inputLine = document.createElement('div');
+inputLine.className = 'term-input-line';
+const promptEl = document.createElement('span');
+promptEl.className = 'term-prompt';
+const input = document.createElement('input');
+input.className = 'term-input';
+input.spellcheck = false;
+input.autocomplete = 'off';
+input.setAttribute('aria-label', 'Command');
+inputLine.append(promptEl, input);
+term.append(inputLine);
+
+const tilde = (p) => (p === '/home/user' ? '~' : p.startsWith('/home/user/') ? '~' + p.slice(10) : p);
+function renderPrompt() {
+  promptEl.replaceChildren();
+  const u = document.createElement('span'); u.className = 'term-prompt-user'; u.textContent = `user@${host}`;
+  const pth = document.createElement('span'); pth.className = 'term-prompt-path'; pth.textContent = tilde(cwd);
+  promptEl.append(u, ':', pth, '$ ');
+}
+
+term.addEventListener('mouseup', () => { if (!getSelection().toString()) input.focus(); });
+
+input.addEventListener('keydown', async (e) => {
+  if (e.key === 'Enter') {
+    const line = input.value;
+    input.value = '';
+    const echo = print('', '');
+    echo.append(promptEl.cloneNode(true), line);
+    if (line.trim()) {
+      hist.push(line);
+      if (hist.length > 200) hist.shift();
+      localStorage.setItem('wors-term-history', JSON.stringify(hist));
+    }
+    histPos = hist.length;
+    inputLine.style.visibility = 'hidden';
+    busy = true;
+    try { await execLine(line); } finally {
+      busy = false;
+      inputLine.style.visibility = '';
+      renderPrompt();
+      term.scrollTop = term.scrollHeight;
+      input.focus();
+    }
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (histPos > 0) input.value = hist[--histPos];
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    histPos = Math.min(hist.length, histPos + 1);
+    input.value = hist[histPos] || '';
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    await complete();
+  } else if (e.key === 'l' && e.ctrlKey) {
+    e.preventDefault();
+    clear();
+  } else if (e.key === 'c' && e.ctrlKey && !getSelection().toString()) {
+    print(promptEl.textContent + input.value + '^C');
+    input.value = '';
+  }
+});
+
+async function complete() {
+  const v = input.value;
+  const words = v.split(' ');
+  const last = words[words.length - 1];
+  if (words.length === 1) {
+    const hits = Object.keys(COMMANDS).filter((c) => c.startsWith(last));
+    if (hits.length === 1) input.value = hits[0] + ' ';
+    else if (hits.length > 1) print(hits.join('  '), 'term-dim');
+    return;
+  }
+  const slash = last.lastIndexOf('/');
+  const dirPart = slash >= 0 ? last.slice(0, slash + 1) : '';
+  const stem = slash >= 0 ? last.slice(slash + 1) : last;
+  try {
+    const list = await fs.list(norm(dirPart || '.', cwd));
+    const hits = list.filter((x) => x.name.startsWith(stem));
+    if (hits.length === 1) {
+      words[words.length - 1] = dirPart + hits[0].name + (hits[0].type === 'dir' ? '/' : ' ');
+      input.value = words.join(' ');
+    } else if (hits.length > 1) print(hits.map((x) => x.name + (x.type === 'dir' ? '/' : '')).join('  '), 'term-dim');
+  } catch { /* nothing to complete */ }
+}
+
+function clear() {
+  while (term.firstChild !== inputLine) term.firstChild.remove();
+}
+
+/* ---------------------------------------------------------------- parser */
+
+function tokenize(s) {
+  const toks = [];
+  let cur = '', q = null, has = false;
+  const push = () => { if (cur || has) toks.push(cur); cur = ''; has = false; };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === q) q = null; else cur += c; continue; }
+    if (c === '"' || c === "'") { q = c; has = true; continue; }
+    if (c === '\\' && i + 1 < s.length) { cur += s[++i]; continue; }
+    if (c === ' ' || c === '\t') { push(); continue; }
+    if (c === '|') { push(); toks.push({ op: '|' }); continue; }
+    if (c === '>') { push(); if (s[i + 1] === '>') { toks.push({ op: '>>' }); i++; } else toks.push({ op: '>' }); continue; }
+    cur += c;
+  }
+  push();
+  return toks.map((t) => (typeof t === 'string' ? t.replace(/^~(?=\/|$)/, '/home/user') : t));
+}
+
+async function execLine(line) {
+  const toks = tokenize(line.trim());
+  if (!toks.length) return;
+  let redirect = null;
+  const ri = toks.findIndex((t) => t.op === '>' || t.op === '>>');
+  if (ri >= 0) {
+    if (typeof toks[ri + 1] !== 'string') return print('wsh: syntax error near redirect', 'term-err');
+    redirect = { append: toks[ri].op === '>>', path: norm(toks[ri + 1], cwd) };
+    toks.splice(ri, 2);
+  }
+  const stages = [[]];
+  for (const t of toks) { if (t.op === '|') stages.push([]); else stages[stages.length - 1].push(t); }
+  let data = null;
+  for (let i = 0; i < stages.length; i++) {
+    const [cmd, ...args] = stages[i];
+    if (!cmd) return print('wsh: syntax error near |', 'term-err');
+    const fn = COMMANDS[cmd];
+    if (!fn) {
+      print(`wsh: ${cmd}: 404 Not Found (command not found). Try \`help\`.`, 'term-err');
+      return;
+    }
+    try {
+      const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect });
+      data = out === undefined || out === null ? '' : String(out);
+    } catch (e) {
+      const code = e && e.status ? `${e.status} ${e.statusText}: ` : '';
+      print(`${cmd}: ${code}${e && e.message ? e.message : e}`, 'term-err');
+      return;
+    }
+  }
+  if (redirect) {
+    let body = data;
+    if (redirect.append) { try { body = (await fs.read(redirect.path)) + data; } catch { /* new file */ } }
+    if (body && !body.endsWith('\n')) body += '\n';
+    try { await fs.write(redirect.path, body); } catch (e) { print(`wsh: ${redirect.path}: ${e.status || ''} ${e.message}`, 'term-err'); }
+    return;
+  }
+  if (data) {
+    const t = data.endsWith('\n') ? data.slice(0, -1) : data;
+    for (const l of t.split('\n')) print(l);
+  }
+}
+
+/* -------------------------------------------------------------- commands */
+
+const flags = (args) => {
+  const f = new Set(); const rest = [];
+  for (const a of args) {
+    if (/^-[a-zA-Z]+$/.test(a)) for (const c of a.slice(1)) f.add(c);
+    else rest.push(a);
+  }
+  return [f, rest];
+};
+const P = (p) => norm(p, cwd);
+const pad = (s, n) => String(s).padEnd(n);
+const lpad = (s, n) => String(s).padStart(n);
+
+async function readInputs(files, stdin) {
+  if (!files.length) return stdin || '';
+  let out = '';
+  for (const f of files) out += await fs.read(P(f));
+  return out;
+}
+
+async function findApp(name) {
+  const list = await fs.list('/apps');
+  const target = name.toLowerCase().replace(/\.wapp$/, '');
+  for (const e of list) {
+    if (!e.name.endsWith('.wapp')) continue;
+    const slugName = e.name.slice(0, -5);
+    if (slugName === target) return `/apps/${e.name}`;
+    try { const w = await fs.readJson(`/apps/${e.name}`); if (w.name.toLowerCase() === target) return `/apps/${e.name}`; } catch { /* skip */ }
+  }
+  return null;
+}
+
+const HELP = `WOrS web shell (wsh). Every command below is implemented as HTTP requests to the kernel.
+
+Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [file]
+           touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a> <b>   cp <a> <b>
+           grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
+Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top
+Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
+           install <url> [name]   uninstall <app>
+System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
+           sudo <cmd>   http on|off   panic   reboot   shutdown   history   clear   exit
+
+Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
+
+const COMMANDS = {
+  help: () => HELP,
+  man: ([page]) => (page ? `No manual entry for ${page}. It's a web app: try clicking things until it works.` : 'What manual page do you want?'),
+
+  async ls(args, stdin, ctx) {
+    const [f, paths] = flags(args);
+    const targets = paths.length ? paths : ['.'];
+    const out = [];
+    for (const t of targets) {
+      const p = P(t);
+      const st = await fs.stat(p);
+      if (!st) throw Object.assign(new Error(`cannot access '${t}': No such file or directory`), { status: 404, statusText: 'Not Found' });
+      let entries = st.type === 'dir' ? await fs.list(p) : [{ name: t, type: 'file', size: st.size, mtime: Date.parse(st.mtime) }];
+      if (!f.has('a')) entries = entries.filter((e) => !e.name.startsWith('.'));
+      if (targets.length > 1) out.push(`${t}:`);
+      if (f.has('l')) {
+        for (const e of entries) {
+          const date = new Date(e.mtime || 0);
+          const ds = date.toLocaleDateString([], { month: 'short', day: '2-digit' }) + ' ' + date.toTimeString().slice(0, 5);
+          out.push(`${e.type === 'dir' ? 'drwxr-xr-x' : '-rw-r--r--'}  user  ${lpad(e.type === 'dir' ? '-' : W.fmtBytes(e.size), 8)}  ${pad(ds, 13)} ${e.name}${e.type === 'dir' ? '/' : ''}`);
+        }
+      } else if (ctx.piped) {
+        out.push(...entries.map((e) => e.name));
+      } else {
+        const names = entries.map((e) => e.name + (e.type === 'dir' ? '/' : ''));
+        if (names.length) out.push(names.join('   '));
+      }
+    }
+    return out.join('\n');
+  },
+
+  async cd([dir = '/home/user']) {
+    const p = P(dir);
+    const st = await fs.stat(p);
+    if (!st) throw Object.assign(new Error(`${dir}: No such file or directory`), { status: 404, statusText: 'Not Found' });
+    if (st.type !== 'dir') throw new Error(`${dir}: Not a directory`);
+    cwd = p;
+    W.setTitle(`Terminal: ${tilde(cwd)}`).catch(() => {});
+  },
+  pwd: () => cwd,
+  echo: (args) => args.join(' '),
+  cat: async (args, stdin) => readInputs(args, stdin),
+
+  async head(args, stdin) {
+    let n = 10; const files = [];
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '-n') n = parseInt(args[++i], 10);
+      else if (/^-?\d+$/.test(args[i])) n = Math.abs(parseInt(args[i], 10));
+      else files.push(args[i]);
+    }
+    return (await readInputs(files, stdin)).split('\n').slice(0, n).join('\n');
+  },
+  async tail(args, stdin) {
+    let n = 10; const files = [];
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '-n') n = parseInt(args[++i], 10);
+      else if (/^-?\d+$/.test(args[i])) n = Math.abs(parseInt(args[i], 10));
+      else files.push(args[i]);
+    }
+    const lines = (await readInputs(files, stdin)).replace(/\n$/, '').split('\n');
+    return lines.slice(-n).join('\n');
+  },
+  async grep(args, stdin) {
+    const [f, rest] = flags(args);
+    const [pattern, ...files] = rest;
+    if (!pattern) throw new Error('usage: grep [-iv] <pattern> [file..]');
+    const re = new RegExp(pattern, f.has('i') ? 'i' : '');
+    return (await readInputs(files, stdin)).split('\n').filter((l) => re.test(l) !== f.has('v')).join('\n');
+  },
+  async wc(args, stdin) {
+    const [f, files] = flags(args);
+    const t = await readInputs(files, stdin);
+    const lines = t ? t.replace(/\n$/, '').split('\n').length : 0;
+    if (f.has('l')) return String(lines);
+    return `${lpad(lines, 6)} ${lpad(t.split(/\s+/).filter(Boolean).length, 6)} ${lpad(new Blob([t]).size, 7)}`;
+  },
+  async sort(args, stdin) {
+    const [f, files] = flags(args);
+    const lines = (await readInputs(files, stdin)).replace(/\n$/, '').split('\n').sort();
+    return (f.has('r') ? lines.reverse() : lines).join('\n');
+  },
+
+  async touch(args) {
+    for (const a of args) { const p = P(a); if (!(await fs.exists(p))) await fs.write(p, ''); }
+  },
+  async mkdir(args) {
+    const [f, dirs] = flags(args);
+    for (const d of dirs) await fs.mkdir(P(d), { parents: f.has('p') });
+  },
+  async rm(args) {
+    const [f, paths] = flags(args);
+    if (!paths.length) throw new Error('missing operand');
+    for (const p of paths) {
+      try { await fs.rm(P(p), { recursive: f.has('r') || f.has('R') }); } catch (e) { if (!f.has('f')) throw e; }
+    }
+  },
+  rmdir: async (args) => { for (const d of args) await fs.rm(P(d)); },
+  async mv([a, b]) {
+    if (!a || !b) throw new Error('usage: mv <source> <dest>');
+    let dest = P(b);
+    const st = await fs.stat(dest);
+    if (st && st.type === 'dir') dest = norm(dest + '/' + P(a).split('/').pop());
+    await fs.move(P(a), dest);
+  },
+  async cp(args) {
+    const [, [a, b]] = flags(args);
+    if (!a || !b) throw new Error('usage: cp <source> <dest>');
+    let dest = P(b);
+    const st = await fs.stat(dest);
+    if (st && st.type === 'dir') dest = norm(dest + '/' + P(a).split('/').pop());
+    await fs.copy(P(a), dest);
+  },
+  async edit([file]) {
+    if (!file) throw new Error('usage: edit <file>');
+    const p = P(file);
+    if (!(await fs.exists(p))) await fs.write(p, '');
+    await W.run('notepad', { path: p });
+    return `Opened ${p} in Notepad.`;
+  },
+  nano: (a) => COMMANDS.edit(a),
+  async vim(a) { print('vim: this is a web app, so you get Notepad. On the bright side, you can exit it.', 'term-dim'); return COMMANDS.edit(a); },
+
+  async ps() {
+    const list = await proc.list();
+    const rows = [`${lpad('PID', 5)} ${lpad('PPID', 5)} STAT ${lpad('PRI', 4)} ${lpad('MEM', 8)}  NAME`];
+    for (const p of list) rows.push(`${lpad(p.pid, 5)} ${lpad(p.ppid, 5)} ${pad(p.state, 4)} ${lpad(p.priority || 0, 4)} ${lpad((p.mem || 0) + ' MB', 8)}  ${p.title || p.name}${p.bundled ? '  [bundled WOrS]' : ''}`);
+    return rows.join('\n');
+  },
+  async kill(args) {
+    let signal = 'TERM'; const pids = [];
+    for (const a of args) {
+      if (/^-/.test(a)) signal = a.slice(1) === '9' ? 'KILL' : a.slice(1).replace(/^SIG/i, '');
+      else pids.push(a);
+    }
+    if (!pids.length) throw new Error('usage: kill [-SIGNAL] <pid..>');
+    const out = [];
+    for (const p of pids) { const r = await proc.kill(p, signal); out.push(`killed ${r.killed.join(', ')} with ${r.signal}`); }
+    return out.join('\n');
+  },
+  async open([target]) {
+    if (!target) throw new Error('usage: open <app|path|url>');
+    const app = await findApp(target);
+    if (app) { const p = await W.launch(app); return `Started ${p.name} (pid ${p.pid}).`; }
+    const p = await W.open(/^https?:/.test(target) ? target : P(target));
+    return `Opened with ${p.name} (pid ${p.pid}).`;
+  },
+  run: (a) => COMMANDS.open(a),
+  'xdg-open': (a) => COMMANDS.open(a),
+  async top() { await W.run('taskmgr'); return 'Opened Task Manager.'; },
+  async apps() {
+    const list = await fs.list('/apps');
+    const out = [];
+    for (const e of list) {
+      if (!e.name.endsWith('.wapp')) continue;
+      try { const w = await fs.readJson(`/apps/${e.name}`); out.push(`${pad(w.icon + ' ' + w.name, 22)} ${pad(w.size || '', 12)} ${w.bundled ? 'bundles its own WOrS' : 'uses the shared kernel'}`); } catch { /* skip */ }
+    }
+    return out.join('\n');
+  },
+
+  async curl(args) {
+    let method = 'GET', data, include = false, url; const headers = {};
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === '-X') method = args[++i].toUpperCase();
+      else if (a === '-d' || a === '--data') { data = args[++i]; if (method === 'GET') method = 'POST'; }
+      else if (a === '-H') { const [k, ...v] = args[++i].split(':'); headers[k.trim()] = v.join(':').trim(); }
+      else if (a === '-i' || a === '-v') include = true;
+      else if (a === '-I') { include = true; method = 'HEAD'; }
+      else url = a;
+    }
+    if (!url) throw new Error('usage: curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/...>');
+    const target = /^https?:\/\//.test(url) ? url : url.replace(/^\//, '');
+    const r = await req(method, target, { body: data, headers });
+    let out = '';
+    if (include) {
+      out += `HTTP/1.1 ${r.status} ${r.statusText}\n`;
+      if (r.headers) r.headers.forEach((v, k) => { out += `${k}: ${v}\n`; });
+      out += '\n';
+    }
+    if (r.status === 0) throw new Error('could not connect (the site probably blocks cross-origin requests; the web is like that)');
+    const ct = (r.headers && r.headers.get('content-type')) || '';
+    if (/text|json|javascript|xml|svg/.test(ct) || !ct) out += await r.text();
+    else out += `[${W.fmtBytes(r.blob.size)} of ${ct}]`;
+    return out;
+  },
+  async wget([url, file]) {
+    if (!url) throw new Error('usage: wget <url> [file]');
+    const r = await req('GET', url);
+    if (!r.ok) throw Object.assign(new Error(`server said ${r.status} ${r.statusText}`), { status: r.status, statusText: r.statusText });
+    const name = file || decodeURIComponent(new URL(url, location.href).pathname.split('/').pop() || 'index.html');
+    await fs.write(P(name), r.blob);
+    return `Saved ${W.fmtBytes(r.blob.size)} to ${P(name)}`;
+  },
+  async ping([host]) {
+    if (!host) throw new Error('usage: ping <host>');
+    const url = /^https?:/.test(host) ? host : `https://${host}/`;
+    const out = [`PING ${host} via HTTPS (because ICMP is not a web API)`];
+    for (let i = 0; i < 4; i++) {
+      const t0 = performance.now();
+      try {
+        await fetch(url, { mode: 'no-cors', cache: 'no-store' });
+        out.push(`response from ${host}: seq=${i} time=${(performance.now() - t0).toFixed(1)} ms`);
+      } catch {
+        out.push(`request to ${host} failed: seq=${i}`);
+      }
+    }
+    return out.join('\n');
+  },
+  async install([url, ...nameParts]) {
+    if (!url) throw new Error('usage: install <url> [name]');
+    let name = nameParts.join(' ');
+    if (!name) { try { name = new URL(url).hostname.replace(/^www\./, ''); } catch { throw new Error('not a URL'); } }
+    const bundled = (await fs.read('/etc/kernel.css')).match(/--wapp-mode:\s*shared/) ? false : true;
+    const p = await W.installUrl(name, url, { bundled });
+    return `Installed ${name} -> ${p}${bundled ? ' (2.4 GB, includes a complimentary copy of WOrS)' : ''}`;
+  },
+  async uninstall([name]) {
+    if (!name) throw new Error('usage: uninstall <app>');
+    const app = await findApp(name);
+    if (!app) throw Object.assign(new Error(`${name}: no such app`), { status: 404, statusText: 'Not Found' });
+    const w = await fs.readJson(app);
+    if (w.system) throw Object.assign(new Error(`${w.name} is a system app. It's load-bearing.`), { status: 403, statusText: 'Forbidden' });
+    await fs.rm(app);
+    if (w.entry && w.entry.startsWith('fs:/apps/')) {
+      const dir = '/apps/' + w.entry.slice(9).split('/')[0];
+      await fs.rm(dir, { recursive: true }).catch(() => {});
+    }
+    return `Uninstalled ${w.name}.`;
+  },
+
+  async uname(args) {
+    const t = await (await req('GET', 'sys/uname')).text();
+    return args.includes('-a') ? t.trim() : 'WOrS';
+  },
+  async date() { const j = await (await req('GET', 'sys/time')).json(); return new Date(j.now).toString(); },
+  async uptime() {
+    const list = await proc.list();
+    const init = list.find((p) => p.pid === 1);
+    const s = Math.floor((Date.now() - (init ? init.started : Date.now())) / 1000);
+    return `up ${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s, ${list.length} processes, load average: it's a browser tab`;
+  },
+  async free() {
+    const j = await (await req('GET', 'sys/meminfo')).json();
+    return [
+      `${pad('', 8)}${lpad('total', 22)}${lpad('used', 12)}`,
+      `${pad('Mem:', 8)}${lpad('whatever the tab gets', 22)}${lpad(j.ram.reportedMB + ' MB', 12)}`,
+      `${pad('Swap:', 8)}${lpad('4 KB (cookies)', 22)}${lpad('0 B', 12)}`,
+      `${pad('Disk:', 8)}${lpad(W.fmtBytes(j.storage.quotaBytes), 22)}${lpad(W.fmtBytes(j.storage.usedBytes), 12)}`,
+      `Kernels running: ${j.kernels.running} (${j.kernels.bundled} of them bundled inside apps)`,
+    ].join('\n');
+  },
+  async df() {
+    const j = await (await req('GET', 'sys/meminfo')).json();
+    return `Filesystem      Size      Used  Mounted on\nIndexedDB  ${lpad(W.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(W.fmtBytes(j.storage.usedBytes), 9)}  /`;
+  },
+  dmesg: async () => (await req('GET', 'sys/dmesg')).text(),
+  whoami: () => 'user (authenticated via OAuth 2.0, to your own computer)',
+  hostname: () => host,
+  async neofetch() {
+    const [meminfo, list, apps] = await Promise.all([
+      req('GET', 'sys/meminfo').then((r) => r.json()), proc.list(), fs.list('/apps'),
+    ]);
+    const init = list.find((p) => p.pid === 1);
+    const up = Math.floor((Date.now() - (init ? init.started : Date.now())) / 60000);
+    const logo = [
+      '██╗    ██╗', '██║    ██║', '██║ █╗ ██║', '██║███╗██║', '╚███╔███╔╝', ' ╚══╝╚══╝ ', '  O r S   ', '', '', '', '', '',
+    ];
+    const info = [
+      `user@${host}`, '-'.repeat(`user@${host}`.length),
+      `OS: WOrS ${VERSION} (Web Operating (r) System)`,
+      'Kernel: sw.js (a service worker)',
+      `Uptime: ${up} min`,
+      `Packages: ${apps.filter((a) => a.name.endsWith('.wapp')).length} (.wapp)`,
+      'Shell: wsh (web shell)',
+      `Resolution: ${screen.width}x${screen.height}`,
+      'Theme: /etc/user.css',
+      `CPU: ${navigator.hardwareConcurrency || '?'} cores (borrowed from the browser)`,
+      `Memory: ${meminfo.ram.reportedMB} MB (reported) / whatever the tab gets`,
+      `Disk: ${W.fmtBytes(meminfo.storage.usedBytes)} / ${W.fmtBytes(meminfo.storage.quotaBytes)} (IndexedDB)`,
+    ];
+    return info.map((l, i) => `${pad(logo[i] || '', 13)}${l}`).join('\n');
+  },
+
+  async sudo(args) {
+    if (!args.length) throw new Error('usage: sudo <command>');
+    print('[sudo] password for user: (skipped: you already signed in with OAuth)', 'term-dim');
+    W.sudo(true);
+    try {
+      const [cmd, ...rest] = args;
+      const fn = COMMANDS[cmd];
+      if (!fn) throw Object.assign(new Error(`${cmd}: command not found`), { status: 404, statusText: 'Not Found' });
+      return await fn(rest, null, { piped: false });
+    } finally { W.sudo(false); }
+  },
+  http([mode]) {
+    if (mode === 'on' || mode === 'off') { showHttp = mode === 'on'; localStorage.setItem('wors-term-http', mode); }
+    return `HTTP tracing is ${showHttp ? 'on: every syscall this shell makes is printed' : 'off'}.`;
+  },
+  async panic() { await req('POST', 'sys/panic', { body: { reason: 'User typed `panic` into a terminal. They knew what they were doing.' } }); },
+  reboot() { window.top.location.reload(); },
+  shutdown() { if (window.parent && window.parent.wors && window.parent.wors.shutdown) window.parent.wors.shutdown(); else return 'Use the start menu to shut down.'; },
+  history: () => hist.map((h, i) => `${lpad(i + 1, 4)}  ${h}`).join('\n'),
+  clear() { clear(); },
+  async exit() { await W.exit(); },
+};
+
+/* ------------------------------------------------------------------ start */
+
+(async () => {
+  renderPrompt();
+  try { host = (await fs.read('/etc/hostname')).trim() || 'wors'; } catch { /* default */ }
+  try {
+    const motd = await fs.read('/etc/motd');
+    for (const l of motd.replace(/\n$/, '').split('\n')) print(l, 'term-dim');
+  } catch { /* no motd */ }
+  print('');
+  renderPrompt();
+  input.focus();
+})();

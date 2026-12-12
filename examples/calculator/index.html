@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Calculator</title>
+  <!--
+    This is an ordinary web app. It doesn't know WOrS exists and doesn't use
+    its SDK. WOrS serves it out of /apps/calculator/ in the filesystem, and
+    because it's an "installed app", it ships with its own copy of WOrS.
+  -->
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="calc">
+    <div class="display"><div id="expr" class="expr"></div><div id="out" class="out">0</div></div>
+    <div class="keys" id="keys">
+      <button data-k="C" class="fn">C</button><button data-k="(" class="fn">(</button><button data-k=")" class="fn">)</button><button data-k="/" class="op">÷</button>
+      <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button><button data-k="*" class="op">×</button>
+      <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button><button data-k="-" class="op">−</button>
+      <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="+" class="op">+</button>
+      <button data-k="0" class="wide">0</button><button data-k=".">.</button><button data-k="=" class="eq">=</button>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

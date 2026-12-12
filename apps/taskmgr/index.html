@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Task Manager</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    .stats { display: flex; gap: 10px; padding: 10px; flex-wrap: wrap; flex: none; }
+    .stat { flex: 1; min-width: 140px; padding: 10px 12px; border: 1px solid var(--wors-border); border-radius: 8px; background: var(--wors-surface-2); }
+    .stat b { display: block; font-size: 20px; }
+    .stat span { font-size: 12px; color: var(--wors-muted); }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr.bundled td:nth-child(2)::after { content: " 📦"; }
+    h3 { margin: 14px 10px 6px; font-size: 13px; color: var(--wors-muted); text-transform: uppercase; letter-spacing: .05em; }
+  </style>
+</head>
+<body>
+  <div class="stats">
+    <div class="stat"><b id="sProcs">-</b><span>processes</span></div>
+    <div class="stat"><b id="sMem">-</b><span>RAM (reported, not real)</span></div>
+    <div class="stat"><b id="sKernels">-</b><span>kernels running</span></div>
+    <div class="stat"><b id="sDisk">-</b><span>disk (IndexedDB, real)</span></div>
+  </div>
+  <div class="content">
+    <table>
+      <thead><tr><th>PID</th><th>Name</th><th>State</th><th>Priority</th><th>Memory</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <h3>Machines</h3>
+    <table>
+      <thead><tr><th>Machine</th><th>Processes</th><th>Booted</th><th></th></tr></thead>
+      <tbody id="machines"></tbody>
+    </table>
+  </div>
+  <div class="statusbar" id="status">Polling GET /sys/proc every second. Everything here is an HTTP request.</div>
+  <script type="module">
+    import W, { proc, req, esc, base } from '../../os/sdk.js';
+    W.applyTheme('taskmgr');
+    const $ = (id) => document.getElementById(id);
+    const STATE = { R: 'Running', T: 'Suspended (by CSS)', S: 'Sleeping' };
+
+    async function refresh() {
+      try {
+        const [list, mem, machines] = await Promise.all([proc.list(), req('GET', 'sys/meminfo').then((r) => r.json()), req('GET', 'sys/machines').then((r) => r.json())]);
+        $('sProcs').textContent = list.length;
+        $('sMem').textContent = (mem.ram.reportedMB / 1024).toFixed(1) + ' GB';
+        $('sKernels').textContent = `${mem.kernels.running} (${mem.kernels.bundled} bundled)`;
+        $('sDisk').textContent = W.fmtBytes(mem.storage.usedBytes);
+        $('rows').innerHTML = list.map((p) => `<tr class="${p.bundled ? 'bundled' : ''}">
+          <td class="num">${p.pid}</td><td>${esc(p.icon || '')} ${esc(p.title || p.name)}</td><td>${STATE[p.state] || esc(p.state)}</td>
+          <td class="num">${p.priority || 0}</td><td class="num">${p.mem} MB</td>
+          <td>${p.pid === 1 ? '<button data-kill="1" class="danger" title="Go on.">End task</button>' : `<button data-kill="${p.pid}">End task</button>`}</td></tr>`).join('');
+        $('machines').innerHTML = machines.map((m) => `<tr><td class="mono">${esc(m.machine)}${m.machine === W.machine ? ' (this one)' : ''}</td><td class="num">${m.processes}</td>
+          <td>${m.booted ? new Date(m.booted).toLocaleTimeString() : '-'}</td>
+          <td>${m.machine === W.machine ? '' : `<button data-purge="${esc(m.machine)}" title="POST /vm/${esc(m.machine)}/sys/reset">Purge</button>`}</td></tr>`).join('');
+      } catch (e) { $('status').textContent = `${e.status || ''} ${e.message}`; }
+    }
+    document.addEventListener('click', async (e) => {
+      const k = e.target.dataset.kill, m = e.target.dataset.purge;
+      if (k) {
+        if (k === '1' && !confirm('pid 1 is init, the window manager. Killing it panics the kernel.\n\nKill it anyway?')) return;
+        await proc.kill(k).catch((err) => alert(`${err.status} ${err.message}`));
+        refresh();
+      }
+      if (m) {
+        if (!confirm(`Purge machine "${m}"? This deletes its whole filesystem. It's probably a bundled copy of WOrS that an app left behind, like Electron apps do.`)) return;
+        await fetch(`${base}vm/${m}/sys/reset`, { method: 'POST', headers: { 'X-WOrS-Sudo': 'please' } });
+        refresh();
+      }
+    });
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>

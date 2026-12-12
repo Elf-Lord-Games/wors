@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Settings</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    .layout { flex: 1; display: flex; min-height: 0; }
+    nav { width: 170px; flex: none; padding: 8px; border-right: 1px solid var(--wors-border); background: var(--wors-surface-2); display: flex; flex-direction: column; gap: 2px; }
+    nav button { text-align: left; border: 0 !important; background: none !important; padding: 8px 10px !important; }
+    nav button.active { background: color-mix(in srgb, var(--wors-accent) 30%, transparent) !important; }
+    section { flex: 1; display: none; flex-direction: column; gap: 10px; padding: 14px; overflow: auto; min-width: 0; }
+    section.active { display: flex; }
+    h2 { margin: 0; font-size: 18px; }
+    p { margin: 0; color: var(--wors-muted); font-size: 13px; }
+    textarea { flex: 1; min-height: 220px; resize: none; font: 12.5px/1.45 var(--wors-mono) !important; user-select: text; tab-size: 2; }
+    .presets { display: flex; gap: 8px; flex-wrap: wrap; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    label.opt { display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid var(--wors-border); border-radius: 8px; cursor: pointer; flex: 1; min-width: 200px; }
+    label.opt small { display: block; color: var(--wors-muted); }
+    .saved { font-size: 12px; color: var(--wors-ok); }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <nav>
+      <button data-tab="appearance" class="active">🎨 Appearance</button>
+      <button data-tab="kernel">🧠 Kernel</button>
+      <button data-tab="storage">💾 Storage</button>
+      <button data-tab="about">ℹ️ About</button>
+    </nav>
+
+    <section id="appearance" class="active">
+      <h2>Appearance</h2>
+      <p>This is <code>/etc/user.css</code>. It is loaded into every part of WOrS, from the boot screen to the panic screen, and changes apply as you type.</p>
+      <div class="presets" id="presets"></div>
+      <textarea id="userCss" spellcheck="false" aria-label="/etc/user.css"></textarea>
+      <div class="row"><span id="userSaved" class="saved"></span></div>
+    </section>
+
+    <section id="kernel">
+      <h2>Kernel</h2>
+      <p>This is <code>/etc/kernel.css</code>. The kernel is configured in CSS, and every process is a DOM element (<code>.process</code>), so selectors schedule processes.</p>
+      <div class="row">
+        <label class="opt"><input type="radio" name="mode" value="bundled"> <span><b>Bundled (recommended)</b><small>Every installed app ships its own copy of WOrS, like Electron apps do. 2.4 GB each.</small></span></label>
+        <label class="opt"><input type="radio" name="mode" value="shared"> <span><b>Shared</b><small>Apps share one kernel. Fast and small, but not the WOrS way.</small></span></label>
+      </div>
+      <textarea id="kernelCss" spellcheck="false" aria-label="/etc/kernel.css"></textarea>
+      <div class="row"><span id="kernelSaved" class="saved"></span></div>
+    </section>
+
+    <section id="storage">
+      <h2>Storage</h2>
+      <p>Your whole disk is one IndexedDB database. These numbers are real.</p>
+      <div id="storageInfo" class="mono"></div>
+      <div class="row">
+        <button id="persist">Ask the browser to keep my files</button>
+        <span id="persistInfo" class="muted"></span>
+      </div>
+      <div class="row">
+        <button id="reset" class="danger">Factory reset this machine</button>
+        <span class="muted">Sends <code>POST /sys/reset</code> with sudo. Deletes every file. Reboots.</span>
+      </div>
+    </section>
+
+    <section id="about">
+      <h2>About WOrS</h2>
+      <p id="aboutText"></p>
+      <div class="row">
+        <button id="openHome">Open the WOrS home page</button>
+        <button id="openKernel">Read the kernel source</button>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="settings.js"></script>
+</body>
+</html>

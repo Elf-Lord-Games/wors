@@ -1,0 +1,163 @@
+import W, { fs, req, base, VERSION } from '../../os/sdk.js';
+
+W.applyTheme('settings');
+const $ = (id) => document.getElementById(id);
+
+/* ------------------------------------------------------------------ tabs */
+
+document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('nav button, section').forEach((x) => x.classList.remove('active'));
+  b.classList.add('active');
+  $(b.dataset.tab).classList.add('active');
+  if (b.dataset.tab === 'storage') loadStorage();
+}));
+if (W.args.tab) document.querySelector(`nav button[data-tab="${W.args.tab}"]`)?.click();
+
+/* ---------------------------------------------------------- live editors */
+
+function liveEditor(textarea, path, savedEl, after) {
+  let timer = null;
+  let lastSaved = '';
+  textarea.addEventListener('input', () => {
+    clearTimeout(timer);
+    savedEl.textContent = 'Editing...';
+    timer = setTimeout(async () => {
+      try {
+        await fs.write(path, textarea.value);
+        lastSaved = textarea.value;
+        savedEl.textContent = `Saved: PUT /fs${path} at ${new Date().toLocaleTimeString()}`;
+        if (after) after(textarea.value);
+      } catch (e) { savedEl.textContent = `${e.status || ''} ${e.message}`; }
+    }, 350);
+  });
+  textarea.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
+  });
+  return async () => { lastSaved = textarea.value = await fs.read(path).catch(() => ''); };
+}
+
+const loadUser = liveEditor($('userCss'), '/etc/user.css', $('userSaved'));
+const loadKernel = liveEditor($('kernelCss'), '/etc/kernel.css', $('kernelSaved'), syncMode);
+
+function syncMode(text) {
+  const m = text.match(/--wapp-mode:\s*([a-z]+)/);
+  const mode = m ? m[1] : 'bundled';
+  document.querySelectorAll('input[name=mode]').forEach((r) => { r.checked = r.value === mode; });
+}
+document.querySelectorAll('input[name=mode]').forEach((r) => r.addEventListener('change', async () => {
+  let t = $('kernelCss').value;
+  if (/--wapp-mode:\s*[a-z]+/.test(t)) t = t.replace(/--wapp-mode:\s*[a-z]+/, `--wapp-mode: ${r.value}`);
+  else t = t.replace(/:root\s*\{/, `:root {\n  --wapp-mode: ${r.value};`);
+  $('kernelCss').value = t;
+  await fs.write('/etc/kernel.css', t);
+  $('kernelSaved').textContent = r.value === 'shared'
+    ? 'Shared mode on. New app windows will share this kernel. Your apps are now 2.4 GB lighter and slightly sadder.'
+    : 'Bundled mode on. Every app gets its own WOrS again, as nature intended.';
+}));
+
+/* --------------------------------------------------------------- presets */
+
+const HEADER = '/* /etc/user.css: loaded into every part of WOrS. Edit freely. */\n';
+const PRESETS = {
+  'Default': '',
+  'WOrS 95': `:root {
+  --wors-font: Tahoma, "MS Sans Serif", "Segoe UI", sans-serif;
+  --wors-bg: #008080; --wors-fg: #000; --wors-muted: #404040; --wors-accent: #000080; --wors-accent-fg: #fff;
+  --wors-surface: #c0c0c0; --wors-surface-2: #c0c0c0; --wors-border: #808080; --wors-radius: 0px;
+  --wors-shadow: 1px 1px 0 #000; --wors-window-bg: #c0c0c0; --wors-titlebar-fg: #fff;
+  --wors-titlebar-bg: linear-gradient(90deg, #000080, #1084d0);
+  --wors-titlebar-inactive-bg: linear-gradient(90deg, #808080, #b5b5b5);
+  --wors-taskbar-bg: #c0c0c0; --wors-taskbar-height: 40px; --wors-ok: #008000;
+  --wors-panic-bg: #0000aa; --wors-panic-fg: #fff;
+  color-scheme: light;
+}
+.wors-window, .wors-start, .wors-task, .wors-menu, .wors-app button, .wors-win-btn {
+  border: 2px outset #fff !important; border-radius: 0 !important;
+}
+.wors-titlebar { height: 26px; }
+.wors-win-btn { background: #c0c0c0; color: #000; width: 22px; height: 18px; font-size: 12px; }
+.wors-start { background: #c0c0c0; color: #000; }
+.wors-start-logo { background: #000080; color: #fff; border-radius: 0; }
+.wors-task-active { border-style: inset !important; box-shadow: none; }
+.wors-tray { border: 2px inset #fff; height: 30px; }
+.wors-icon-label { color: #fff; text-shadow: none; }
+.wors-menu { background: #c0c0c0; backdrop-filter: none; }
+.wors-menu-item:hover { background: #000080; color: #fff; }
+.wors-app input, .wors-app textarea, .wors-app select { background: #fff; color: #000; border: 2px inset #fff; border-radius: 0; }
+body[data-app="terminal"] { --term-bg: #000; --term-fg: #c0c0c0; --term-prompt: #c0c0c0; --term-path: #c0c0c0; }
+`,
+  'Phosphor': `:root {
+  --wors-font: var(--wors-mono);
+  --wors-bg: #000; --wors-fg: #33ff66; --wors-muted: #1f9940; --wors-accent: #33ff66; --wors-accent-fg: #000;
+  --wors-surface: #000; --wors-surface-2: #001a08; --wors-border: #1f9940; --wors-radius: 0px; --wors-shadow: 0 0 18px #33ff6640;
+  --wors-titlebar-bg: #003311; --wors-titlebar-inactive-bg: #000; --wors-titlebar-fg: #33ff66; --wors-taskbar-bg: #000;
+  --wors-boot-fg: #33ff66; --wors-panic-fg: #33ff66;
+}
+* { text-shadow: 0 0 4px #33ff6699; }
+body[data-app="terminal"] { --term-bg: #000; --term-fg: #33ff66; --term-prompt: #33ff66; --term-path: #33ff66; }
+`,
+  'Comic Sans Enterprise': `:root {
+  --wors-font: "Comic Sans MS", "Comic Neue", cursive;
+  --wors-bg: repeating-linear-gradient(45deg, #ffd1f0 0 40px, #d1f0ff 40px 80px);
+  --wors-fg: #3b1f5e; --wors-muted: #7a5c99; --wors-accent: #ff4fb8; --wors-accent-fg: #fff;
+  --wors-surface: #fffaf0; --wors-surface-2: #fff0fa; --wors-border: #ffb3e0; --wors-radius: 22px;
+  --wors-window-bg: #fffaf0; --wors-titlebar-bg: #ff9ad5; --wors-titlebar-inactive-bg: #ffd1ec; --wors-titlebar-fg: #3b1f5e;
+  --wors-taskbar-bg: #ffe0f4; --wors-panic-bg: #ff4fb8; --wors-panic-fg: #fff;
+  color-scheme: light;
+}
+.wors-icon-label { color: #3b1f5e; text-shadow: none; font-weight: 700; }
+.wors-window { transform: rotate(-.4deg); }
+.wors-focused { transform: none; }
+body[data-app="terminal"] { --term-bg: #fffaf0; --term-fg: #3b1f5e; --term-prompt: #ff4fb8; --term-path: #00a0d0; }
+`,
+  'Frosted Glass': `:root {
+  --wors-bg: radial-gradient(800px 500px at 15% 20%, #ff8a5c 0%, transparent 60%), radial-gradient(900px 600px at 85% 30%, #5ce1ff 0%, transparent 55%), radial-gradient(900px 700px at 50% 100%, #8a5cff 0%, transparent 60%), #1a1d33;
+  --wors-window-bg: rgba(30, 34, 60, .55); --wors-surface: rgba(30, 34, 60, .55); --wors-surface-2: rgba(255, 255, 255, .08);
+  --wors-titlebar-bg: rgba(255, 255, 255, .10); --wors-titlebar-inactive-bg: rgba(255, 255, 255, .04);
+  --wors-radius: 16px;
+}
+.wors-window { backdrop-filter: blur(24px) saturate(1.4); }
+`,
+};
+for (const [name, css] of Object.entries(PRESETS)) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.addEventListener('click', async () => {
+    const t = HEADER + (css ? `\n/* Preset: ${name} */\n${css}` : '');
+    $('userCss').value = t;
+    await fs.write('/etc/user.css', t);
+    $('userSaved').textContent = `Applied "${name}". Everything you can see just got restyled by one PUT request.`;
+  });
+  $('presets').append(b);
+}
+
+/* --------------------------------------------------------------- storage */
+
+async function loadStorage() {
+  const j = await (await req('GET', 'sys/meminfo')).json();
+  $('storageInfo').innerHTML = `Used: ${W.fmtBytes(j.storage.usedBytes)} of ${W.fmtBytes(j.storage.quotaBytes)}<br>Kernels: ${j.kernels.running} (${j.kernels.bundled} bundled inside apps)<br>Swap: 4 KB of cookies`;
+  if (navigator.storage && navigator.storage.persisted) {
+    $('persistInfo').textContent = (await navigator.storage.persisted()) ? 'The browser has agreed not to delete your files. Probably.' : 'The browser may delete your files if it runs low on space.';
+  }
+}
+$('persist').onclick = async () => {
+  if (!navigator.storage || !navigator.storage.persist) return alert('This browser has no way to ask.');
+  const ok = await navigator.storage.persist();
+  $('persistInfo').textContent = ok ? 'Granted. Your files are now slightly more permanent.' : 'The browser said no.';
+};
+$('reset').onclick = async () => {
+  if (!confirm('Factory reset deletes every file on this machine, including anything you installed, and reboots.\n\nContinue?')) return;
+  W.sudo(true);
+  try { await req('POST', 'sys/reset'); } finally { W.sudo(false); }
+};
+
+/* ----------------------------------------------------------------- about */
+
+$('aboutText').innerHTML = `WOrS ${VERSION}, the Web Operating (r) System, by Elf Lord Studios.<br><br>
+Kernel: <code>sw.js</code>, a service worker. Machine: <code>${W.esc(W.machine)}</code>.<br>
+Everything is a web app. We took that literally.`;
+$('openHome').onclick = () => W.run('browser', { url: base + 'os/home.html' });
+$('openKernel').onclick = () => W.run('notepad', { path: '/boot/kernel.js' });
+
+loadUser();
+loadKernel().then(() => syncMode($('kernelCss').value));

@@ -1,0 +1,224 @@
+/*
+ * WOrS base theme.
+ *
+ * Every visible part of WOrS uses these classes and variables. Override any
+ * of them in /etc/user.css (it loads after this file, everywhere).
+ */
+
+:root {
+  --wors-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --wors-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+  --wors-bg: radial-gradient(1200px 700px at 20% 10%, #3a3f9e 0%, transparent 60%), radial-gradient(900px 600px at 90% 90%, #7a2f8f 0%, transparent 60%), #14162b;
+  --wors-fg: #e8e9f3;
+  --wors-muted: #9a9cb8;
+  --wors-accent: #7c7cff;
+  --wors-accent-fg: #fff;
+  --wors-danger: #ff5d6c;
+  --wors-ok: #4cd97b;
+  --wors-surface: #1d2038;
+  --wors-surface-2: #262a48;
+  --wors-border: rgba(255, 255, 255, .12);
+  --wors-radius: 10px;
+  --wors-shadow: 0 18px 50px rgba(0, 0, 0, .45), 0 2px 8px rgba(0, 0, 0, .3);
+  --wors-window-bg: var(--wors-surface);
+  --wors-titlebar-bg: #2a2e52;
+  --wors-titlebar-fg: var(--wors-fg);
+  --wors-titlebar-inactive-bg: #22253f;
+  --wors-taskbar-bg: rgba(16, 18, 36, .82);
+  --wors-taskbar-height: 46px;
+  --wors-boot-bg: #000;
+  --wors-boot-fg: #c8c8c8;
+  --wors-panic-bg: #000;
+  --wors-panic-fg: #e8e8e8;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+
+body.wors {
+  font-family: var(--wors-font);
+  color: var(--wors-fg);
+  background: var(--wors-bg);
+  overflow: hidden;
+  user-select: none;
+}
+
+/* ----------------------------------------------------------------- boot */
+
+.wors-boot {
+  position: fixed; inset: 0; padding: 24px 28px;
+  background: var(--wors-boot-bg); color: var(--wors-boot-fg);
+  font: 14px/1.55 var(--wors-mono); overflow: auto; white-space: pre-wrap;
+}
+.wors-boot-title { color: #fff; font-weight: 700; margin-bottom: 8px; }
+.wors-boot-ok { color: var(--wors-ok); }
+.wors-boot-fail, .wors-boot-error { color: var(--wors-danger); }
+
+/* ---------------------------------------------------------------- login */
+
+.wors-login { position: fixed; inset: 0; display: grid; place-items: center; backdrop-filter: blur(6px); }
+.wors-login-card {
+  display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 36px 44px;
+  background: color-mix(in srgb, var(--wors-surface) 85%, transparent); border: 1px solid var(--wors-border);
+  border-radius: calc(var(--wors-radius) * 2); box-shadow: var(--wors-shadow);
+}
+.wors-login-avatar { font-size: 56px; width: 96px; height: 96px; display: grid; place-items: center; border-radius: 50%; background: var(--wors-surface-2); }
+.wors-login-user { font-size: 22px; font-weight: 600; }
+.wors-login-button {
+  display: inline-flex; align-items: center; gap: 10px; font: 600 15px var(--wors-font); cursor: pointer;
+  padding: 10px 18px; border-radius: 8px; border: 1px solid var(--wors-border); background: #fff; color: #1f1f1f;
+}
+.wors-login-button:hover { filter: brightness(.95); }
+.wors-login-button-logo { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; background: var(--wors-accent); color: #fff; font-weight: 800; font-size: 13px; }
+.wors-login-fineprint { font-size: 12px; color: var(--wors-muted); max-width: 260px; text-align: center; }
+
+/* -------------------------------------------------------------- desktop */
+
+.wors-desktop { position: fixed; inset: 0 0 var(--wors-taskbar-height) 0; }
+.wors-icons { position: absolute; inset: 12px; display: flex; flex-direction: column; flex-wrap: wrap; align-content: flex-start; gap: 6px; }
+.wors-icon {
+  width: 92px; padding: 8px 4px; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  background: none; border: 1px solid transparent; border-radius: 8px; color: var(--wors-fg); cursor: default; font: inherit;
+}
+.wors-icon:hover { background: rgba(255, 255, 255, .08); }
+.wors-icon:focus { background: color-mix(in srgb, var(--wors-accent) 30%, transparent); border-color: var(--wors-accent); outline: none; }
+.wors-icon-glyph { font-size: 36px; line-height: 1; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .4)); }
+.wors-icon-label { font-size: 12.5px; text-shadow: 0 1px 3px rgba(0, 0, 0, .9); text-align: center; word-break: break-word; }
+.wors-windows { position: absolute; inset: 0; pointer-events: none; }
+
+/* -------------------------------------------------------------- windows */
+
+.wors-window {
+  position: absolute; display: flex; flex-direction: column; pointer-events: auto;
+  background: var(--wors-window-bg); border: 1px solid var(--wors-border); border-radius: var(--wors-radius);
+  box-shadow: var(--wors-shadow); overflow: hidden; min-width: 260px; min-height: 160px;
+  animation: wors-pop .16s ease-out;
+}
+@keyframes wors-pop { from { opacity: 0; transform: scale(.96); } }
+.wors-window.wors-closing { opacity: 0; transform: scale(.96); transition: opacity .15s, transform .15s; }
+.wors-window.wors-minimized { display: none; }
+.wors-window.wors-suspended { display: none; }
+.wors-window.wors-maximized { left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; border-radius: 0; }
+.wors-titlebar {
+  display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 12px; flex: none;
+  background: var(--wors-titlebar-inactive-bg); color: var(--wors-titlebar-fg); cursor: default; touch-action: none;
+}
+.wors-focused .wors-titlebar { background: var(--wors-titlebar-bg); }
+.wors-title-icon { font-size: 15px; }
+.wors-title { flex: 1; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wors-title-meta { font-weight: 400; color: var(--wors-muted); }
+.wors-win-controls { display: flex; gap: 2px; }
+.wors-win-btn {
+  width: 30px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--wors-titlebar-fg);
+  font: 16px/1 var(--wors-font); cursor: pointer;
+}
+.wors-win-btn:hover { background: rgba(255, 255, 255, .12); }
+.wors-win-close:hover { background: var(--wors-danger); color: #fff; }
+.wors-body { flex: 1; position: relative; background: var(--wors-window-bg); }
+.wors-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--wors-window-bg); }
+.wors-resize { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; }
+body.wors-dragging .wors-frame { pointer-events: none; }
+body.wors-dragging { cursor: grabbing; }
+
+/* -------------------------------------------------------------- taskbar */
+
+.wors-taskbar {
+  position: fixed; left: 0; right: 0; bottom: 0; height: var(--wors-taskbar-height);
+  display: flex; align-items: center; gap: 6px; padding: 0 8px;
+  background: var(--wors-taskbar-bg); backdrop-filter: blur(14px); border-top: 1px solid var(--wors-border); z-index: 100000;
+}
+.wors-start {
+  display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 8px; border: 0;
+  background: var(--wors-accent); color: var(--wors-accent-fg); font: 700 14px var(--wors-font); cursor: pointer;
+}
+.wors-start-logo { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; background: rgba(255, 255, 255, .22); font-size: 12px; }
+.wors-tasks { flex: 1; display: flex; gap: 4px; overflow: hidden; }
+.wors-task {
+  display: flex; align-items: center; gap: 6px; max-width: 200px; height: 34px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid transparent; background: rgba(255, 255, 255, .05); color: var(--wors-fg); font: 13px var(--wors-font); cursor: pointer;
+}
+.wors-task:hover { background: rgba(255, 255, 255, .1); }
+.wors-task-active { background: rgba(255, 255, 255, .14); border-color: var(--wors-border); box-shadow: inset 0 -2px 0 var(--wors-accent); }
+.wors-task-suspended { opacity: .45; text-decoration: line-through; }
+.wors-task-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wors-tray { display: flex; align-items: center; gap: 10px; padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+
+/* ----------------------------------------------------------------- menu */
+
+.wors-menu {
+  position: fixed; left: 8px; bottom: calc(var(--wors-taskbar-height) + 8px); width: 300px; max-height: 70vh; overflow: auto;
+  padding: 8px; background: color-mix(in srgb, var(--wors-surface) 94%, transparent); backdrop-filter: blur(16px);
+  border: 1px solid var(--wors-border); border-radius: calc(var(--wors-radius) + 2px); box-shadow: var(--wors-shadow); z-index: 100001;
+}
+.wors-menu[hidden] { display: none; }
+.wors-menu-header { display: flex; justify-content: space-between; padding: 6px 10px 10px; font-size: 13px; color: var(--wors-muted); }
+.wors-menu-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
+  background: none; color: var(--wors-fg); font: 14px var(--wors-font); text-align: left; cursor: pointer;
+}
+.wors-menu-item:hover { background: rgba(255, 255, 255, .09); }
+.wors-menu-danger:hover { background: var(--wors-danger); color: #fff; }
+.wors-menu-icon { width: 22px; text-align: center; }
+.wors-menu-sep { height: 1px; margin: 6px 4px; background: var(--wors-border); }
+
+/* ---------------------------------------------------- process table & misc */
+
+.wors-proctable { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.wors-proctable .process { position: relative; }
+
+.wors-toasts { position: fixed; right: 12px; bottom: calc(var(--wors-taskbar-height) + 12px); display: flex; flex-direction: column; gap: 8px; z-index: 100002; pointer-events: none; }
+.wors-toast {
+  max-width: 360px; padding: 10px 14px; font-size: 13px; background: var(--wors-surface-2); border: 1px solid var(--wors-border);
+  border-left: 3px solid var(--wors-accent); border-radius: 8px; box-shadow: var(--wors-shadow); transition: opacity .5s;
+}
+.wors-toast-error { border-left-color: var(--wors-danger); }
+.wors-toast-out { opacity: 0; }
+
+.wors-kiosk .wors-taskbar, .wors-kiosk .wors-icons, .wors-kiosk .wors-titlebar, .wors-kiosk .wors-resize { display: none; }
+.wors-kiosk .wors-desktop { inset: 0; }
+.wors-kiosk .wors-window { border: 0; box-shadow: none; animation: none; }
+
+/* ---------------------------------------------------------------- panic */
+
+.wors-panic { position: fixed; inset: 0; z-index: 2147483647; background: var(--wors-panic-bg); color: var(--wors-panic-fg); padding: 24px; overflow: auto; cursor: pointer; }
+.wors-panic-text { margin: 0; font: 14px/1.5 var(--wors-mono); white-space: pre-wrap; }
+
+.wors-shutdown { position: fixed; inset: 0; display: grid; place-content: center; gap: 18px; background: #000; color: #f0a030; text-align: center; }
+.wors-shutdown-text { font: 28px var(--wors-font); }
+.wors-shutdown-button { justify-self: center; padding: 8px 18px; border-radius: 8px; border: 1px solid #444; background: #111; color: #ddd; font: 14px var(--wors-font); cursor: pointer; }
+
+/* ============================================================ app styles */
+/* System apps load this file too, with body.wors-app[data-app="..."]. */
+
+body.wors-app {
+  margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  font: 14px var(--wors-font); color: var(--wors-fg); background: var(--wors-window-bg);
+}
+.wors-app button, .wors-app .btn {
+  padding: 5px 11px; border-radius: 6px; border: 1px solid var(--wors-border); background: var(--wors-surface-2);
+  color: var(--wors-fg); font: 13px var(--wors-font); cursor: pointer;
+}
+.wors-app button:hover { filter: brightness(1.2); }
+.wors-app button.primary { background: var(--wors-accent); color: var(--wors-accent-fg); border-color: transparent; }
+.wors-app button.danger { color: var(--wors-danger); }
+.wors-app input, .wors-app select, .wors-app textarea {
+  font: 13px var(--wors-font); color: var(--wors-fg); background: color-mix(in srgb, var(--wors-surface) 70%, #000);
+  border: 1px solid var(--wors-border); border-radius: 6px; padding: 5px 8px;
+}
+.wors-app input:focus, .wors-app textarea:focus { outline: 2px solid var(--wors-accent); outline-offset: -1px; }
+.wors-app .toolbar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--wors-border); background: var(--wors-surface-2); flex: none; }
+.wors-app .toolbar .grow { flex: 1; }
+.wors-app .statusbar { flex: none; padding: 4px 10px; font-size: 12px; color: var(--wors-muted); border-top: 1px solid var(--wors-border); background: var(--wors-surface-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wors-app .content { flex: 1; overflow: auto; }
+.wors-app .muted { color: var(--wors-muted); }
+.wors-app .mono { font-family: var(--wors-mono); }
+.wors-app table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.wors-app th, .wors-app td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--wors-border); }
+.wors-app th { position: sticky; top: 0; background: var(--wors-surface-2); font-weight: 600; }
+.wors-app .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 11px; background: var(--wors-surface-2); border: 1px solid var(--wors-border); }
+.status-2xx { color: var(--wors-ok); }
+.status-3xx { color: #6cc4ff; }
+.status-4xx { color: #ffb347; }
+.status-5xx, .status-0xx { color: var(--wors-danger); }
+.status-418 { color: #ff7ad9; }

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Files</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    .path { flex: 1; font-family: var(--wors-mono); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; padding: 10px; align-content: start; }
+    .item { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: 8px; border: 1px solid transparent; background: none; color: inherit; font: 12.5px var(--wors-font); cursor: default; }
+    .item:hover { background: rgba(255, 255, 255, .06); }
+    .item.selected { background: color-mix(in srgb, var(--wors-accent) 28%, transparent); border-color: var(--wors-accent); }
+    .item .glyph { font-size: 34px; line-height: 1; }
+    .item .name { text-align: center; word-break: break-word; max-width: 100%; }
+    .content.drop { outline: 2px dashed var(--wors-accent); outline-offset: -6px; }
+    .empty { padding: 30px; text-align: center; color: var(--wors-muted); }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button id="up" title="Up one level">⬆</button>
+    <input id="path" class="path" aria-label="Path">
+    <button id="go">Go</button>
+  </div>
+  <div class="toolbar">
+    <button id="newfolder">New folder</button>
+    <button id="newfile">New file</button>
+    <button id="upload">Upload</button>
+    <button id="install" class="primary" title="Install a web app from a folder or .zip with an index.html">Install app</button>
+    <span class="grow"></span>
+    <button id="rename" disabled>Rename</button>
+    <button id="delete" class="danger" disabled>Delete</button>
+  </div>
+  <div id="content" class="content"><div id="grid" class="grid"></div></div>
+  <div id="status" class="statusbar"></div>
+  <input id="uploadInput" type="file" multiple hidden>
+  <input id="installFolder" type="file" webkitdirectory hidden>
+  <input id="installZip" type="file" accept=".zip,application/zip" hidden>
+  <script type="module" src="files.js"></script>
+</body>
+</html>

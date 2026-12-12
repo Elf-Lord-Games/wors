@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Terminal</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    body[data-app="terminal"] { --term-bg: #0e0f1a; --term-fg: #d8dbf0; --term-prompt: #7c7cff; --term-path: #4cd97b; background: var(--term-bg); }
+    .term { flex: 1; overflow: auto; padding: 10px 12px; font: 13.5px/1.45 var(--wors-mono); color: var(--term-fg); user-select: text; cursor: text; }
+    .term-line { white-space: pre-wrap; word-break: break-word; min-height: 1.45em; }
+    .term-err { color: var(--wors-danger); }
+    .term-dim { color: var(--wors-muted); }
+    .term-ok { color: var(--wors-ok); }
+    .term-http { color: var(--wors-muted); font-size: 12px; }
+    .term-http .m { font-weight: 700; }
+    .term-input-line { display: flex; white-space: pre; }
+    .term-prompt-user { color: var(--term-prompt); font-weight: 700; }
+    .term-prompt-path { color: var(--term-path); font-weight: 700; }
+    .term-input { flex: 1; min-width: 0; background: transparent !important; border: 0 !important; outline: none !important; padding: 0 !important; margin: 0; color: inherit !important; font: inherit !important; caret-color: var(--term-prompt); }
+    .term-dir { color: #6cc4ff; font-weight: 700; }
+    .term-app { color: #ffb347; }
+  </style>
+</head>
+<body>
+  <div id="term" class="term"></div>
+  <script type="module" src="terminal.js"></script>
+</body>
+</html>

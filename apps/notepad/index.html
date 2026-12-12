@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Notepad</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    #path { flex: 1; font-family: var(--wors-mono); }
+    #text { flex: 1; resize: none; border: 0 !important; border-radius: 0 !important; padding: 12px 14px !important; font: 13.5px/1.5 var(--wors-mono) !important; outline: none !important; tab-size: 2; user-select: text; }
+    .dirty #save { background: var(--wors-accent); color: var(--wors-accent-fg); }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <input id="path" aria-label="File path" placeholder="/home/user/untitled.txt">
+    <button id="open">Open</button>
+    <button id="save" title="Ctrl+S">Save</button>
+  </div>
+  <textarea id="text" spellcheck="false" aria-label="File contents"></textarea>
+  <div id="status" class="statusbar">Ready.</div>
+  <script type="module">
+    import W, { fs, norm } from '../../os/sdk.js';
+    W.applyTheme('notepad');
+    const $ = (id) => document.getElementById(id);
+    let path = W.args.path ? norm(W.args.path) : '';
+    let saved = '';
+    W.onTrace((r) => { $('status').textContent = `${r.method} ${r.path} -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`; });
+    const dirty = () => document.body.classList.toggle('dirty', $('text').value !== saved);
+
+    async function load(p) {
+      p = norm(p);
+      try {
+        const st = await fs.stat(p);
+        const t = st ? await fs.read(p) : '';
+        path = p; saved = t; $('text').value = t; $('path').value = p;
+        W.setTitle(`Notepad: ${p.split('/').pop()}`).catch(() => {});
+        if (!st) $('status').textContent = `${p} does not exist yet. Saving will PUT it into existence.`;
+        if (p === '/etc/user.css' || p === '/etc/kernel.css') $('status').textContent += '  Tip: this file applies live when you save.';
+      } catch (e) { alert(`${e.status || ''} ${e.message}`); }
+      dirty();
+    }
+    async function save() {
+      const p = norm($('path').value || path || '/home/user/untitled.txt');
+      try {
+        await fs.write(p, $('text').value);
+        path = p; saved = $('text').value; dirty();
+        W.setTitle(`Notepad: ${p.split('/').pop()}`).catch(() => {});
+      } catch (e) {
+        alert(`${e.status} ${e.statusText}: ${e.message}${e.status === 403 ? '\n\n(Try editing it from Terminal with sudo.)' : ''}`);
+      }
+    }
+    $('save').onclick = save;
+    $('open').onclick = () => load($('path').value);
+    $('path').addEventListener('keydown', (e) => { if (e.key === 'Enter') load($('path').value); });
+    $('text').addEventListener('input', dirty);
+    $('text').addEventListener('keydown', (e) => {
+      if (e.key === 's' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+      if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
+    });
+    if (path) load(path); else { $('path').value = '/home/user/untitled.txt'; $('text').focus(); }
+  </script>
+</body>
+</html>

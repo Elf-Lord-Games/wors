@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Browser</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    #url { flex: 1; }
+    .view { flex: 1; position: relative; background: #fff; }
+    #frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+    .hint { flex: none; padding: 4px 10px; font-size: 12px; color: var(--wors-muted); background: var(--wors-surface-2); border-top: 1px solid var(--wors-border); }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button id="back" title="Back">←</button>
+    <button id="fwd" title="Forward">→</button>
+    <button id="reload" title="Reload">⟳</button>
+    <button id="home" title="Home">🏠</button>
+    <input id="url" aria-label="Address" spellcheck="false">
+    <button id="install" class="primary" title="Install this page as an app">Install</button>
+  </div>
+  <div class="view"><iframe id="frame" title="Page" allow="clipboard-read; clipboard-write; fullscreen; autoplay; microphone; camera; geolocation" referrerpolicy="no-referrer"></iframe></div>
+  <div class="hint" id="hint">A blank page usually means the site refuses to be embedded (X-Frame-Options). It doesn't want to be a WOrS process.</div>
+  <script type="module">
+    import W, { base } from '../../os/sdk.js';
+    W.applyTheme('browser');
+    const $ = (id) => document.getElementById(id);
+    const HOME = base + 'os/home.html';
+    const stack = []; let pos = -1;
+
+    function normalize(u) {
+      u = u.trim();
+      if (!u) return HOME;
+      if (u.startsWith('/')) return W.fs.url(u);
+      if (/^[a-z]+:/i.test(u)) return u;
+      if (/^[^\s]+\.[^\s]+$/.test(u)) return 'https://' + u;
+      return 'https://duckduckgo.com/?q=' + encodeURIComponent(u);
+    }
+    function go(u, push = true) {
+      const url = normalize(u);
+      if (push) { stack.splice(pos + 1); stack.push(url); pos = stack.length - 1; }
+      $('frame').src = url;
+      $('url').value = url;
+      W.setTitle('Browser: ' + url.replace(/^https?:\/\//, '').slice(0, 40)).catch(() => {});
+    }
+    $('frame').addEventListener('load', () => {
+      try {
+        const href = $('frame').contentWindow.location.href;
+        if (href && href !== 'about:blank') {
+          $('url').value = href;
+          const t = $('frame').contentDocument.title;
+          if (t) W.setTitle('Browser: ' + t).catch(() => {});
+          if (stack[pos] !== href) { stack.splice(pos + 1); stack.push(href); pos = stack.length - 1; }
+        }
+      } catch { /* cross-origin: we don't get to know where it went */ }
+    });
+    $('url').addEventListener('keydown', (e) => { if (e.key === 'Enter') go($('url').value); });
+    $('back').onclick = () => { if (pos > 0) go(stack[--pos], false); };
+    $('fwd').onclick = () => { if (pos < stack.length - 1) go(stack[++pos], false); };
+    $('reload').onclick = () => go(stack[pos] || HOME, false);
+    $('home').onclick = () => go(HOME);
+    $('install').onclick = async () => {
+      const url = $('url').value;
+      let guess = 'App';
+      try { guess = $('frame').contentDocument.title || new URL(url).hostname.replace(/^www\./, ''); } catch { try { guess = new URL(url).hostname.replace(/^www\./, ''); } catch { /* keep */ } }
+      const name = prompt('Install this page as an app. Name:', guess);
+      if (!name) return;
+      const bundled = !/--wapp-mode:\s*shared/.test(await W.fs.read('/etc/kernel.css').catch(() => ''));
+      const p = await W.installUrl(name, url, { bundled });
+      alert(`Installed ${name} (${p}).${bundled ? '\n\nIt bundles its own copy of WOrS (2.4 GB). You are welcome.' : ''}`);
+    };
+    go(W.args.url || HOME);
+  </script>
+</body>
+</html>

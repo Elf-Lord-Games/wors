@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>WOrS Home</title>
+  <style>
+    body { margin: 0; font: 15px/1.6 system-ui, sans-serif; background: #fbfbfe; color: #20222e; }
+    main { max-width: 720px; margin: 0 auto; padding: 32px 24px 48px; }
+    h1 { font-size: 34px; margin: 0 0 4px; }
+    h1 span { color: #5b5bf0; }
+    .tag { color: #6a6e85; margin: 0 0 28px; }
+    h2 { font-size: 18px; margin: 28px 0 8px; }
+    code { background: #eef0f8; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+    a { color: #4a4ae0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+    .grid a { display: block; padding: 12px 14px; border: 1px solid #e3e5f0; border-radius: 10px; text-decoration: none; color: inherit; background: #fff; }
+    .grid a:hover { border-color: #5b5bf0; }
+    .grid b { display: block; }
+    .grid small { color: #6a6e85; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>W<span>O</span>r<span>S</span></h1>
+  <p class="tag">The Web Operating (r) System. Everything is a web app, so the operating system is one too.</p>
+
+  <h2>What is this?</h2>
+  <p>WOrS is a working operating system made entirely of web technology, taken as far as it will go:</p>
+  <ul>
+    <li><b>The kernel is a service worker.</b> Its source is at <code>/boot/kernel.js</code> in your filesystem.</li>
+    <li><b>Every syscall is an HTTP request.</b> Reading a file is <code>GET /fs/...</code>, and killing a process is <code>DELETE /sys/proc/42</code>.</li>
+    <li><b>Every error is an HTTP status code.</b> File not found is a real 404. Deleting the kernel gets you a 418.</li>
+    <li><b>Every process is an iframe</b>, and every process is also a DOM element, so CSS is your scheduler.</li>
+    <li><b>Everything is styleable</b>, from the boot screen to the panic screen, through <code>/etc/user.css</code>.</li>
+    <li><b>Every app ships its own copy of WOrS</b>, like Electron apps ship a whole browser.</li>
+  </ul>
+
+  <h2>Go somewhere</h2>
+  <div class="grid">
+    <a href="../index.html?m=inception"><b>🌀 WOrS, inside WOrS</b><small>Boots another WOrS in this window. It has its own browser.</small></a>
+    <a href="../fs/"><b>📂 Your filesystem, as a website</b><small>GET / returns an Apache-style index. Because it is one.</small></a>
+    <a href="../sys/"><b>🧾 The syscall table</b><small>As JSON.</small></a>
+    <a href="../sys/dmesg"><b>📜 dmesg</b><small>Kernel log. Lives in RAM, forgets often.</small></a>
+    <a href="https://en.wikipedia.org/wiki/Web_operating_system"><b>📚 Wikipedia</b><small>Prior art, in case you think we're joking.</small></a>
+    <a href="https://github.com/Elf-Lord-Games/wors"><b>🐙 Source code</b><small>On GitHub. Some sites refuse to load inside an iframe; GitHub is one of them.</small></a>
+  </div>
+
+  <h2>Installing apps</h2>
+  <p>WOrS runs normal web apps without changes:</p>
+  <ul>
+    <li><b>From a URL:</b> open it in Browser and click <b>Install</b>, or run <code>install https://example.com MyApp</code> in Terminal.</li>
+    <li><b>From files:</b> in Files, click <b>Install app</b> and pick a folder or a .zip that has an <code>index.html</code>. The app is copied into <code>/apps</code> and served by the kernel.</li>
+  </ul>
+  <p>Installed apps bundle their own copy of WOrS by default. To make them share the kernel instead, set <code>--wapp-mode: shared</code> in <code>/etc/kernel.css</code>. We'll judge you.</p>
+</main>
+</body>
+</html>
