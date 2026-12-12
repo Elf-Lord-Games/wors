@@ -2,6 +2,10 @@ name: Bootable ISO
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'boot/**'
+      - '.github/workflows/iso.yml'
   push:
     tags: ['v*']
     branches: [main]

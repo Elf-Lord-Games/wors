@@ -95,7 +95,8 @@ const STATUS_TEXT = {
   200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 416: 'Range Not Satisfiable',
   301: 'Moved Permanently', 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found',
   405: 'Method Not Allowed', 409: 'Conflict', 412: 'Precondition Failed', 418: "I'm a teapot",
-  423: 'Locked', 429: 'Too Many Requests', 500: 'Internal Server Error', 507: 'Insufficient Storage',
+  423: 'Locked', 426: 'Upgrade Required', 429: 'Too Many Requests', 500: 'Internal Server Error',
+  501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 507: 'Insufficient Storage',
 };
 
 function respond(status, body, headers = {}, machine = 'main') {
@@ -381,6 +382,10 @@ const KERNEL_CSS = `/*
   /* Reopen the windows you had open when you last shut down. on | off */
   --session-restore: on;
 
+  /* Updates, from GitHub releases. notify: tell me. install: install it and
+     tell me to reboot. off: leave me alone. Settings > Updates checks anytime. */
+  --auto-update: notify;
+
   /* The Browser's search engine. It has to allow being embedded in an iframe,
      which rules out most of the famous ones. %s is the query. */
   --browser-search: "https://search.marginalia.nu/search?query=%s";
@@ -532,6 +537,32 @@ async function killTree(m, pid, signal) {
   return victims;
 }
 
+const UPDATE_REPO = 'Elf-Lord-Games/wors';
+
+// "0.10.0" > "0.9.3". Tags may have a leading v.
+function newerThan(a, b) {
+  const pa = String(a).replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+}
+
+// What is hosting WOrS: bare metal (wors-host), Electron, or nothing (a browser).
+async function hostInfo() {
+  try {
+    const r = await fetch(new URL('_host/info', self.registration.scope), { headers: { 'X-WOrS-Host': '1' }, cache: 'no-store' });
+    if (r.ok && (r.headers.get('content-type') || '').includes('json')) return await r.json();
+  } catch { /* no host */ }
+  return null;
+}
+
+async function latestRelease() {
+  const r = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+  if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+  const j = await r.json();
+  return { version: String(j.tag_name).replace(/^v/, ''), tag: j.tag_name, name: j.name || j.tag_name, notes: j.body || '', url: j.html_url, published: j.published_at };
+}
+
 async function readJson(req) {
   try { return await req.json(); } catch { return {}; }
 }
@@ -546,7 +577,7 @@ async function handleSys(req, url, m, path) {
       return json(200, {
         kernel: KERNEL_VERSION,
         machine: m,
-        syscalls: ['boot', 'proc', 'time', 'uname', 'meminfo', 'dmesg', 'machines', 'notify', 'panic', 'reset', 'oauth/token'],
+        syscalls: ['boot', 'proc', 'time', 'uname', 'meminfo', 'dmesg', 'machines', 'notify', 'update', 'panic', 'reset', 'oauth/token'],
         note: 'Every syscall is an HTTP request. You are looking at the syscall table. As JSON.',
       }, m);
     }
@@ -655,6 +686,54 @@ async function handleSys(req, url, m, path) {
       const b = await readJson(req);
       broadcast({ type: 'notify', machine: m, title: String(b.title || 'Notification'), body: String(b.body || ''), icon: b.icon || '🔔' });
       return json(202, { queued: true, note: 'Accepted. Whether a human sees it is out of our hands.' }, m);
+    }
+
+    case 'update': {
+      // Updates come from GitHub releases. Where they get installed depends on
+      // what is hosting WOrS: on bare metal, wors-host downloads the release;
+      // in WOrS Lite, the web server already is the update, so we just ask the
+      // browser for the newest kernel.
+      const host = await hostInfo();
+      const current = (host && host.version) || KERNEL_VERSION;
+      if (method === 'GET') {
+        let latest;
+        try { latest = await latestRelease(); } catch (e) { return err(503, `Can't reach the update server: ${e.message}`, m); }
+        const available = newerThan(latest.version, current);
+        return json(available ? 426 : 200, {
+          current, latest, available,
+          host: host ? host.name || 'host' : 'browser',
+          canInstall: host ? !!host.update : true,
+          note: available ? 'Upgrade Required. Well, recommended. 426 is just more fun than 200.' : 'You are running the latest WOrS. For now.',
+        }, m);
+      }
+      if (method === 'POST') {
+        if (!hasSudo(req)) return err(403, 'EACCES: updating the operating system requires sudo', m);
+        if (host) {
+          if (!host.update) return err(501, `This host (${host.name || 'unknown'}) can't install updates. Get a newer build of it.`, m);
+          const b = await readJson(req);
+          let tag = b.tag;
+          if (!tag) { try { tag = (await latestRelease()).tag; } catch (e) { return err(503, `Can't reach the update server: ${e.message}`, m); } }
+          const r = await fetch(new URL('_host/update', self.registration.scope), {
+            method: 'POST', headers: { 'X-WOrS-Host': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ tag }),
+          });
+          const out = await r.json().catch(() => ({}));
+          if (!r.ok) return err(r.status === 404 ? 502 : r.status, out.error || `The host refused the update (HTTP ${r.status}).`, m);
+          klog(`update: host installed ${tag}; it takes effect at the next reboot`);
+          broadcast({ type: 'notify', machine: m, title: 'Update installed', body: `WOrS ${tag} is ready. Reboot to start using it.`, icon: '⬆️' });
+          return json(202, { installed: tag, reboot: true, note: 'Accepted. Reboot to finish.' }, m);
+        }
+        let pending = false;
+        try { const reg = await self.registration.update(); pending = !!(reg && (reg.installing || reg.waiting)); } catch { /* offline */ }
+        if (pending) {
+          klog('update: a new kernel is installing; it takes effect at the next reboot');
+          broadcast({ type: 'notify', machine: m, title: 'Update installed', body: 'A new kernel is ready. Reboot to start using it.', icon: '⬆️' });
+        }
+        return json(pending ? 202 : 200, {
+          reboot: pending,
+          note: pending ? 'A new kernel is installing. Reboot to finish.' : 'The server has nothing newer. WOrS Lite always runs whatever the website serves.',
+        }, m);
+      }
+      return err(405, 'GET /sys/update to check, POST /sys/update (sudo) to install', m);
     }
 
     case 'panic': {

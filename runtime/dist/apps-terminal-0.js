@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.3.0";
+var VERSION = "0.3.1";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -470,6 +470,25 @@ async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } =
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
 }
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
 var WOrS = {
   VERSION,
   base,
@@ -508,7 +527,8 @@ var WOrS = {
   download,
   hotkeyName,
   IMAGE_EXT,
-  MEDIA_EXT
+  MEDIA_EXT,
+  update
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -5060,7 +5080,7 @@ ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
-           sudo <cmd>   http on|off   panic   reboot   shutdown   history   clear   exit
+           sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
 
 Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
 var COMMANDS = {
@@ -5443,6 +5463,15 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
   },
   async exit() {
     await sdk_default.exit();
+  },
+  async update([sub]) {
+    if (sub && sub !== "check" && sub !== "install") throw new Error("usage: update [check|install]");
+    const u = await sdk_default.update.check();
+    const lines = [`WOrS ${u.current} (${u.host}). Latest release: ${u.latest.tag}, ${u.latest.published ? u.latest.published.slice(0, 10) : "unknown date"}.`];
+    if (!u.available) return lines.concat("You are up to date.").join("\n");
+    if (sub !== "install") return lines.concat(`426 Upgrade Required. Run \`update install\` to install ${u.latest.tag}.`).join("\n");
+    const r = await sdk_default.update.install(u.latest.tag);
+    return lines.concat(r.note || "Installed.", r.reboot ? "Run `reboot` to start using it." : "").filter(Boolean).join("\n");
   },
   async notify(args2) {
     if (!args2.length) throw new Error("usage: notify <title> [body]");

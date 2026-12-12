@@ -70,7 +70,7 @@ The desktop has the things you'd expect: a start menu that searches apps and fil
 
 ## Booting it for real
 
-WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), about 100 lines of Python that serves WOrS on `127.0.0.1` and lets the Shut down and Reboot buttons actually power off the machine. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
+WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), a couple of hundred lines of Python that serves WOrS on `127.0.0.1`, lets the Shut down and Reboot buttons actually power off the machine, and installs updates. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
 
 Download `wors.iso` from the [releases](../../releases) or the latest [Bootable ISO](../../actions/workflows/iso.yml) run, then boot it in a VM, or write it to a USB stick (with Etcher, Rufus in DD mode, or `dd`). CI also boots every build in QEMU and uploads screenshots.
 
@@ -82,6 +82,15 @@ docker run --rm --privileged -v "$PWD:/src" -w /src debian:bookworm bash boot/bu
 ```
 
 It's a live image, so your WOrS filesystem lives in RAM and is gone when you power off. Use Settings > Storage > Back up to save a .zip to a USB stick first. (Ironically, the web-only version is the one that keeps your files.)
+
+## Updates
+
+WOrS updates itself from [GitHub releases](../../releases). The kernel checks with `GET sys/update`, which answers **426 Upgrade Required** when there's a newer release and 200 when you're current. `POST sys/update` (with sudo) installs it:
+
+- **WOrS Lite** (in a browser) always runs whatever the website serves, so installing just asks the browser for the newest kernel. Reboot to use it.
+- **Bare metal**: `wors-host` downloads the release, unpacks it into `/var/lib/wors`, and serves it from there after a reboot. `POST _host/rollback` goes back to the version the image shipped with. On the live USB, `/var/lib` lives in RAM, so an update lasts until you power off.
+
+Use Settings > Updates or `update` / `update install` in the Terminal. Automatic updates are configured in CSS, obviously: `--auto-update: notify | install | off` in `/etc/kernel.css` (default `notify`).
 
 ## Syscall reference
 
@@ -104,6 +113,8 @@ PATCH  sys/proc/<pid>            {title, state, priority}
 DELETE sys/proc/<pid>?signal=X   kill (pid 1 panics the kernel)
 GET    sys/time | sys/uname | sys/meminfo | sys/dmesg | sys/machines
 POST   sys/notify                show a notification {title, body}
+GET    sys/update                check for a newer release (426 Upgrade Required if there is one)
+POST   sys/update                install it (needs sudo) {tag}
 POST   sys/panic                 exactly what it sounds like
 POST   sys/reset                 factory reset (needs sudo)
 POST   sys/oauth/token           exchange an authorization code for a token
