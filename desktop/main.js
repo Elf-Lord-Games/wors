@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const server = require('./server');
+const { createUpdater, versionOf } = require('./update');
 
 /* ------------------------------------------------------------- settings */
 
@@ -48,13 +49,26 @@ if (!fs.existsSync(path.join(ROOT, 'sw.js'))) {
 if (option('profile')) app.setPath('userData', path.resolve(option('profile')));
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
+// WOrS updates (PR #6) go in the user-data folder and are served instead of
+// the built-in copy. Not with --dev or --root: then you're serving your own.
+const updater = DEV || option('root') ? null : createUpdater({
+  builtin: ROOT,
+  state: path.join(app.getPath('userData'), 'wors-updates'),
+  fetch: (url) => require('electron').net.fetch(url),
+});
+const servedRoot = () => (updater ? updater.root() : ROOT);
+
 /* ------------------------------------------------------------- the host */
 
 function info() {
   return {
     name: 'WOrS Desktop',
     kind: 'electron', // bare metal says nothing here; wm.js tells them apart by this
-    version: app.getVersion(),
+    version: versionOf(servedRoot()), // the WOrS being served
+    builtin: versionOf(ROOT),
+    updated: servedRoot() !== ROOT,
+    update: !!updater, // the kernel's sys/update installs through _host/update
+    app: app.getVersion(), // the Electron shell; it doesn't update itself
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,
@@ -336,7 +350,7 @@ app.whenReady().then(async () => {
     ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }])
     : null);
   try {
-    await server.start({ root: ROOT, port: PORT, info, power });
+    await server.start({ root: servedRoot, port: PORT, info, power, updater });
   } catch (err) {
     dialog.showErrorBox('WOrS', `Couldn't listen on ${ORIGIN} (${err.code || err.message}). Another program has the port; try --port=<n>. A different port is a different disk.`);
     app.exit(1);

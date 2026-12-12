@@ -6,6 +6,8 @@
  *   GET  /_host/info      what this host is ({ kind: 'electron', ... })
  *   POST /_host/poweroff  quit the app      (needs X-WOrS-Host: 1)
  *   POST /_host/reboot    relaunch the app  (needs X-WOrS-Host: 1)
+ *   POST /_host/update    install a WOrS release {"tag": "v1.2.3"} (update.js)
+ *   POST /_host/rollback  go back to the WOrS this app shipped with
  *
  * Same security model as wors-host.py: the custom header can't be sent
  * cross-origin without a CORS preflight, and this server never approves one.
@@ -33,14 +35,14 @@ const TYPES = {
 
 /**
  * @param {object} o
- * @param {string} o.root     folder to serve (the repo root, or the packaged copy)
+ * @param {() => string} o.root  folder to serve, asked per request (an installed update can change it)
  * @param {number} o.port
  * @param {() => object} o.info   body for GET /_host/info
  * @param {(action: 'poweroff'|'reboot') => void} o.power
+ * @param {{ install(tag: string): Promise<string|null>, rollback(): string|null } | null} o.updater
  * @returns {Promise<http.Server>}
  */
-function start({ root, port, info, power }) {
-  root = path.resolve(root);
+function start({ root: rootOf, port, info, power, updater }) {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set([...hosts].map((h) => `http://${h}`));
 
@@ -62,14 +64,33 @@ function start({ root, port, info, power }) {
         return trusted(req) ? json(res, 200, info()) : json(res, 404, { error: 'not found' });
       }
       const action = pathname.slice('/_host/'.length);
-      if (req.method !== 'POST' || (action !== 'poweroff' && action !== 'reboot')) return json(res, 404, { error: 'not found' });
+      const updates = updater && (action === 'update' || action === 'rollback');
+      if (req.method !== 'POST' || !(updates || action === 'poweroff' || action === 'reboot')) return json(res, 404, { error: 'not found' });
       if (!trusted(req)) return json(res, 403, { error: 'forbidden' });
+      if (action === 'rollback') return json(res, 200, { ok: true, version: updater.rollback() });
+      if (action === 'update') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (c) => { if (body.length < 4096) body += c; });
+        req.on('end', async () => {
+          let tag;
+          try { tag = String(JSON.parse(body || '{}').tag || ''); } catch { return json(res, 400, { error: 'send JSON: {"tag": "v1.2.3"}' }); }
+          try {
+            const version = await updater.install(tag);
+            json(res, 200, { ok: true, installed: tag, version });
+          } catch (err) {
+            json(res, err.status || 502, { error: err.status === 502 ? `couldn't install ${tag}: ${err.message}` : err.message });
+          }
+        });
+        return;
+      }
       json(res, 202, { ok: true, action });
       setTimeout(() => power(action), 300);
       return;
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Method Not Allowed' });
+    const root = path.resolve(rootOf());
     let file;
     try { file = path.join(root, decodeURIComponent(pathname)); } catch { return json(res, 400, { error: 'Bad Request' }); }
     if (file !== root && !file.startsWith(root + path.sep)) return json(res, 403, { error: 'Forbidden' });

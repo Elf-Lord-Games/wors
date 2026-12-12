@@ -96,7 +96,7 @@ What Electron adds:
 
 - **The Browser loads everything.** `X-Frame-Options` and CSP `frame-ancestors` are dropped for pages framed inside WOrS, so Google, GitHub and the rest load in the Browser and as installed apps. The app answers the Browser's WOrS Unchained hello, so the Browser behaves exactly as it does with the extension: the address bar follows you, downloads go to `~/Downloads` in WOrS, and load errors become status codes.
 - **No CORS for WOrS.** Requests WOrS makes to other sites get CORS headers added, preflights included. Git's smart HTTP to GitHub works from inside WOrS. Cookies are never added to a request that didn't already ask for them.
-- **A host.** The app answers `_host/info`, `_host/poweroff` and `_host/reboot`, the same endpoints [`wors-host.py`](boot/host/wors-host.py) has on bare metal, so Shut down quits the app and Reboot relaunches it. `_host/info` says `"kind": "electron"`, which is how WOrS tells it from bare metal.
+- **A host.** The app answers `_host/info`, `_host/poweroff` and `_host/reboot`, the same endpoints [`wors-host.py`](boot/host/wors-host.py) has on bare metal, so Shut down quits the app and Reboot relaunches it. It also answers `_host/update` and `_host/rollback`, so WOrS can install a newer WOrS release into the app's user-data folder. The Electron shell itself doesn't update itself. `_host/info` says `"kind": "electron"`, which is how WOrS tells it from bare metal.
 
 WOrS is served from `http://127.0.0.1:9677` (9677 is WORS on a phone keypad). The port is part of the origin, and the origin owns your files, so don't change it unless you want a fresh disk. Details, flags and hotkeys are in [`desktop/README.md`](desktop/README.md).
 

@@ -15,7 +15,7 @@ Builds for Windows (installer and portable `.exe`), Linux (`.AppImage`, `.tar.gz
 
 | Flag | Does |
 | --- | --- |
-| `--dev` | Serves the working tree (from source, `desktop/..`; when packaged, the current folder or `--root`), opens DevTools, and rebuilds the bundles (`scripts/build.mjs`, run with Electron's own Node) when files under `os/`, `apps/`, `runtime/` or `examples/` change. Needs `npm ci` in the repo root once. |
+| `--dev` | Turns off WOrS updates and serves the working tree (from source, `desktop/..`; when packaged, the current folder or `--root`), opens DevTools, and rebuilds the bundles (`scripts/build.mjs`, run with Electron's own Node) when files under `os/`, `apps/`, `runtime/` or `examples/` change. Needs `npm ci` in the repo root once. |
 | `--root=<folder>` | Serve WOrS from another checkout. |
 | `--port=<n>` | Listen on another port (default 9677). A different port is a different origin, which is a different disk. |
 | `--profile=<folder>` | Keep Electron's data (your WOrS disk) in another folder. Also lets a second copy run. |
@@ -37,9 +37,10 @@ On macOS, use Cmd instead of Ctrl.
 
 ## How it works
 
-Three files, kept thin on purpose. Features go in WOrS, not here.
+Four files, kept thin on purpose. Features go in WOrS, not here.
 
 - [`server.js`](server.js) serves the WOrS folder on `http://127.0.0.1:9677`, plus `_host/info`, `_host/poweroff` and `_host/reboot`, the same contract as [`boot/host/wors-host.py`](../boot/host/wors-host.py) on bare metal. The power endpoints need an `X-WOrS-Host: 1` header, which another origin can't send without a CORS preflight, and preflights are always refused. It also checks the `Host` header, so DNS rebinding can't reach it. `_host/info` says `"kind": "electron"`, and WOrS uses that to tell Electron from bare metal: the boot log, the start menu and the tray say so, and the body gets the `wors-electron` class (bare metal gets `wors-bare-metal`).
+- [`update.js`](update.js) installs WOrS updates the way `wors-host.py` does on bare metal ([#6](https://github.com/Elf-Lord-Games/wors/pull/6)). `POST _host/update {"tag": "v1.2.3"}` downloads that release's tarball from GitHub, unpacks it into `<user data>/wors-updates/releases/<tag>`, and serves it instead of the built-in copy from the next reboot. It answers `{ok, installed, version}`, or 400 (bad tag), 409 (already installing) or 502 (download failed). `POST _host/rollback` goes back to the built-in copy. `_host/info` reports `version` (the WOrS being served), `builtin`, `updated` and `update: true`, which is how the kernel's `sys/update` knows it can install. Updates are off with `--dev` or `--root`, because then you're serving your own checkout, so `sys/update` answers 501 there. This updates WOrS, not the Electron shell: a new shell is a new download from the releases. (No electron-updater yet.)
 - [`main.js`](main.js) creates the window and unchains it:
   - drops `X-Frame-Options`, and the `frame-ancestors` part of `Content-Security-Policy`, from every framed page;
   - adds CORS headers to the responses of requests WOrS makes to other origins, and answers their preflights, so `fetch()` from WOrS reaches any site. It never adds cookies a request didn't ask for;
