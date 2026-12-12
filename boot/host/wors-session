@@ -16,11 +16,15 @@ export WLR_NO_HARDWARE_CURSORS=1
 
 # Log every attempt (appending), so a crash loop leaves evidence behind.
 exec >>/tmp/wors-session.log 2>&1
-echo "=== wors-session start $(date) tty=$(tty) XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR XDG_SESSION_ID=$XDG_SESSION_ID"
+# If the GPU path crashed last time (VMs without 3D acceleration), draw in
+# software with pixman instead of OpenGL. Slower, but it works everywhere.
+if [ -e /tmp/wors-use-pixman ]; then export WLR_RENDERER=pixman; fi
+echo "=== wors-session start WLR_RENDERER=${WLR_RENDERER:-auto} $(date) tty=$(tty) XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR XDG_SESSION_ID=$XDG_SESSION_ID"
 set -x
 cage -d -s -- chromium   --kiosk   --ozone-platform=wayland   --no-first-run   --noerrdialogs   --disable-infobars   --disable-session-crashed-bubble   --disable-features=Translate,MediaRouter   --check-for-update-interval=31536000   --password-store=basic   --autoplay-policy=no-user-gesture-required   --enable-logging=stderr   --user-data-dir="$HOME/.config/wors-chromium"   http://localhost:8080/
 status=$?
 set +x
 echo "=== wors-session exit status $status $(date)"
+if [ "$status" -ne 0 ] && [ -z "$WLR_RENDERER" ]; then touch /tmp/wors-use-pixman; fi
 # Don't spin: give it a moment before the login loop starts it again.
 sleep 5
