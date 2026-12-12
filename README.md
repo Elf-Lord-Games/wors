@@ -88,7 +88,20 @@ The desktop has the things you'd expect: a start menu that searches apps and fil
 
 It's 2026, so every piece of software has to have an AI agent built in, and an operating system without one is legally a toaster. WOrS's is called **Assistant** (🤖, Alt+A), named the way every other WOrS app is named: after what it is.
 
-It runs on Claude, and it talks to the Claude API straight from the browser with `fetch()` and server-sent events (there's no server to hide behind, so it sends `anthropic-dangerous-direct-browser-access: true`, which is the most honest header name in this repository). It defaults to Claude Sonnet 5.5, with Claude Opus 5.5 in the model menu. The first time you open it, it asks for a [Claude API key](https://console.anthropic.com/settings/keys) and saves it to `~/.config/assistant/api-key`, a file in your WOrS filesystem. The key is sent only to `api.anthropic.com`, in a header, never in a URL or a log. Anything that can read your files can read it, as with `~/.ssh` anywhere else, and Settings > Back up includes it.
+It runs on whatever model you pick from the menu at the top of its window, and works out of the box without any of them:
+
+| Provider | Account? | Notes |
+|---|---|---|
+| **ELIZA** (the default) | No | Runs in the window, with no network and no model. About 30 sentence patterns (`list my desktop`, `open notepad`, `write "hi" to note.txt`, `delete note.txt`, `run ls -l /etc`, `is there an update?`) become the same tool calls a real model would make, with the same confirmation cards. Anything else gets the 1966 treatment. It is not very bright, and it's honest about it. |
+| [Pollinations](https://pollinations.ai) | No | `openai-fast`. Free and anonymous, with unpublished limits and a prompt cap of about 16,000 characters, so long chats run out of room. |
+| [Kilo Gateway](https://kilo.ai) free models | No | The `:free` models (Nemotron and friends), about 200 requests an hour per IP. Kilo may route free models to providers that log prompts. |
+| [Google Gemini](https://aistudio.google.com/apikey) | Free key | The free tier of the Gemini API. Google may use free-tier prompts to improve its products. |
+| [OpenRouter](https://openrouter.ai/settings/keys) free models | Free key | Models ending in `:free` that support tools. Daily limits. |
+| Claude | Paid key | Claude Sonnet 5.5 (default) or Opus 5.5, from a [Claude API key](https://console.anthropic.com/settings/keys). The one that actually knows what it's doing. |
+
+The no-account services are opt-in: choosing one shows what it will see (everything you type, and every file, command output and process list the Assistant reads for you) and where it goes, and nothing is sent until you say "use it anyway". On a `429 Too Many Requests` from a free service, the Assistant waits as long as `Retry-After` says (up to a minute) and tries again, three times. Every provider is called from the browser with `fetch()` and server-sent events (there's no server to hide behind; for Claude that means sending `anthropic-dangerous-direct-browser-access: true`, the most honest header name in this repository). Claude gets the Messages API; the others get the OpenAI-style Chat Completions API, translated both ways, so you can switch providers in the middle of a chat and the new one sees the whole conversation.
+
+Keys are saved in your WOrS filesystem: `~/.config/assistant/api-key` for Claude, `~/.config/assistant/<provider>-key` for the rest. A key is sent only to its own provider, in a header, never in a URL or a log. Anything that can read your files can read them, as with `~/.ssh` anywhere else, and Settings > Back up includes them. Which provider and model you picked, and which free services you opted into, are in `~/.config/assistant/settings.json`.
 
 Its tools are WOrS syscalls, and every result it gets back starts with the HTTP status line the kernel answered with, so it gets a real `404 Not Found` when it guesses a path wrong:
 
@@ -104,7 +117,7 @@ Its tools are WOrS syscalls, and every result it gets back starts with the HTTP 
 | `syscall` | Any method, any path | Anything but `GET`/`HEAD`, and anything with `X-WOrS-Sudo` |
 | `power` | Shut down or reboot | Always |
 
-Confirmation cards show the exact requests that will be sent, with Deny focused. If you deny, Claude gets `403 Forbidden`. Other errors are status codes too: a bad key is the API's `401`, a refusal is `451 Unavailable For Legal Reasons`, and an agent that goes round in circles stops with `508 Loop Detected`. Like everything else, it restyles from `/etc/user.css` (every class starts with `assistant-`). Conversations live only in the window; New chat forgets them.
+Confirmation cards show the exact requests that will be sent, with Deny focused. If you deny, the model gets `403 Forbidden`. Other errors are status codes too: a bad key is the API's `401`, a refusal is `451 Unavailable For Legal Reasons`, and an agent that goes round in circles stops with `508 Loop Detected`. Like everything else, it restyles from `/etc/user.css` (every class starts with `assistant-`). Conversations live only in the window; New chat forgets them.
 
 ## WOrS, the desktop app
 
@@ -207,7 +220,7 @@ npm run serve
 ```
 
 Then open `http://127.0.0.1:8000`. `npm run test:browser` exercises boot, OAuth,
-the desktop, ARM executables, pipes, redirects, cancellation, Files, Notepad, and the Assistant (against a fake Claude API, so no key is needed).
+the desktop, ARM executables, pipes, redirects, cancellation, Files, Notepad, and the Assistant (in ELIZA mode, and against fake Claude, Pollinations and Gemini APIs, so no key or network is needed).
 On Windows it uses installed Edge; elsewhere run `npx playwright install chromium`
 first. Nothing is downloaded by WOrS at runtime. The engine's WASM bytes are
 bundled locally, so GitHub Pages and the bootable image both work.

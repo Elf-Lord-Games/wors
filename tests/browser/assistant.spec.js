@@ -99,13 +99,13 @@ test('the Assistant sets up, chats, writes files, and asks before deleting', asy
   // First boot opens the README in Notepad. Let it, so it can't land on top of the Assistant later.
   await expect(page.locator('iframe[src*="apps/notepad/index.html"]')).toHaveCount(1);
 
-  // Alt+A summons it. With no key, it's a setup screen, not an error.
+  // Alt+A summons it. It starts in ELIZA mode: no key, no setup, no errors.
   await page.keyboard.press('Alt+a');
   const assistant = page.frameLocator('iframe[src*="apps/assistant/index.html"]');
   await expect(assistant.locator('body')).toHaveAttribute('data-app', 'assistant');
-  await expect(assistant.getByRole('heading', { name: "Hello. I'm the Assistant." })).toBeVisible();
+  await expect(assistant.getByRole('combobox', { name: 'Provider' })).toHaveValue('eliza');
+  await expect(assistant.getByRole('textbox', { name: 'Message' })).toBeVisible();
   await expect(assistant.locator('.assistant-error')).toHaveCount(0);
-  await expect(assistant.getByRole('textbox', { name: 'Message' })).toBeHidden();
   // It's in the start menu too.
   expect(await page.evaluate(() => window.wors.apps().some((a) => a.name === 'Assistant' && a.entry === 'apps/assistant/index.html'))).toBe(true);
 
@@ -114,12 +114,20 @@ test('the Assistant sets up, chats, writes files, and asks before deleting', asy
   await expect(page.locator('iframe[src*="apps/assistant/index.html"]')).toHaveCount(1);
   await page.keyboard.press('Alt+ArrowUp');
 
+  // Choosing Claude without a key is a setup screen, not an error.
+  await assistant.getByRole('combobox', { name: 'Provider' }).selectOption('anthropic');
+  await expect(assistant.getByRole('heading', { name: 'Claude needs a key' })).toBeVisible();
+  await expect(assistant.getByRole('link', { name: 'Get a Claude API key' })).toHaveAttribute('href', 'https://console.anthropic.com/settings/keys');
+  await expect(assistant.getByRole('textbox', { name: 'Message' })).toBeHidden();
+  await expect(assistant.locator('.assistant-error')).toHaveCount(0);
+
   const keyInput = assistant.getByRole('textbox', { name: 'API key' });
   await keyInput.fill(KEY);
   await keyInput.press('Enter');
   const prompt = assistant.getByRole('textbox', { name: 'Message' });
   await expect(prompt).toBeVisible();
   expect(await readFile(page, '/home/user/.config/assistant/api-key')).toBe(KEY);
+  expect(JSON.parse(await readFile(page, '/home/user/.config/assistant/settings.json'))).toMatchObject({ provider: 'anthropic' });
 
   // A chat turn, streamed.
   await prompt.fill('hi');
@@ -212,4 +220,141 @@ test('the Assistant runs read-only Terminal commands and reports API errors as s
   await expect(assistant.locator('.assistant-error')).toContainText('invalid x-api-key');
   // The failed message goes back in the box so it can be sent again.
   await expect(prompt).toHaveValue('hello?');
+});
+
+const startAssistant = (page) => page.evaluate(() => fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Assistant', entry: 'apps/assistant/index.html' }) }));
+
+test('ELIZA mode works with no network, no account and no model', async ({ page, context }) => {
+  test.setTimeout(90000);
+  const outside = [];
+  context.on('request', (r) => { if (!/^(http:\/\/127\.0\.0\.1:8000\/|data:|blob:)/.test(r.url())) outside.push(r.url()); });
+  await bootToDesktop(page);
+  await startAssistant(page);
+  const assistant = page.frameLocator('iframe[src*="apps/assistant/index.html"]');
+  const prompt = assistant.getByRole('textbox', { name: 'Message' });
+  await expect(assistant.getByRole('combobox', { name: 'Provider' })).toHaveValue('eliza');
+  const say = async (text) => { await prompt.fill(text); await prompt.press('Enter'); };
+
+  await say('write "eliza was here" to note.txt');
+  await expect(assistant.locator('.assistant-tool').last()).toContainText('write_file /home/user/note.txt');
+  await expect(assistant.locator('.assistant-claude').last()).toContainText('201 Created');
+  expect(await readFile(page, '/home/user/note.txt')).toBe('eliza was here\n');
+
+  await say('read note.txt');
+  await expect(assistant.locator('.assistant-claude').last()).toContainText('eliza was here');
+
+  // The same confirmation cards as a real model.
+  await say('delete note.txt');
+  const card = assistant.getByRole('group', { name: 'Confirmation' });
+  await expect(card).toContainText('Move /home/user/note.txt to the Trash?');
+  await card.getByRole('button', { name: 'Allow' }).press('Enter');
+  await expect(assistant.locator('.assistant-claude')).toHaveCount(3);
+  await expect(assistant.locator('.assistant-claude').last()).toContainText('200 OK');
+  expect(await readFile(page, '/home/user/.Trash/note.txt')).toBe('eliza was here\n');
+
+  await say('I feel tested');
+  await expect(assistant.locator('.assistant-claude').last()).toHaveText('Why do you feel tested?');
+  await say('qwertyuiop');
+  await expect(assistant.locator('.assistant-claude').last()).toContainText('help');
+  await page.keyboard.press('Alt+a');
+  await page.keyboard.press('Alt+ArrowUp');
+  await page.screenshot({ path: '.cache/assistant-eliza.png' });
+  expect(outside).toEqual([]);
+});
+
+/** A Chat Completions stream, the way OpenAI-compatible servers send it. */
+const chatSSE = (chunks) => chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
+const delta = (d, finish = null) => ({ id: 'chatcmpl-fake', object: 'chat.completion.chunk', choices: [{ index: 0, delta: d, finish_reason: finish }] });
+
+test('free providers: opt in, survive a 429, translate tool calls, and carry the chat over to another provider', async ({ page, context }) => {
+  test.setTimeout(120000);
+  const POLLINATIONS = 'https://text.pollinations.ai/openai/chat/completions';
+  const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai/';
+  const seen = [];
+  let limited = false;
+  await context.route(POLLINATIONS, async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    const body = request.postDataJSON();
+    seen.push({ host: 'pollinations', headers: request.headers(), body });
+    if (!limited) {
+      limited = true;
+      return route.fulfill({ status: 429, headers: { ...CORS, 'retry-after': '1', 'access-control-expose-headers': 'retry-after' }, contentType: 'application/json', body: JSON.stringify({ error: 'Queue full for IP' }) });
+    }
+    const last = body.messages.at(-1);
+    if (last.role === 'tool') {
+      return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'text/event-stream' }, body: chatSSE([delta({ role: 'assistant', content: 'Saved. ' }), delta({ content: `The kernel said ${last.content.split('\n')[0]}.` }), delta({}, 'stop')]) });
+    }
+    const args = JSON.stringify({ path: '~/free.txt', content: 'free as in beer\n' });
+    return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'text/event-stream' }, body: chatSSE([
+      delta({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'write_file', arguments: '' } }] }),
+      delta({ tool_calls: [{ index: 0, function: { arguments: args.slice(0, 15) } }] }),
+      delta({ tool_calls: [{ index: 0, function: { arguments: args.slice(15) } }] }),
+      delta({}, 'tool_calls'),
+    ]) });
+  });
+  await context.route(`${GEMINI}**`, async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    seen.push({ host: 'gemini', url: request.url(), headers: request.headers(), body: request.method() === 'POST' ? request.postDataJSON() : null });
+    if (request.url().endsWith('/models')) {
+      return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: JSON.stringify({ object: 'list', data: [{ id: 'models/gemini-embedding-001' }, { id: 'models/gemini-9-pro' }, { id: 'models/gemini-9-flash' }] }) });
+    }
+    // Not streamed, even though stream: true was asked for. Some servers do that.
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'I can see you saved free.txt.' }, finish_reason: 'stop' }] }) });
+  });
+
+  await bootToDesktop(page);
+  await startAssistant(page);
+  const assistant = page.frameLocator('iframe[src*="apps/assistant/index.html"]');
+  const prompt = assistant.getByRole('textbox', { name: 'Message' });
+  const providerSelect = assistant.getByRole('combobox', { name: 'Provider' });
+
+  // Free hosted models are opt-in, with a warning about where your data goes.
+  await providerSelect.selectOption('pollinations');
+  await expect(assistant.getByRole('heading', { name: 'Pollinations: free, but not private' })).toBeVisible();
+  await expect(assistant.locator('#optInWarning')).toContainText('text.pollinations.ai');
+  await expect(prompt).toBeHidden();
+  await page.screenshot({ path: '.cache/assistant-optin.png' });
+  await assistant.getByRole('button', { name: 'Use Pollinations anyway' }).press('Enter');
+  await expect(prompt).toBeVisible();
+  expect(JSON.parse(await readFile(page, '/home/user/.config/assistant/settings.json'))).toMatchObject({ provider: 'pollinations', optIn: { pollinations: true } });
+
+  await prompt.fill('save something for free');
+  await prompt.press('Enter');
+  await expect(assistant.locator('.assistant-note').filter({ hasText: '429 Too Many Requests' })).toBeVisible();
+  await expect(assistant.locator('.assistant-tool').last()).toContainText('write_file /home/user/free.txt', { timeout: 20000 });
+  await expect(assistant.locator('.assistant-claude').last()).toHaveText('Saved. The kernel said 201 Created.');
+  expect(await readFile(page, '/home/user/free.txt')).toBe('free as in beer\n');
+
+  const first = seen[0].body;
+  expect(first).toMatchObject({ model: 'openai-fast', stream: true, messages: [{ role: 'system' }, { role: 'user', content: 'save something for free' }] });
+  expect(first.tools[0]).toMatchObject({ type: 'function', function: { name: 'list_directory', parameters: { type: 'object' } } });
+  expect(JSON.stringify(first.tools)).not.toContain('additionalProperties');
+  expect(seen[0].headers.authorization).toBeUndefined();
+  const followUp = seen.filter((s) => s.host === 'pollinations').at(-1).body.messages;
+  expect(followUp.at(-2)).toEqual({ role: 'assistant', content: '', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: '~/free.txt', content: 'free as in beer\n' }) } }] });
+  expect(followUp.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'call_1', content: expect.stringMatching(/^201 Created\n/) });
+
+  // A provider that needs an account: a key screen with a link, then the models it offers today.
+  await providerSelect.selectOption('gemini');
+  await expect(assistant.getByRole('heading', { name: 'Google Gemini needs a key' })).toBeVisible();
+  await expect(assistant.getByRole('link', { name: 'Get a Gemini API key' })).toHaveAttribute('href', 'https://aistudio.google.com/apikey');
+  await assistant.getByRole('textbox', { name: 'API key' }).fill('AIza-fake');
+  await assistant.getByRole('textbox', { name: 'API key' }).press('Enter');
+  await expect(prompt).toBeVisible();
+  expect(await readFile(page, '/home/user/.config/assistant/gemini-key')).toBe('AIza-fake');
+  const modelSelect = assistant.getByRole('combobox', { name: 'Model' });
+  await expect(modelSelect).toHaveValue('gemini-9-flash');
+  await expect(modelSelect.locator('option')).toHaveText(['gemini-9-flash', 'gemini-9-pro']);
+
+  await prompt.fill('what did we just do?');
+  await prompt.press('Enter');
+  await expect(assistant.locator('.assistant-claude').last()).toHaveText('I can see you saved free.txt.');
+  const gemini = seen.filter((s) => s.host === 'gemini' && s.body).at(-1);
+  expect(gemini.headers.authorization).toBe('Bearer AIza-fake');
+  expect(gemini.body.model).toBe('gemini-9-flash');
+  // The whole conversation came along, Pollinations' tool call included.
+  expect(gemini.body.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'assistant', 'user']);
+  expect(JSON.stringify(gemini.body)).not.toContain('AIza-fake');
 });

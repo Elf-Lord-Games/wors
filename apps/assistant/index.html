@@ -15,7 +15,9 @@
       --assistant-confirm-border: #ffb347;
     }
     .assistant-title { font-weight: 700; margin-right: 4px; }
+    .assistant-provider { max-width: 240px; }
     .assistant-model { max-width: 220px; }
+    .assistant-optin-warning { border-left: 3px solid var(--assistant-confirm-border); padding-left: 10px; }
     .assistant-log { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; user-select: text; }
     .assistant-msg { max-width: 88%; padding: 8px 12px; border-radius: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
     .assistant-user { align-self: flex-end; background: var(--assistant-user-bg); color: var(--assistant-user-fg); border-bottom-right-radius: 4px; }
@@ -50,21 +52,27 @@
 <body>
   <div class="toolbar assistant-toolbar">
     <span class="assistant-title">🤖 Assistant</span>
+    <select id="provider" class="assistant-provider" aria-label="Provider"></select>
     <select id="model" class="assistant-model" aria-label="Model"></select>
     <span class="grow"></span>
     <button id="new" type="button" title="Forget this conversation">New chat</button>
-    <button id="key" type="button" title="Change or forget your API key">API key</button>
+    <button id="key" type="button" title="Change or forget your API key" hidden>API key</button>
   </div>
   <section id="setup" class="assistant-setup" hidden>
-    <h1>Hello. I'm the Assistant.</h1>
-    <p>I'm the AI agent built into WOrS, because it's 2026 and an operating system without one is legally a toaster. I can read and write your files, open apps, run Terminal commands and make raw syscalls. I'll ask before I delete anything, kill anything, use <code>sudo</code> or turn the computer off.</p>
-    <p>I run on Claude, so I need a Claude API key. Make one in the <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Claude Console</a> under Settings &gt; API keys, and paste it here.</p>
+    <h1 id="setupTitle"></h1>
+    <p class="assistant-setup-intro">I'm the Assistant, the AI agent built into WOrS, because it's 2026 and an operating system without one is legally a toaster. I can read and write your files, open apps, run Terminal commands and make raw syscalls. I ask before I delete anything, kill anything, use <code>sudo</code> or turn the computer off, whichever model is doing the thinking.</p>
+    <p id="setupNotice" class="assistant-setup-notice"></p>
     <form id="setupForm" class="assistant-setup-row">
-      <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..." aria-label="API key">
+      <input id="keyInput" type="password" autocomplete="off" spellcheck="false" aria-label="API key">
       <button id="saveKey" type="submit">Save key</button>
     </form>
-    <p><small>The key is saved to <code>~/.config/assistant/api-key</code>, a file in your WOrS filesystem (which is IndexedDB, in this browser). It's sent to <code>api.anthropic.com</code> and nowhere else, and never in a URL. Anything that can read your files can read it, the same as <code>~/.ssh</code> on any other OS. Settings &gt; Back up includes it.</small></p>
-    <p id="setupExtra" hidden><button id="forgetKey" type="button">Forget my key</button> <button id="cancelSetup" type="button">Back to the chat</button></p>
+    <p id="keyLinkRow"><a id="keyLink" target="_blank" rel="noopener"></a></p>
+    <div id="optIn" class="assistant-optin">
+      <p id="optInWarning" class="assistant-optin-warning"></p>
+      <button id="optInButton" type="button"></button>
+    </div>
+    <p><small id="keyNote"></small></p>
+    <p class="assistant-setup-buttons"><button id="forgetKey" type="button">Forget my key</button> <button id="cancelSetup" type="button">Never mind</button></p>
   </section>
   <main id="log" class="assistant-log" aria-live="polite" hidden></main>
   <form id="composer" class="assistant-composer" hidden>

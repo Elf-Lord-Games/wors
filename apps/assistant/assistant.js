@@ -1,76 +1,63 @@
 /*
  * Assistant: the AI agent built into WOrS.
  *
- * It talks to Claude over HTTPS and to WOrS over HTTP, which is the same
+ * It talks to a model over HTTPS and to WOrS over HTTP, which is the same
  * thing with fewer letters. Every tool it has is one or more WOrS syscalls,
  * and every tool result starts with the HTTP status line the kernel sent back.
  *
- * The Claude API is called with fetch() straight from the browser (there is
- * no server to hide behind). This app runs inside QuickJS, so it uses the
- * browser's fetch and streams through the bridge rather than an SDK.
+ * Which model is up to you (providers.js): ELIZA, which runs right here and
+ * needs nothing; free hosted models, with or without an account; or Claude.
+ * They are all called with fetch() straight from the browser. There is no
+ * server to hide behind.
  */
 
 import W, { fs, proc, req, norm, esc, TEXT_EXT, SysError } from '../../os/sdk.js';
+import { PROVIDERS, provider, needsKey, call, listModels, HttpError, STATUS_TEXT } from './providers.js';
+import { eliza } from './eliza.js';
 
 W.applyTheme('assistant');
 
 const CONFIG_DIR = '/home/user/.config/assistant';
-const KEY_FILE = `${CONFIG_DIR}/api-key`;
 const SETTINGS_FILE = `${CONFIG_DIR}/settings.json`;
 const RUN_DIR = '/home/user/.cache/assistant';
-const API_URL = 'https://api.anthropic.com/v1/messages';
-const MODELS = [
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
-  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (smarter, pricier)' },
-];
 const MAX_STEPS = 40; // tool round trips per message, before 508 Loop Detected
-const MAX_RESULT = 100000; // characters of a file or response handed back to Claude
+const MAX_RESULT = 100000; // characters of a file or response handed back to the model
 const COMMAND_TIMEOUT = 90000;
 
 const $ = (id) => document.getElementById(id);
 const log = $('log');
-/** norm() only expands ~ at the very start of an absolute path, and Claude says "~/Desktop". */
+/** norm() only expands ~ at the very start of an absolute path, and models say "~/Desktop". */
 const wpath = (p) => norm(String(p).trim().replace(/^~(?=\/|$)/, '/home/user'));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Claude's key keeps the file name it had before there was a choice. */
+const keyFile = (p) => `${CONFIG_DIR}/${p.id === 'anthropic' ? 'api-key' : `${p.id}-key`}`;
 
-let apiKey = '';
-let settings = { model: MODELS[0].id };
-let history = []; // the conversation, in Messages API shape
+let settings = { provider: 'eliza', models: {}, optIn: {} };
+const keys = {}; // provider id -> key, read from ~/.config/assistant
+const modelLists = {}; // provider id -> [{id, label}]
+let history = []; // the conversation, in Messages API shape, whoever is answering
 let busy = false;
 let controller = null;
 let pendingConfirm = null;
 
+const current = () => provider(settings.provider);
+const modelFor = (p) => settings.models[p.id] || (modelLists[p.id] || p.models)[0].id;
+const shortName = (p) => p.label.replace(/\s*\(.*$/, '');
+const ready = (p) => (needsKey(p) ? !!keys[p.id] : p.group !== 'free' || !!settings.optIn[p.id]);
+
 /* --------------------------------------------------------------- errors */
 
-const STATUS_TEXT = {
-  200: 'OK', 201: 'Created', 204: 'No Content', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
-  404: 'Not Found', 408: 'Request Timeout', 409: 'Conflict', 413: 'Content Too Large', 422: 'Unprocessable Content',
-  429: 'Too Many Requests', 451: 'Unavailable For Legal Reasons', 499: 'Client Closed Request', 500: 'Internal Server Error',
-  501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 508: 'Loop Detected',
-  529: 'Overloaded',
-};
-const API_ERROR_STATUS = {
-  invalid_request_error: 400, authentication_error: 401, permission_error: 403, not_found_error: 404,
-  request_too_large: 413, rate_limit_error: 429, api_error: 500, overloaded_error: 529,
-};
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-    this.statusText = STATUS_TEXT[status] || '';
-  }
-}
 const statusLine = (status, statusText) => `${status} ${statusText || STATUS_TEXT[status] || ''}`.trim();
 const statusClass = (status) => (status === 418 ? 'status-418' : `status-${Math.floor(status / 100)}xx`);
 
 function toHttpError(e) {
   if (e instanceof HttpError) return e;
-  if (e && typeof e.status === 'number') { const h = new HttpError(e.status, e.message); h.statusText = e.statusText || h.statusText; return h; }
+  if (e && typeof e.status === 'number') return new HttpError(e.status, e.message, { statusText: e.statusText });
   const message = String((e && e.message) || e);
   const m = message.match(/^(\d{3})\b:?\s*(.*)$/s); // the SDK's open() throws "404: /path: no such file"
   if (m) return new HttpError(+m[1], m[2]);
   if (e && e.name === 'AbortError') return new HttpError(499, 'stopped by the user');
+  if (e && e.name === 'TypeError') return new HttpError(502, `couldn't reach ${current().host || 'the model'} (${message})`);
   return new HttpError(500, message);
 }
 
@@ -102,17 +89,25 @@ for (const tool of TOOLS) tool.eager_input_streaming = true;
 function validate(tool, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return 'input must be a JSON object';
   const schema = tool.input_schema;
+  // Small models add fields, send null for "not given", and quote numbers. Forgive what can't hurt.
+  for (const [key, value] of Object.entries(input)) {
+    const spec = schema.properties[key];
+    if (!spec || value === null) { delete input[key]; continue; }
+    if (spec.type === 'integer' && typeof value === 'string' && /^-?\d+$/.test(value.trim())) input[key] = +value;
+    if (spec.type === 'boolean' && (value === 'true' || value === 'false')) input[key] = value === 'true';
+    if (spec.type === 'string' && typeof value === 'number') input[key] = String(value);
+    if (spec.type === 'object' && typeof value === 'string') { try { input[key] = JSON.parse(value); } catch { /* checked below */ } }
+  }
   for (const key of schema.required) if (input[key] === undefined) return `missing required field "${key}"`;
   for (const [key, value] of Object.entries(input)) {
     const spec = schema.properties[key];
-    if (!spec) return `unknown field "${key}"`;
     if (spec.type === 'integer' ? !Number.isInteger(value) : spec.type === 'object' ? (typeof value !== 'object' || value === null || Array.isArray(value)) : typeof value !== spec.type) return `"${key}" must be ${spec.type === 'integer' ? 'an integer' : `a ${spec.type}`}`;
     if (spec.enum && !spec.enum.includes(value)) return `"${key}" must be one of ${spec.enum.join(', ')}`;
   }
   return null;
 }
 
-const clip = (text) => (text.length > MAX_RESULT ? `${text.slice(0, MAX_RESULT)}\n[... cut off: ${text.length - MAX_RESULT} more characters]` : text);
+const clip = (text, max = current().maxResult || MAX_RESULT) => (text.length > max ? `${text.slice(0, max)}\n[... cut off: ${text.length - max} more characters]` : text);
 const ok = (r, body = '') => ({ status: r.status, statusText: r.statusText, text: body });
 
 // wsh commands that only look at things, so the Assistant may run them without asking.
@@ -335,130 +330,86 @@ Some tools ask the user before they run: deleting, killing processes, replacing 
 
 Keep replies short: your window is small. Use plain text with the occasional \`code\` or **bold**. Match WOrS's tone: dry and a little jokey, but get the job done first. When you finish a task, say what you changed in one or two sentences.`;
 
-/* -------------------------------------------------------------- the API */
+/* ------------------------------------------------------------ the model */
 
-/** One streamed Messages API request. Returns the assistant message, rendered as it arrives. */
-async function callClaude(signal) {
-  const res = await fetch(API_URL, {
-    method: 'POST',
-    signal,
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2026-10-21',
-      'anthropic-beta': 'server-side-fallback-2026-07-01',
-      'anthropic-dangerous-direct-browser-access': 'true',
-    },
-    body: JSON.stringify({
-      model: settings.model,
-      max_tokens: 32000,
-      stream: true,
-      cache_control: { type: 'ephemeral' },
-      output_config: { effort: 'medium' },
-      // If a safety classifier declines, the API retries on another model in the same request.
-      fallbacks: 'default',
-      system: SYSTEM_PROMPT,
-      tools: TOOLS,
-      messages: history,
-    }),
+let thinkingEl = null;
+/** What the providers draw into: streamed text, a thinking indicator, notes. */
+const view = {
+  text() {
+    const el = addBubble('assistant-claude', '');
+    return { set: (t) => { el.innerHTML = markdown(t); scrollDown(); }, remove: () => el.remove(), get empty() { return !el.textContent.trim(); } };
+  },
+  thinking(on) {
+    if (on && !thinkingEl) thinkingEl = addNote('thinking', 'assistant-thinking');
+    if (!on && thinkingEl) { thinkingEl.remove(); thinkingEl = null; }
+  },
+  note: (text) => addNote(text),
+  status: (text) => setStatus(text),
+};
+
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const end = Date.now() + ms;
+    const tick = () => {
+      if (signal.aborted) return reject(new HttpError(499, 'stopped by the user'));
+      const left = end - Date.now();
+      if (left <= 0) return resolve();
+      setStatus(`429 Too Many Requests. Trying again in ${Math.ceil(left / 1000)} s.`);
+      setTimeout(tick, Math.min(left, 1000));
+    };
+    tick();
   });
-  if (!res.ok) {
-    let message = '';
-    try { const j = await res.json(); message = (j && j.error && j.error.message) || ''; } catch { /* not JSON */ }
-    const e = new HttpError(res.status, message || 'the Claude API said no');
-    if (res.statusText) e.statusText = res.statusText;
-    throw e;
-  }
+}
 
-  const blocks = [];
-  const message = { content: blocks, stop_reason: null };
-  let thinking = null;
-  const handle = (data) => {
-    switch (data.type) {
-      case 'message_start':
-        message.id = data.message.id; message.model = data.message.model; break;
-      case 'content_block_start': {
-        const block = { ...data.content_block };
-        blocks[data.index] = block;
-        if (block.type === 'text') { block.text = block.text || ''; block.el = addBubble('assistant-claude', ''); }
-        else if (block.type === 'thinking' || block.type === 'redacted_thinking') { if (!thinking) thinking = addNote('thinking', 'assistant-thinking'); }
-        else if (block.type === 'tool_use') { block.json = ''; setStatus(`Claude is writing a ${block.name} call...`); }
-        else if (block.type === 'fallback') addNote(`↪ ${block.from && block.from.model} declined, so ${block.to && block.to.model} took over.`);
-        break;
-      }
-      case 'content_block_delta': {
-        const block = blocks[data.index], d = data.delta;
-        if (!block) break;
-        if (d.type === 'text_delta') { block.text += d.text; block.el.innerHTML = markdown(block.text); scrollDown(); }
-        else if (d.type === 'thinking_delta') block.thinking = (block.thinking || '') + d.thinking;
-        else if (d.type === 'signature_delta') block.signature = (block.signature || '') + d.signature;
-        else if (d.type === 'input_json_delta') block.json += d.partial_json;
-        break;
-      }
-      case 'content_block_stop': {
-        const block = blocks[data.index];
-        if (block && block.type === 'tool_use') {
-          try { block.input = block.json.trim() ? JSON.parse(block.json) : {}; } catch { block.invalid = block.json; block.input = {}; }
-        }
-        break;
-      }
-      case 'message_delta':
-        if (data.delta) { message.stop_reason = data.delta.stop_reason; message.stop_details = data.delta.stop_details || null; }
-        break;
-      case 'error': {
-        const e = (data.error && data.error.type) || 'api_error';
-        throw new HttpError(API_ERROR_STATUS[e] || 500, (data.error && data.error.message) || e);
-      }
-      default: break; // ping, message_stop, and whatever gets invented next
-    }
-  };
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
-      let cut;
-      while ((cut = buffer.indexOf('\n\n')) >= 0) {
-        const event = buffer.slice(0, cut);
-        buffer = buffer.slice(cut + 2);
-        const data = event.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n');
-        if (data) handle(JSON.parse(data));
-      }
-    }
-  } finally {
-    if (thinking) thinking.remove();
+/** One request to whoever is answering. Free services get a few polite retries on 429. */
+async function callModel(signal) {
+  const p = current();
+  if (p.kind === 'eliza') {
+    await sleep(120); // thinking, 1966-style
+    const message = eliza(history);
+    for (const b of message.content) if (b.type === 'text') view.text().set(b.text);
+    return message;
   }
-  for (const block of blocks) if (block && block.el && !block.text.trim()) block.el.remove();
-  return message;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const message = await call({ p, model: modelFor(p), key: keys[p.id], system: SYSTEM_PROMPT, tools: TOOLS, history, signal, view });
+      for (const b of message.content) if (b && b.view && b.view.empty) b.view.remove();
+      return message;
+    } catch (e) {
+      const h = toHttpError(e);
+      if (h.status !== 429 || p.group === 'paid' || attempt >= 3) throw h;
+      const seconds = Math.min(Math.max(h.retryAfter || 20 * (attempt + 1), 2), 65);
+      addNote(`429 Too Many Requests: ${shortName(p)} wants me to slow down, so I'm waiting ${seconds} s. Free things are like that.`);
+      await wait(seconds * 1000, signal);
+    }
+  }
 }
 
 /** The content to send back next time: API blocks only, minus what a fallback replaced. */
 function echoable(content) {
-  const clean = content.filter(Boolean).map(({ el, json, invalid, ...block }) => block);
+  const clean = content.filter(Boolean);
   const boundary = clean.map((b) => b.type).lastIndexOf('fallback');
   return clean.filter((b, i) => i >= boundary || !['thinking', 'redacted_thinking', 'tool_use'].includes(b.type));
 }
+const strip = ({ view: _v, json: _j, invalid: _i, ...block }) => block;
 
-/** One user message: call Claude, run the tools it asks for, repeat until it's done talking. */
+/** One user message: ask the model, run the tools it asks for, repeat until it's done talking. */
 async function turn(text) {
   busy = true;
   controller = new AbortController();
   setBusy(true);
+  const p = current();
   const before = history.length;
   history.push({ role: 'user', content: text });
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
-      setStatus(`POST ${API_URL} (${settings.model})...`);
+      setStatus(p.kind === 'eliza' ? 'ELIZA is pattern-matching...' : `POST ${p.url} (${modelFor(p)})...`);
       let message;
       try {
-        message = await callClaude(controller.signal);
+        message = await callModel(controller.signal);
       } catch (e) {
         const h = toHttpError(e);
-        if (h.status === 499) { addNote('Stopped.'); }
+        if (h.status === 499) addNote('Stopped.');
         else showError(h);
         if (step === 0) { history.length = before; restoreDraft(text); }
         return;
@@ -466,13 +417,13 @@ async function turn(text) {
       if (message.stop_reason === 'refusal') {
         // Not added to the history, so the conversation can carry on.
         const why = message.stop_details && message.stop_details.explanation;
-        showError(new HttpError(451, `Claude declined to help with that${why ? `: ${why}` : '.'} Try asking differently.`));
+        showError(new HttpError(451, `${shortName(p)} declined to help with that${why ? `: ${why}` : '.'} Try asking differently.`));
         return;
       }
-      const content = echoable(message.content);
-      if (!content.length) { addNote('(Claude had nothing to say.)'); if (step === 0) history.length = before; return; }
-      history.push({ role: 'assistant', content });
-      const uses = content.filter((b) => b.type === 'tool_use');
+      const kept = echoable(message.content);
+      if (!kept.length) { addNote(`(${shortName(p)} had nothing to say.)`); if (step === 0) history.length = before; return; }
+      history.push({ role: 'assistant', content: kept.map(strip) });
+      const uses = kept.filter((b) => b.type === 'tool_use');
       if (message.stop_reason === 'max_tokens' && !uses.length) addNote('(That reply hit the length limit and was cut off.)');
       if (!uses.length) return;
       const results = [];
@@ -585,10 +536,18 @@ function restoreDraft(text) {
 
 function showEmpty() {
   log.replaceChildren();
+  const p = current();
   const el = document.createElement('div');
   el.className = 'assistant-empty';
-  el.innerHTML = '<p>What should we do to your computer?</p>';
-  for (const idea of ['What\'s running right now?', 'Make my desktop look like Windows 95', 'Write a haiku to ~/Desktop/haiku.txt', 'Is there a WOrS update?']) {
+  const intro = document.createElement('p');
+  intro.textContent = p.kind === 'eliza'
+    ? 'You\'re talking to ELIZA mode: it runs in this window, needs no account, and understands about 30 sentences. Pick a model in the menu above for a real conversation. Some are free.'
+    : `What should we do to your computer? (${shortName(p)}, ${modelFor(p)})`;
+  el.append(intro);
+  const ideas = p.kind === 'eliza'
+    ? ['help', 'What\'s running?', 'List my desktop', 'Open notepad', 'Is there an update?']
+    : ['What\'s running right now?', 'Make my desktop look like Windows 95', 'Write a haiku to ~/Desktop/haiku.txt', 'Is there a WOrS update?'];
+  for (const idea of ideas) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'assistant-idea';
@@ -603,18 +562,72 @@ function showChat() {
   $('setup').hidden = true;
   log.hidden = false;
   $('composer').hidden = false;
-  if (!log.children.length) showEmpty();
+  $('key').hidden = !needsKey(current());
+  if (!log.querySelector('.assistant-msg, .assistant-tool, .assistant-error')) showEmpty();
   $('prompt').focus();
 }
 
-function showSetup() {
+/** The screen for a provider that isn't ready: a key to paste, or a warning to accept. */
+function showSetup(p = current()) {
   $('setup').hidden = false;
   log.hidden = true;
   $('composer').hidden = true;
-  $('setupExtra').hidden = !apiKey;
-  $('keyInput').value = '';
-  $('keyInput').focus();
-  setStatus(apiKey ? 'You have a key saved. Paste a new one to replace it.' : 'No API key yet.');
+  $('key').hidden = true;
+  $('setupTitle').textContent = needsKey(p) ? `${shortName(p)} needs a key` : `${shortName(p)}: free, but not private`;
+  $('setupNotice').textContent = p.notice || '';
+  $('setupForm').hidden = !needsKey(p);
+  $('optIn').hidden = needsKey(p);
+  $('keyLinkRow').hidden = !needsKey(p);
+  $('keyNote').hidden = !needsKey(p);
+  $('forgetKey').hidden = !keys[p.id];
+  if (needsKey(p)) {
+    $('keyLink').href = p.keyUrl;
+    $('keyLink').textContent = `Get a ${p.keyName}`;
+    $('keyInput').placeholder = p.keyHint || '';
+    $('keyInput').setAttribute('aria-label', 'API key');
+    $('keyInput').value = '';
+    $('keyNote').textContent = `The key is saved to ${keyFile(p).replace('/home/user', '~')}, a file in your WOrS filesystem (which is IndexedDB, in this browser). It's sent to ${p.host} and nowhere else, in a header, never in a URL. Anything that can read your files can read it, the same as ~/.ssh on any other OS, and Settings > Back up includes it.`;
+    $('keyInput').focus();
+    setStatus(keys[p.id] ? 'You have a key saved. Paste a new one to replace it.' : 'No key yet.');
+  } else {
+    $('optInWarning').textContent = `Everything you type here, and everything I read on this computer for you (files, command output, the process list), goes to ${p.host}. There's no account and no agreement between you and them, and they may keep it. Don't use it for anything you wouldn't post on a forum.`;
+    $('optInButton').textContent = `Use ${shortName(p)} anyway`;
+    $('optInButton').focus();
+    setStatus(`${shortName(p)} is opt-in.`);
+  }
+}
+
+async function saveSettings() {
+  await fs.write(SETTINGS_FILE, JSON.stringify(settings, null, 2), { parents: true }).catch(() => {});
+}
+
+async function fillModels(p = current()) {
+  const select = $('model');
+  const fill = (list) => {
+    select.replaceChildren(...list.map((m) => { const o = document.createElement('option'); o.value = m.id; o.textContent = m.label; return o; }));
+    if (!list.some((m) => m.id === settings.models[p.id])) delete settings.models[p.id];
+    select.value = settings.models[p.id] || list[0].id;
+    select.disabled = list.length < 2;
+  };
+  fill(modelLists[p.id] || p.models);
+  if (p.modelsUrl && !modelLists[p.id] && ready(p)) {
+    modelLists[p.id] = await listModels(p, keys[p.id]);
+    if (current() === p) fill(modelLists[p.id]);
+  }
+}
+
+/** Switches who answers. The conversation carries over, translated as needed. */
+async function choose(id) {
+  const p = provider(id);
+  settings.provider = p.id;
+  $('provider').value = p.id;
+  await saveSettings();
+  await fillModels(p);
+  if (!ready(p)) return showSetup(p);
+  showChat();
+  if (!log.querySelector('.assistant-msg, .assistant-tool, .assistant-error')) showEmpty();
+  else addNote(`Now talking to ${shortName(p)} (${modelFor(p)}). It can see this conversation so far.`);
+  setStatus(`Using ${shortName(p)}, ${modelFor(p)}.`);
 }
 
 function send(text) {
@@ -636,58 +649,85 @@ $('stop').onclick = () => {
 $('new').onclick = () => {
   if (busy) return;
   history = [];
-  showEmpty();
+  log.replaceChildren();
+  if (ready(current())) showChat();
   setStatus('New chat. The old one is gone; it was never saved anywhere.');
 };
+$('provider').addEventListener('change', () => { if (busy) { $('provider').value = settings.provider; return; } choose($('provider').value); });
+$('model').addEventListener('change', async () => {
+  const p = current();
+  settings.models[p.id] = $('model').value;
+  await saveSettings();
+  setStatus(`Using ${$('model').value}. Saved to ${SETTINGS_FILE}.`);
+});
 $('key').onclick = () => showSetup();
-$('cancelSetup').onclick = () => showChat();
+$('cancelSetup').onclick = () => (ready(current()) ? showChat() : choose('eliza'));
+$('optInButton').onclick = async () => {
+  const p = current();
+  settings.optIn[p.id] = true;
+  await choose(p.id);
+};
 $('forgetKey').onclick = async () => {
-  await fs.rm(KEY_FILE).catch(() => {});
-  apiKey = '';
-  showSetup();
-  setStatus(`Deleted ${KEY_FILE}.`);
+  const p = current();
+  await fs.rm(keyFile(p)).catch(() => {});
+  delete keys[p.id];
+  showSetup(p);
+  setStatus(`Deleted ${keyFile(p)}.`);
 };
 $('setupForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const p = current();
   const key = $('keyInput').value.trim();
   if (!key) return setStatus('That key is empty. 400 Bad Request.');
   try {
-    await fs.write(KEY_FILE, key, { parents: true });
-    apiKey = key;
+    await fs.write(keyFile(p), key, { parents: true });
+    keys[p.id] = key;
     $('keyInput').value = '';
-    setStatus(`Saved your key to ${KEY_FILE}.${key.startsWith('sk-ant-') ? '' : ' (It doesn\'t start with sk-ant-, but you know best.)'}`);
-    showChat();
+    delete modelLists[p.id];
+    await choose(p.id);
+    setStatus(`Saved your key to ${keyFile(p)}.`);
   } catch (err) {
     setStatus(`Could not save the key: ${err.status || ''} ${err.message}`);
   }
 });
-$('model').addEventListener('change', async () => {
-  settings.model = $('model').value;
-  await fs.write(SETTINGS_FILE, JSON.stringify(settings, null, 2), { parents: true }).catch(() => {});
-  setStatus(`Using ${settings.model}. Saved to ${SETTINGS_FILE}.`);
-});
 W.onTrace((r) => { if (busy) setStatus(`${r.method} ${r.path} -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`); });
 window.addEventListener('message', (e) => {
-  if (e.data && e.data.wors === 'assistant-focus' && !$('prompt').hidden) $('prompt').focus();
+  if (e.data && e.data.wors === 'assistant-focus' && !$('composer').hidden) $('prompt').focus();
 });
 
 /* ----------------------------------------------------------------- start */
 
 (async () => {
-  for (const m of MODELS) {
-    const o = document.createElement('option');
-    o.value = m.id;
-    o.textContent = m.label;
-    $('model').append(o);
+  for (const group of [['offline', 'No model'], ['free', 'Free, no account (opt-in)'], ['account', 'Free, with an account'], ['paid', 'Paid']]) {
+    const g = document.createElement('optgroup');
+    g.label = group[1];
+    for (const p of PROVIDERS.filter((x) => x.group === group[0])) {
+      const o = document.createElement('option');
+      o.value = p.id;
+      o.textContent = p.label;
+      g.append(o);
+    }
+    $('provider').append(g);
   }
-  // Both files are optional, so look before reading: a missing key is a setup screen, not an error.
+  // Every file here is optional, so list the folder before reading: a missing key is a setup screen, not an error.
   try {
-    const dir = await fs.list(CONFIG_DIR).catch(() => []);
-    if (dir.some((e) => e.name === 'settings.json')) settings = { ...settings, ...JSON.parse(await fs.read(SETTINGS_FILE)) };
-    if (dir.some((e) => e.name === 'api-key')) apiKey = (await fs.read(KEY_FILE)).trim();
+    const dir = (await fs.list(CONFIG_DIR).catch(() => [])).map((e) => e.name);
+    if (dir.includes('settings.json')) {
+      const saved = JSON.parse(await fs.read(SETTINGS_FILE));
+      // 0.5.0 betas saved just {model}, and only Claude existed.
+      if (!saved.provider && saved.model) { saved.provider = 'anthropic'; saved.models = { anthropic: saved.model }; }
+      settings = { ...settings, ...saved, models: { ...(saved.models || {}) }, optIn: { ...(saved.optIn || {}) } };
+    }
+    for (const p of PROVIDERS.filter(needsKey)) {
+      const name = keyFile(p).split('/').pop();
+      if (dir.includes(name)) keys[p.id] = (await fs.read(keyFile(p))).trim();
+    }
+    if (!dir.includes('settings.json') && keys.anthropic) settings.provider = 'anthropic';
   } catch { /* unreadable config: start fresh */ }
-  if (!MODELS.some((m) => m.id === settings.model)) settings.model = MODELS[0].id;
-  $('model').value = settings.model;
+  if (W.args.provider) settings.provider = String(W.args.provider);
+  if (!PROVIDERS.some((p) => p.id === settings.provider)) settings.provider = 'eliza';
+  $('provider').value = settings.provider;
+  await fillModels();
   if (W.args.prompt) $('prompt').value = String(W.args.prompt);
-  if (apiKey) { showChat(); setStatus(`Ready. Talking to ${settings.model}.`); } else showSetup();
+  if (ready(current())) { showChat(); setStatus(`Ready. Talking to ${shortName(current())}.`); } else showSetup();
 })();

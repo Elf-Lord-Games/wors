@@ -449,9 +449,9 @@ async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true
   const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
   const names = files.map((f) => f.name.replace(/^\/+/, ""));
   const tops = new Set(names.map((n) => n.split("/")[0]));
-  let strip = "";
-  if (tops.size === 1 && names.every((n) => n.includes("/"))) strip = [...tops][0] + "/";
-  const rel = files.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
+  let strip2 = "";
+  if (tops.size === 1 && names.every((n) => n.includes("/"))) strip2 = [...tops][0] + "/";
+  const rel = files.map((f, i) => ({ path: names[i].slice(strip2.length), blob: f.blob }));
   const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
   if (!index) throw new Error("no index.html found: a web app needs one");
   const root = `/apps/${slug}`;
@@ -539,36 +539,15 @@ var WOrS = {
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
 
-// apps/assistant/assistant.js
-sdk_default.applyTheme("assistant");
-var CONFIG_DIR = "/home/user/.config/assistant";
-var KEY_FILE = `${CONFIG_DIR}/api-key`;
-var SETTINGS_FILE = `${CONFIG_DIR}/settings.json`;
-var RUN_DIR = "/home/user/.cache/assistant";
-var API_URL = "https://api.anthropic.com/v1/messages";
-var MODELS = [
-  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-  { id: "claude-opus-5-5", label: "Claude Opus 5.5 (smarter, pricier)" }
-];
-var MAX_STEPS = 40;
-var MAX_RESULT = 1e5;
-var COMMAND_TIMEOUT = 9e4;
-var $ = (id) => document.getElementById(id);
-var log = $("log");
-var wpath = (p) => norm(String(p).trim().replace(/^~(?=\/|$)/, "/home/user"));
-var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-var apiKey = "";
-var settings = { model: MODELS[0].id };
-var history = [];
-var busy = false;
-var controller = null;
-var pendingConfirm = null;
+// apps/assistant/providers.js
 var STATUS_TEXT = {
   200: "OK",
   201: "Created",
+  202: "Accepted",
   204: "No Content",
   400: "Bad Request",
   401: "Unauthorized",
+  402: "Payment Required",
   403: "Forbidden",
   404: "Not Found",
   408: "Request Timeout",
@@ -586,7 +565,135 @@ var STATUS_TEXT = {
   508: "Loop Detected",
   529: "Overloaded"
 };
-var API_ERROR_STATUS = {
+var HttpError = class extends Error {
+  constructor(status, message, { statusText, retryAfter } = {}) {
+    super(message);
+    this.status = status;
+    this.statusText = statusText || STATUS_TEXT[status] || "";
+    if (retryAfter) this.retryAfter = retryAfter;
+  }
+};
+var PROVIDERS = [
+  {
+    id: "eliza",
+    kind: "eliza",
+    group: "offline",
+    label: "ELIZA (offline, no account)",
+    models: [{ id: "eliza-1966", label: "ELIZA, 1966 edition" }]
+  },
+  {
+    id: "pollinations",
+    kind: "openai",
+    group: "free",
+    label: "Pollinations (free, no account)",
+    host: "text.pollinations.ai",
+    url: "https://text.pollinations.ai/openai/chat/completions",
+    site: "https://pollinations.ai",
+    models: [{ id: "openai-fast", label: "openai-fast" }],
+    maxResult: 3e3,
+    // the anonymous lane caps the whole prompt at about 16,000 characters
+    notice: "Pollinations runs this for free with no account. Limits are unpublished, and long chats hit its size cap."
+  },
+  {
+    id: "kilo",
+    kind: "openai",
+    group: "free",
+    label: "Kilo Gateway free models (free, no account)",
+    host: "ai-gateway.kilo.ai",
+    url: "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+    site: "https://kilo.ai",
+    modelsUrl: "https://ai-gateway.kilo.ai/api/v1/models",
+    modelFilter: (m) => m.id.endsWith(":free") && (!m.supported_parameters || m.supported_parameters.includes("tools")),
+    models: [{ id: "nvidia/nemotron-3.5-lightning:free", label: "nvidia/nemotron-3.5-lightning:free" }],
+    notice: "Kilo lets anyone use its free models, about 200 requests an hour. Kilo says free models may be routed to providers that log prompts and outputs."
+  },
+  {
+    id: "gemini",
+    kind: "openai",
+    group: "account",
+    label: "Google Gemini (free tier, needs a Google account)",
+    host: "generativelanguage.googleapis.com",
+    url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    modelsUrl: "https://generativelanguage.googleapis.com/v1beta/openai/models",
+    modelFilter: (m) => /^gemini/.test(m.id) && !/embed|tts|image|live|audio|native/.test(m.id),
+    preferModel: /flash(?!.*lite)/,
+    models: [{ id: "gemini-flash-latest", label: "gemini-flash-latest" }],
+    keyUrl: "https://aistudio.google.com/apikey",
+    keyName: "Gemini API key",
+    keyHint: "AIza...",
+    notice: "Make a free key in Google AI Studio. The free tier has daily limits, and Google may use free-tier prompts to improve its products."
+  },
+  {
+    id: "openrouter",
+    kind: "openai",
+    group: "account",
+    label: "OpenRouter free models (free, needs an account)",
+    host: "openrouter.ai",
+    url: "https://openrouter.ai/api/v1/chat/completions",
+    modelsUrl: "https://openrouter.ai/api/v1/models",
+    modelFilter: (m) => m.id === "openrouter/free" || m.id.endsWith(":free") && (m.supported_parameters || []).includes("tools"),
+    models: [{ id: "openrouter/free", label: "openrouter/free" }],
+    headers: { "X-Title": "WOrS Assistant" },
+    keyUrl: "https://openrouter.ai/settings/keys",
+    keyName: "OpenRouter API key",
+    keyHint: "sk-or-...",
+    notice: "Sign up at OpenRouter and make a key. Models ending in :free cost nothing, with daily limits. Some free models log prompts."
+  },
+  {
+    id: "anthropic",
+    kind: "anthropic",
+    group: "paid",
+    label: "Claude (Anthropic API key, paid)",
+    host: "api.anthropic.com",
+    url: "https://api.anthropic.com/v1/messages",
+    models: [{ id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" }, { id: "claude-opus-5-5", label: "Claude Opus 5.5 (smarter, pricier)" }],
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    keyName: "Claude API key",
+    keyHint: "sk-ant-...",
+    notice: "Make a key in the Claude Console under Settings > API keys. This is the one that actually knows what it is doing."
+  }
+];
+var provider = (id) => PROVIDERS.find((p) => p.id === id) || PROVIDERS[0];
+var needsKey = (p) => !!p.keyUrl;
+async function errorFrom(res, host) {
+  let message = "";
+  try {
+    const j = await res.json();
+    const e = j && (j.error || j);
+    message = (typeof e === "string" ? e : e && (e.message || e.error)) || "";
+  } catch {
+  }
+  const retry = parseFloat(res.headers.get("retry-after") || "");
+  return new HttpError(res.status, message || `${host} said no`, { statusText: res.statusText, retryAfter: Number.isFinite(retry) ? retry : void 0 });
+}
+async function readSSE(res, onData) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (; ; ) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
+    let cut;
+    while ((cut = buffer.indexOf("\n\n")) >= 0) {
+      const event = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      const data = event.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
+      if (data && data !== "[DONE]") onData(JSON.parse(data));
+    }
+  }
+}
+function parseArguments(json) {
+  if (!json || !json.trim()) return { input: {} };
+  try {
+    const input = JSON.parse(json);
+    if (input && typeof input === "object" && !Array.isArray(input)) delete input[""];
+    return { input };
+  } catch {
+    return { input: {}, invalid: json };
+  }
+}
+var ANTHROPIC_ERRORS = {
   invalid_request_error: 400,
   authentication_error: 401,
   permission_error: 403,
@@ -596,32 +703,416 @@ var API_ERROR_STATUS = {
   api_error: 500,
   overloaded_error: 529
 };
-var HttpError = class extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-    this.statusText = STATUS_TEXT[status] || "";
+async function callAnthropic({ p, model, key, system, tools, history: history2, signal, view: view2 }) {
+  const res = await fetch(p.url, {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": key,
+      "anthropic-version": "2026-10-21",
+      "anthropic-beta": "server-side-fallback-2026-07-01",
+      "anthropic-dangerous-direct-browser-access": "true"
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 32e3,
+      stream: true,
+      cache_control: { type: "ephemeral" },
+      output_config: { effort: "medium" },
+      // If a safety classifier declines, the API retries on another model in the same request.
+      fallbacks: "default",
+      system,
+      tools: tools.map((t) => ({ ...t, eager_input_streaming: true })),
+      messages: history2
+    })
+  });
+  if (!res.ok) throw await errorFrom(res, p.host);
+  const blocks = [];
+  const message = { content: blocks, stop_reason: null };
+  try {
+    await readSSE(res, (data) => {
+      switch (data.type) {
+        case "content_block_start": {
+          const block = { ...data.content_block };
+          blocks[data.index] = block;
+          if (block.type === "text") {
+            block.text = block.text || "";
+            block.view = view2.text();
+          } else if (block.type === "thinking" || block.type === "redacted_thinking") view2.thinking(true);
+          else if (block.type === "tool_use") {
+            block.json = "";
+            view2.status(`Writing a ${block.name} call...`);
+          } else if (block.type === "fallback") view2.note(`\u21AA ${block.from && block.from.model} declined, so ${block.to && block.to.model} took over.`);
+          break;
+        }
+        case "content_block_delta": {
+          const block = blocks[data.index], d = data.delta;
+          if (!block) break;
+          if (d.type === "text_delta") {
+            block.text += d.text;
+            block.view.set(block.text);
+          } else if (d.type === "thinking_delta") block.thinking = (block.thinking || "") + d.thinking;
+          else if (d.type === "signature_delta") block.signature = (block.signature || "") + d.signature;
+          else if (d.type === "input_json_delta") block.json += d.partial_json;
+          break;
+        }
+        case "content_block_stop": {
+          const block = blocks[data.index];
+          if (block && block.type === "tool_use") Object.assign(block, parseArguments(block.json));
+          break;
+        }
+        case "message_delta":
+          if (data.delta) {
+            message.stop_reason = data.delta.stop_reason;
+            message.stop_details = data.delta.stop_details || null;
+          }
+          break;
+        case "error": {
+          const e = data.error && data.error.type || "api_error";
+          throw new HttpError(ANTHROPIC_ERRORS[e] || 500, data.error && data.error.message || e);
+        }
+        default:
+          break;
+      }
+    });
+  } finally {
+    view2.thinking(false);
   }
+  return message;
+}
+function toChatCompletions(system, history2) {
+  const out = [{ role: "system", content: system }];
+  for (const m of history2) {
+    if (typeof m.content === "string") {
+      out.push({ role: m.role, content: m.content });
+      continue;
+    }
+    if (m.role === "user") {
+      const text = [];
+      for (const b of m.content) {
+        if (b.type === "tool_result") out.push({ role: "tool", tool_call_id: b.tool_use_id, content: typeof b.content === "string" ? b.content : JSON.stringify(b.content) });
+        else if (b.type === "text") text.push(b.text);
+      }
+      if (text.length) out.push({ role: "user", content: text.join("\n") });
+    } else {
+      const text = m.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+      const calls2 = m.content.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input || {}) } }));
+      if (!text && !calls2.length) continue;
+      out.push({ role: "assistant", content: text, ...calls2.length ? { tool_calls: calls2 } : {} });
+    }
+  }
+  return out;
+}
+var chatTool = (t) => {
+  const { additionalProperties, ...parameters } = t.input_schema;
+  return { type: "function", function: { name: t.name, description: t.description, parameters } };
 };
+var FINISH = { stop: "end_turn", tool_calls: "tool_use", function_call: "tool_use", length: "max_tokens", content_filter: "refusal" };
+async function callChatCompletions({ p, model, key, system, tools, history: history2, signal, view: view2 }) {
+  const res = await fetch(p.url, {
+    method: "POST",
+    signal,
+    headers: { "content-type": "application/json", ...key ? { authorization: `Bearer ${key}` } : {}, ...p.headers || {} },
+    body: JSON.stringify({ model, stream: true, max_tokens: 8192, messages: toChatCompletions(system, history2), tools: tools.map(chatTool) })
+  });
+  if (!res.ok) throw await errorFrom(res, p.host);
+  let text = null, finish = null;
+  const calls2 = [];
+  const take = (choice) => {
+    const d = choice.delta || choice.message || {};
+    if (d.reasoning || d.reasoning_content) view2.thinking(true);
+    if (d.content) {
+      if (!text) {
+        view2.thinking(false);
+        text = { text: "", view: view2.text() };
+      }
+      text.text += d.content;
+      text.view.set(text.text);
+    }
+    for (const [i, c] of (d.tool_calls || []).entries()) {
+      const slot = calls2[c.index ?? i] ||= { id: "", name: "", json: "" };
+      if (c.id) slot.id = c.id;
+      if (c.function && c.function.name) {
+        slot.name += c.function.name;
+        view2.status(`Writing a ${slot.name} call...`);
+      }
+      if (c.function && c.function.arguments) slot.json += typeof c.function.arguments === "string" ? c.function.arguments : JSON.stringify(c.function.arguments);
+    }
+    if (choice.finish_reason) finish = choice.finish_reason;
+  };
+  try {
+    if (/event-stream/.test(res.headers.get("content-type") || "")) {
+      await readSSE(res, (data) => {
+        if (data.error) throw new HttpError(data.error.code >= 400 ? data.error.code : 502, data.error.message || String(data.error));
+        for (const choice of data.choices || []) take(choice);
+      });
+    } else {
+      const data = await res.json();
+      if (data.error) throw new HttpError(502, data.error.message || String(data.error));
+      for (const choice of data.choices || []) take(choice);
+    }
+  } finally {
+    view2.thinking(false);
+  }
+  const content = [];
+  if (text && text.text.trim()) content.push({ type: "text", text: text.text });
+  else if (text) text.view.remove();
+  calls2.forEach((c, i) => {
+    if (!c.name) return;
+    content.push({ type: "tool_use", id: c.id || `call_${Date.now().toString(36)}_${i}`, name: c.name, ...parseArguments(c.json) });
+  });
+  const stop = content.some((b) => b.type === "tool_use") ? "tool_use" : FINISH[finish] || "end_turn";
+  return { content, stop_reason: stop === "refusal" ? "refusal" : stop, model };
+}
+async function listModels(p, key) {
+  if (!p.modelsUrl) return p.models;
+  try {
+    const res = await fetch(p.modelsUrl, { headers: key ? { authorization: `Bearer ${key}` } : {} });
+    if (!res.ok) return p.models;
+    const j = await res.json();
+    const all = (j.data || j.models || []).map((m) => ({ ...m, id: String(m.id || m.name || "").replace(/^models\//, "") }));
+    const ids = all.filter(p.modelFilter || (() => true)).map((m) => m.id).sort();
+    if (!ids.length) return p.models;
+    const first = p.models[0].id;
+    const preferred = ids.find((id) => id === first) || p.preferModel && ids.find((id) => p.preferModel.test(id));
+    const ordered = preferred ? [preferred, ...ids.filter((id) => id !== preferred)] : ids;
+    return ordered.map((id) => ({ id, label: id }));
+  } catch {
+    return p.models;
+  }
+}
+function call(ctx) {
+  if (ctx.p.kind === "anthropic") return callAnthropic(ctx);
+  if (ctx.p.kind === "openai") return callChatCompletions(ctx);
+  throw new HttpError(501, `no way to talk to ${ctx.p.id}`);
+}
+
+// apps/assistant/eliza.js
+var HOME = "/home/user";
+var PLACES = {
+  home: HOME,
+  "my home": HOME,
+  desktop: `${HOME}/Desktop`,
+  documents: `${HOME}/Documents`,
+  downloads: `${HOME}/Downloads`,
+  pictures: `${HOME}/Pictures`,
+  photos: `${HOME}/Pictures`,
+  music: `${HOME}/Music`,
+  videos: `${HOME}/Videos`,
+  trash: `${HOME}/.Trash`,
+  apps: "/apps",
+  root: "/",
+  etc: "/etc"
+};
+var APPS = {
+  terminal: "terminal",
+  shell: "terminal",
+  files: "files",
+  "file manager": "files",
+  notepad: "notepad",
+  editor: "code",
+  code: "code",
+  browser: "browser",
+  "web browser": "browser",
+  "task manager": "taskmgr",
+  taskmgr: "taskmgr",
+  settings: "settings",
+  photos: "photos",
+  "media player": "media",
+  music: "media",
+  "app store": "store",
+  store: "store",
+  calculator: "Calculator"
+};
+function place(raw) {
+  let s = String(raw).trim().replace(/^["'`]|["'`]$/g, "").replace(/[?.!]+$/, "").trim();
+  s = s.replace(/^(the|my|a|an)\s+/i, "").replace(/\s+(folder|directory|dir)$/i, "").trim();
+  const known = PLACES[s.toLowerCase()];
+  if (known) return known;
+  const on2 = s.match(/^(.+?)\s+(?:on|in)\s+(?:the\s+|my\s+)?(desktop|documents|downloads|pictures|music|videos|home)$/i);
+  if (on2) return `${PLACES[on2[2].toLowerCase()]}/${on2[1].replace(/^(the|my)\s+/i, "")}`;
+  if (s.startsWith("~")) return HOME + s.slice(1);
+  if (s.startsWith("/")) return s;
+  return `${HOME}/${s}`;
+}
+var quoted = (s) => (s.match(/["“]([^"”]*)["”]|'([^']*)'|`([^`]*)`/) || []).slice(1).find((x) => x !== void 0);
+var RULES = [
+  [/^(help|\?|what can you do|commands)\b/i, () => HELP],
+  [/^(hi|hello|hey|howdy|good (morning|afternoon|evening))\b/i, () => 'Hello. I am ELIZA, the Assistant with the model taken out. Tell me what to do to your computer, or how you feel about it. Type "help" for the 30 or so sentences I understand.'],
+  [/\b(what'?s|what is|show( me)?|list)\b.*\b(running|processes|open windows)\b|^(ps|top)$/i, () => ["list_processes", {}]],
+  [/^(shut ?down|power off|turn (it|the computer|wors) off)\b/i, () => ["power", { action: "shutdown" }]],
+  [/^(reboot|restart)( wors| the computer)?$/i, () => ["power", { action: "reboot" }]],
+  [/\b(update|upgrade)\b/i, () => ["syscall", { method: "GET", path: "sys/update" }]],
+  [/\b(what time|what'?s the time|what day|date)\b/i, () => ["syscall", { method: "GET", path: "sys/time" }]],
+  [/\b(what version|uname|which version|about this computer)\b/i, () => ["syscall", { method: "GET", path: "sys/uname" }]],
+  [/\b(memory|ram|meminfo)\b/i, () => ["syscall", { method: "GET", path: "sys/meminfo" }]],
+  [/^(notify|remind) me(?: to| that| about)?\s+(.+)$/i, (m) => ["syscall", { method: "POST", path: "sys/notify", body: JSON.stringify({ title: "ELIZA says", body: m[2] }) }]],
+  [/^(?:run|execute|\$)\s+(.+)$/i, (m) => ["run_command", { command: quoted(m[1]) ?? m[1] }]],
+  [/^kill\s+(?:process\s+|pid\s+)?(\d+)$/i, (m) => ["kill_process", { pid: +m[1] }]],
+  [/^(?:write|put|save)\s+(.+?)\s+(?:to|in|into)\s+(.+)$/i, (m) => ["write_file", { path: place(m[2]), content: (quoted(m[1]) ?? m[1]) + "\n" }]],
+  [/^(?:create|make|touch)\s+(?:a\s+|an\s+)?(?:new\s+)?(?:file\s+)(?:called\s+|named\s+)?(\S+)(?:\s+(?:with|containing|saying)\s+(.+))?$/i, (m) => ["write_file", { path: place(m[1]), content: m[2] ? (quoted(m[2]) ?? m[2]) + "\n" : "" }]],
+  [/^(?:create|make|mkdir)\s+(?:a\s+|an\s+)?(?:new\s+)?(?:folder|directory|dir)?\s*(?:called\s+|named\s+)?(.+)$/i, (m) => ["make_directory", { path: place(m[1]) }]],
+  [/^(?:move|mv|rename)\s+(.+?)\s+(?:to|into|as)\s+(.+)$/i, (m) => {
+    const from = place(m[1]);
+    let to = place(m[2]);
+    if (/^(the |my )?(desktop|documents|downloads|pictures|music|videos|home|trash)( folder)?$/i.test(m[2].trim())) to = `${to}/${from.split("/").pop()}`;
+    return ["move", { from, to }];
+  }],
+  [/^(?:delete|remove|rm|trash|bin)\s+(.+?)(\s+(permanently|forever|for good))?$/i, (m) => ["delete", { path: place(m[1]), ...m[2] ? { permanent: true } : {} }]],
+  [/^(?:read|cat|print|show me the file|what's in the file)\s+(.+)$/i, (m) => ["read_file", { path: place(m[1]) }]],
+  [/^(?:what'?s|what is|show(?: me)?|list|ls)\s*(?:in\s+|on\s+)?(?:the\s+|my\s+)?(.*)$/i, (m) => {
+    const path = place(m[1] || "home");
+    return /\.\w{1,5}$/.test(path) ? ["read_file", { path }] : ["list_directory", { path }];
+  }],
+  [/^(?:open|start|launch)\s+(?:the\s+|my\s+)?(.+)$/i, (m) => {
+    const what = m[1].trim().replace(/[?.!]+$/, "");
+    if (/^https?:\/\//i.test(what)) return ["open", { target: what }];
+    const app = APPS[what.toLowerCase().replace(/\s+app$/, "")];
+    if (app) return ["launch_app", { app }];
+    if (/^[\w-]+\.[a-z]{2,}(\/\S*)?$/i.test(what) && !/\.(txt|md|css|js|json|html?|png|jpe?g|gif|mp3|mp4|zip|wapp)$/i.test(what)) return ["open", { target: `https://${what}` }];
+    return ["open", { target: place(what) }];
+  }]
+];
+var HELP = `I'm ELIZA mode: the Assistant without a model. I understand sentences like these, and nothing much else:
+
+  what's running?              list my desktop          read ~/notes.txt
+  open notepad                 open wikipedia.org       open ~/Pictures
+  write "hello" to hi.txt      create file todo.txt     make folder Projects
+  move hi.txt to documents     delete hi.txt            delete hi.txt permanently
+  run ls -l /etc               kill 42                  remind me to stretch
+  is there an update?          what time is it?         what version is this?
+  shut down                    reboot
+
+For a real conversation, pick a model in the menu at the top. Some are free.`;
+var REFLECT = { i: "you", me: "you", my: "your", am: "are", "i'm": "you're", mine: "yours", myself: "yourself", you: "I", your: "my", yours: "mine", are: "am" };
+var reflect = (s) => s.toLowerCase().replace(/[?.!]+$/, "").split(/\s+/).map((w) => REFLECT[w] || w).join(" ");
+var CHAT = [
+  [/\bi (?:feel|am feeling) (.+)/i, (m) => `Why do you feel ${reflect(m[1])}?`],
+  [/\bi(?: am|'m) (.+)/i, (m) => `How long have you been ${reflect(m[1])}?`],
+  [/\bi want (.+)/i, (m) => `What would it mean to you if you got ${reflect(m[1])}?`],
+  [/\bi need (.+)/i, (m) => `Why do you need ${reflect(m[1])}? Have you tried asking Terminal?`],
+  [/\bbecause\b/i, () => "Is that the real reason?"],
+  [/\b(sorry|apolog)/i, () => "Please don't apologize. I'm a service worker's app's regular expression."],
+  [/\b(thanks|thank you|cheers)\b/i, () => "You're welcome. 200 OK."],
+  [/\b(computer|machine|wors|browser|kernel)\b/i, () => "Do computers worry you? This one is a service worker pretending to be a kernel, if that helps."],
+  [/\b(ai|model|claude|gpt|llm|smart|intelligent|stupid|dumb)\b/i, () => "I am about 60 years older than the models in the menu above, and I run entirely in this window. Pick one of them if you want intelligence; I offer regular expressions."],
+  [/\b(mother|father|family)\b/i, () => "Tell me more about your family. Do they also use WOrS?"],
+  [/\?$/, () => "Why do you ask?"],
+  [/\b(yes|yeah|yep)\b/i, () => "You seem quite sure."],
+  [/\b(no|nope|nah)\b/i, () => "Why not?"]
+];
+var SHRUGS = [
+  `400 Bad Request. I didn't understand that, and I am not going to pretend I did. Type "help" for what I do understand.`,
+  `Please go on. (I'm ELIZA mode. "help" lists what I can actually do.)`,
+  'How does that make you feel? (That was a 1966 joke. "help" lists what I can do.)',
+  'I see. Can you say it as a command, like "open notepad" or "list my desktop"?'
+];
+function chat(text, turn2) {
+  for (const [re, fn] of CHAT) {
+    const m = text.match(re);
+    if (m) return fn(m);
+  }
+  return SHRUGS[turn2 % SHRUGS.length];
+}
+function describeResult(use, result) {
+  const status = result.content.split("\n")[0];
+  const body = result.content.split("\n").slice(1).join("\n").trim();
+  if (result.is_error) {
+    if (/^403/.test(status) && /declined/.test(body)) return "Fine. I didn't do it. 403 Forbidden, by you.";
+    if (/^404/.test(status)) return `${status}. ${body.replace(/^.*?: /, "")}. Check the name and try again; I can't guess, I'm a regular expression.`;
+    return `That went badly: ${status}. ${body}
+How does that make you feel?`;
+  }
+  const fence = (s) => "```\n" + s + "\n```";
+  switch (use.name) {
+    case "list_processes":
+      return `${status}. Here is what's running:
+${fence(body)}`;
+    case "list_directory":
+      return `${status}. ${use.input.path} contains:
+${fence(body)}`;
+    case "read_file":
+      return `${status}. ${use.input.path}:
+${fence(body)}`;
+    case "run_command":
+      return `${status}.
+${fence(body)}`;
+    case "syscall": {
+      if (use.input.path === "sys/update") return /^426/.test(status) ? `${status}: there is a newer WOrS. Open Settings > Updates, or tell me "run update install".` : `${status}. You're up to date.`;
+      if (use.input.path === "sys/notify") return `${status}. Notified.`;
+      if (use.input.path === "sys/time") {
+        const t = Date.parse(body.replace(/^"|"$/g, "")) || Number(body);
+        return `${status}. It is ${new Date(Number.isFinite(t) && t ? t : Date.now()).toLocaleString()}. Time is an API now.`;
+      }
+      return `${status}.
+${fence(body)}`;
+    }
+    default:
+      return `${status}. ${body}`;
+  }
+}
+var calls = 0;
+function eliza(history2) {
+  const last = history2[history2.length - 1];
+  const turns = history2.filter((m) => m.role === "user" && typeof m.content === "string").length;
+  if (Array.isArray(last.content) && last.content.some((b) => b.type === "tool_result")) {
+    const asked = history2[history2.length - 2].content.filter((b) => b.type === "tool_use");
+    const text = asked.map((use) => describeResult(use, last.content.find((r) => r.tool_use_id === use.id))).join("\n\n");
+    return { content: [{ type: "text", text }], stop_reason: "end_turn", model: "eliza-1966" };
+  }
+  const said = String(typeof last.content === "string" ? last.content : last.content.filter((b) => b.type === "text").map((b) => b.text).join(" ")).trim();
+  for (const [re, fn] of RULES) {
+    const m = said.match(re);
+    if (!m) continue;
+    const out = fn(m);
+    if (typeof out === "string") return { content: [{ type: "text", text: out }], stop_reason: "end_turn", model: "eliza-1966" };
+    const [name, input] = out;
+    return { content: [{ type: "tool_use", id: `eliza_${Date.now().toString(36)}_${calls++}`, name, input }], stop_reason: "tool_use", model: "eliza-1966" };
+  }
+  return { content: [{ type: "text", text: chat(said, turns) }], stop_reason: "end_turn", model: "eliza-1966" };
+}
+
+// apps/assistant/assistant.js
+sdk_default.applyTheme("assistant");
+var CONFIG_DIR = "/home/user/.config/assistant";
+var SETTINGS_FILE = `${CONFIG_DIR}/settings.json`;
+var RUN_DIR = "/home/user/.cache/assistant";
+var MAX_STEPS = 40;
+var MAX_RESULT = 1e5;
+var COMMAND_TIMEOUT = 9e4;
+var $ = (id) => document.getElementById(id);
+var log = $("log");
+var wpath = (p) => norm(String(p).trim().replace(/^~(?=\/|$)/, "/home/user"));
+var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var keyFile = (p) => `${CONFIG_DIR}/${p.id === "anthropic" ? "api-key" : `${p.id}-key`}`;
+var settings = { provider: "eliza", models: {}, optIn: {} };
+var keys = {};
+var modelLists = {};
+var history = [];
+var busy = false;
+var controller = null;
+var pendingConfirm = null;
+var current = () => provider(settings.provider);
+var modelFor = (p) => settings.models[p.id] || (modelLists[p.id] || p.models)[0].id;
+var shortName = (p) => p.label.replace(/\s*\(.*$/, "");
+var ready = (p) => needsKey(p) ? !!keys[p.id] : p.group !== "free" || !!settings.optIn[p.id];
 var statusLine = (status, statusText) => `${status} ${statusText || STATUS_TEXT[status] || ""}`.trim();
 var statusClass = (status) => status === 418 ? "status-418" : `status-${Math.floor(status / 100)}xx`;
 function toHttpError(e) {
   if (e instanceof HttpError) return e;
-  if (e && typeof e.status === "number") {
-    const h = new HttpError(e.status, e.message);
-    h.statusText = e.statusText || h.statusText;
-    return h;
-  }
+  if (e && typeof e.status === "number") return new HttpError(e.status, e.message, { statusText: e.statusText });
   const message = String(e && e.message || e);
   const m = message.match(/^(\d{3})\b:?\s*(.*)$/s);
   if (m) return new HttpError(+m[1], m[2]);
   if (e && e.name === "AbortError") return new HttpError(499, "stopped by the user");
+  if (e && e.name === "TypeError") return new HttpError(502, `couldn't reach ${current().host || "the model"} (${message})`);
   return new HttpError(500, message);
 }
 var str = (description) => ({ type: "string", description });
 var object = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 var PATH = str("Absolute WOrS path. ~ means /home/user.");
-var APPS = ["terminal", "files", "notepad", "code", "browser", "taskmgr", "settings", "photos", "media", "store", "assistant"];
+var APPS2 = ["terminal", "files", "notepad", "code", "browser", "taskmgr", "settings", "photos", "media", "store", "assistant"];
 var TOOLS = [
   { name: "list_directory", description: "List a directory (GET fs/<path>). Returns one line per entry: type, size, name.", input_schema: object({ path: PATH }) },
   { name: "read_file", description: "Read a text file (GET fs/<path>). Large files are cut off at 100,000 characters.", input_schema: object({ path: PATH }) },
@@ -632,7 +1123,7 @@ var TOOLS = [
   { name: "list_processes", description: "List running processes (GET sys/proc): pid, name, title, entry.", input_schema: object({}) },
   { name: "kill_process", description: "Kill a process and its children (DELETE sys/proc/<pid>). Killing pid 1 panics the kernel. Always asks the user first.", input_schema: object({ pid: { type: "integer", description: "Process id from list_processes." } }) },
   { name: "open", description: "Open a file, folder or http(s) URL with the app that handles it, in a new window.", input_schema: object({ target: str("A WOrS path or an http(s) URL.") }) },
-  { name: "launch_app", description: `Start an app in a new window. System apps: ${APPS.join(", ")}. Installed apps by name (e.g. "Calculator") or by .wapp path.`, input_schema: object({ app: str("App name or /apps/<name>.wapp path."), args: { type: "object", description: 'Optional app arguments, e.g. {"path": "/home/user/notes.txt"} for notepad or code, {"url": "..."} for browser.' } }, ["app"]) },
+  { name: "launch_app", description: `Start an app in a new window. System apps: ${APPS2.join(", ")}. Installed apps by name (e.g. "Calculator") or by .wapp path.`, input_schema: object({ app: str("App name or /apps/<name>.wapp path."), args: { type: "object", description: 'Optional app arguments, e.g. {"path": "/home/user/notes.txt"} for notepad or code, {"url": "..."} for browser.' } }, ["app"]) },
   { name: "run_command", description: "Run a wsh command line in a new Terminal window and return what it printed. Pipes, > and >> work. Commands that only look at things run at once; anything else asks the user first. Interactive commands time out after 90 s.", input_schema: object({ command: str('One wsh command line, e.g. "ls -l ~ | grep txt".'), cwd: str("Working directory. Default /home/user.") }, ["command"]) },
   { name: "syscall", description: 'Make any WOrS syscall: an HTTP request to a path relative to the OS, like "sys/uname" or "fs/etc/motd". GET and HEAD run at once; other methods and sudo ask the user first. Returns the status line and body.', input_schema: object({ method: { type: "string", enum: ["GET", "HEAD", "PUT", "POST", "PATCH", "DELETE", "MKCOL", "MOVE", "COPY"] }, path: str('Syscall path, e.g. "sys/proc" or "fs/home/user/notes.txt".'), body: str("Optional request body. JSON is sent as application/json."), headers: { type: "object", description: 'Optional extra request headers, e.g. {"Destination": "..."}.' }, sudo: { type: "boolean", description: "Add X-WOrS-Sudo: please. Needed for /etc, /boot, sys/update and sys/reset." } }, ["method", "path"]) },
   { name: "power", description: "Shut down or reboot WOrS. Always asks the user first.", input_schema: object({ action: { type: "string", enum: ["shutdown", "reboot"] } }) }
@@ -641,17 +1132,32 @@ for (const tool of TOOLS) tool.eager_input_streaming = true;
 function validate(tool, input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return "input must be a JSON object";
   const schema = tool.input_schema;
+  for (const [key, value] of Object.entries(input)) {
+    const spec = schema.properties[key];
+    if (!spec || value === null) {
+      delete input[key];
+      continue;
+    }
+    if (spec.type === "integer" && typeof value === "string" && /^-?\d+$/.test(value.trim())) input[key] = +value;
+    if (spec.type === "boolean" && (value === "true" || value === "false")) input[key] = value === "true";
+    if (spec.type === "string" && typeof value === "number") input[key] = String(value);
+    if (spec.type === "object" && typeof value === "string") {
+      try {
+        input[key] = JSON.parse(value);
+      } catch {
+      }
+    }
+  }
   for (const key of schema.required) if (input[key] === void 0) return `missing required field "${key}"`;
   for (const [key, value] of Object.entries(input)) {
     const spec = schema.properties[key];
-    if (!spec) return `unknown field "${key}"`;
     if (spec.type === "integer" ? !Number.isInteger(value) : spec.type === "object" ? typeof value !== "object" || value === null || Array.isArray(value) : typeof value !== spec.type) return `"${key}" must be ${spec.type === "integer" ? "an integer" : `a ${spec.type}`}`;
     if (spec.enum && !spec.enum.includes(value)) return `"${key}" must be one of ${spec.enum.join(", ")}`;
   }
   return null;
 }
-var clip = (text) => text.length > MAX_RESULT ? `${text.slice(0, MAX_RESULT)}
-[... cut off: ${text.length - MAX_RESULT} more characters]` : text;
+var clip = (text, max = current().maxResult || MAX_RESULT) => text.length > max ? `${text.slice(0, max)}
+[... cut off: ${text.length - max} more characters]` : text;
 var ok = (r, body = "") => ({ status: r.status, statusText: r.statusText, text: body });
 var SAFE_COMMANDS = /* @__PURE__ */ new Set(["ls", "cat", "head", "tail", "grep", "wc", "sort", "find", "echo", "ps", "apps", "uname", "date", "uptime", "free", "df", "dmesg", "whoami", "hostname", "neofetch", "pwd", "help", "history", "ping"]);
 function commandIsSafe(command) {
@@ -699,7 +1205,7 @@ async function findApp(app) {
   if (/\.wapp$/i.test(app)) return () => sdk_default.launch(wpath(app));
   const key = app.toLowerCase().replace(/\s+/g, "");
   const alias = { taskmanager: "taskmgr", appstore: "store", mediaplayer: "media", ai: "assistant" }[key] || key;
-  if (APPS.includes(alias)) return (args2) => sdk_default.run(alias, args2);
+  if (APPS2.includes(alias)) return (args2) => sdk_default.run(alias, args2);
   const slug = app.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   if (await fs.exists(`/apps/${slug}.wapp`)) return (args2) => sdk_default.launch(`/apps/${slug}.wapp`, args2 ? { args: args2 } : {});
   throw new HttpError(404, `no app called "${app}". Try list_directory /apps.`);
@@ -890,146 +1396,85 @@ System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, se
 Some tools ask the user before they run: deleting, killing processes, replacing files, moving over files, sudo, syscalls other than GET and HEAD, Terminal commands that change things, and power. You don't need to ask in chat first; the confirmation card does that. If a result is 403 Forbidden because the user declined, don't try the same thing another way. Ask what they want instead.
 
 Keep replies short: your window is small. Use plain text with the occasional \`code\` or **bold**. Match WOrS's tone: dry and a little jokey, but get the job done first. When you finish a task, say what you changed in one or two sentences.`;
-async function callClaude(signal) {
-  const res = await fetch(API_URL, {
-    method: "POST",
-    signal,
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2026-10-21",
-      "anthropic-beta": "server-side-fallback-2026-07-01",
-      "anthropic-dangerous-direct-browser-access": "true"
-    },
-    body: JSON.stringify({
-      model: settings.model,
-      max_tokens: 32e3,
-      stream: true,
-      cache_control: { type: "ephemeral" },
-      output_config: { effort: "medium" },
-      // If a safety classifier declines, the API retries on another model in the same request.
-      fallbacks: "default",
-      system: SYSTEM_PROMPT,
-      tools: TOOLS,
-      messages: history
-    })
+var thinkingEl = null;
+var view = {
+  text() {
+    const el = addBubble("assistant-claude", "");
+    return { set: (t) => {
+      el.innerHTML = markdown(t);
+      scrollDown();
+    }, remove: () => el.remove(), get empty() {
+      return !el.textContent.trim();
+    } };
+  },
+  thinking(on2) {
+    if (on2 && !thinkingEl) thinkingEl = addNote("thinking", "assistant-thinking");
+    if (!on2 && thinkingEl) {
+      thinkingEl.remove();
+      thinkingEl = null;
+    }
+  },
+  note: (text) => addNote(text),
+  status: (text) => setStatus(text)
+};
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const end = Date.now() + ms;
+    const tick = () => {
+      if (signal.aborted) return reject(new HttpError(499, "stopped by the user"));
+      const left = end - Date.now();
+      if (left <= 0) return resolve();
+      setStatus(`429 Too Many Requests. Trying again in ${Math.ceil(left / 1e3)} s.`);
+      setTimeout(tick, Math.min(left, 1e3));
+    };
+    tick();
   });
-  if (!res.ok) {
-    let message2 = "";
+}
+async function callModel(signal) {
+  const p = current();
+  if (p.kind === "eliza") {
+    await sleep(120);
+    const message = eliza(history);
+    for (const b of message.content) if (b.type === "text") view.text().set(b.text);
+    return message;
+  }
+  for (let attempt = 0; ; attempt++) {
     try {
-      const j = await res.json();
-      message2 = j && j.error && j.error.message || "";
-    } catch {
+      const message = await call({ p, model: modelFor(p), key: keys[p.id], system: SYSTEM_PROMPT, tools: TOOLS, history, signal, view });
+      for (const b of message.content) if (b && b.view && b.view.empty) b.view.remove();
+      return message;
+    } catch (e) {
+      const h = toHttpError(e);
+      if (h.status !== 429 || p.group === "paid" || attempt >= 3) throw h;
+      const seconds = Math.min(Math.max(h.retryAfter || 20 * (attempt + 1), 2), 65);
+      addNote(`429 Too Many Requests: ${shortName(p)} wants me to slow down, so I'm waiting ${seconds} s. Free things are like that.`);
+      await wait(seconds * 1e3, signal);
     }
-    const e = new HttpError(res.status, message2 || "the Claude API said no");
-    if (res.statusText) e.statusText = res.statusText;
-    throw e;
   }
-  const blocks = [];
-  const message = { content: blocks, stop_reason: null };
-  let thinking = null;
-  const handle = (data) => {
-    switch (data.type) {
-      case "message_start":
-        message.id = data.message.id;
-        message.model = data.message.model;
-        break;
-      case "content_block_start": {
-        const block = { ...data.content_block };
-        blocks[data.index] = block;
-        if (block.type === "text") {
-          block.text = block.text || "";
-          block.el = addBubble("assistant-claude", "");
-        } else if (block.type === "thinking" || block.type === "redacted_thinking") {
-          if (!thinking) thinking = addNote("thinking", "assistant-thinking");
-        } else if (block.type === "tool_use") {
-          block.json = "";
-          setStatus(`Claude is writing a ${block.name} call...`);
-        } else if (block.type === "fallback") addNote(`\u21AA ${block.from && block.from.model} declined, so ${block.to && block.to.model} took over.`);
-        break;
-      }
-      case "content_block_delta": {
-        const block = blocks[data.index], d = data.delta;
-        if (!block) break;
-        if (d.type === "text_delta") {
-          block.text += d.text;
-          block.el.innerHTML = markdown(block.text);
-          scrollDown();
-        } else if (d.type === "thinking_delta") block.thinking = (block.thinking || "") + d.thinking;
-        else if (d.type === "signature_delta") block.signature = (block.signature || "") + d.signature;
-        else if (d.type === "input_json_delta") block.json += d.partial_json;
-        break;
-      }
-      case "content_block_stop": {
-        const block = blocks[data.index];
-        if (block && block.type === "tool_use") {
-          try {
-            block.input = block.json.trim() ? JSON.parse(block.json) : {};
-          } catch {
-            block.invalid = block.json;
-            block.input = {};
-          }
-        }
-        break;
-      }
-      case "message_delta":
-        if (data.delta) {
-          message.stop_reason = data.delta.stop_reason;
-          message.stop_details = data.delta.stop_details || null;
-        }
-        break;
-      case "error": {
-        const e = data.error && data.error.type || "api_error";
-        throw new HttpError(API_ERROR_STATUS[e] || 500, data.error && data.error.message || e);
-      }
-      default:
-        break;
-    }
-  };
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  try {
-    for (; ; ) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
-      let cut;
-      while ((cut = buffer.indexOf("\n\n")) >= 0) {
-        const event = buffer.slice(0, cut);
-        buffer = buffer.slice(cut + 2);
-        const data = event.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
-        if (data) handle(JSON.parse(data));
-      }
-    }
-  } finally {
-    if (thinking) thinking.remove();
-  }
-  for (const block of blocks) if (block && block.el && !block.text.trim()) block.el.remove();
-  return message;
 }
 function echoable(content) {
-  const clean = content.filter(Boolean).map(({ el, json, invalid, ...block }) => block);
+  const clean = content.filter(Boolean);
   const boundary = clean.map((b) => b.type).lastIndexOf("fallback");
   return clean.filter((b, i) => i >= boundary || !["thinking", "redacted_thinking", "tool_use"].includes(b.type));
 }
+var strip = ({ view: _v, json: _j, invalid: _i, ...block }) => block;
 async function turn(text) {
   busy = true;
   controller = new AbortController();
   setBusy(true);
+  const p = current();
   const before = history.length;
   history.push({ role: "user", content: text });
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
-      setStatus(`POST ${API_URL} (${settings.model})...`);
+      setStatus(p.kind === "eliza" ? "ELIZA is pattern-matching..." : `POST ${p.url} (${modelFor(p)})...`);
       let message;
       try {
-        message = await callClaude(controller.signal);
+        message = await callModel(controller.signal);
       } catch (e) {
         const h = toHttpError(e);
-        if (h.status === 499) {
-          addNote("Stopped.");
-        } else showError(h);
+        if (h.status === 499) addNote("Stopped.");
+        else showError(h);
         if (step === 0) {
           history.length = before;
           restoreDraft(text);
@@ -1038,17 +1483,17 @@ async function turn(text) {
       }
       if (message.stop_reason === "refusal") {
         const why = message.stop_details && message.stop_details.explanation;
-        showError(new HttpError(451, `Claude declined to help with that${why ? `: ${why}` : "."} Try asking differently.`));
+        showError(new HttpError(451, `${shortName(p)} declined to help with that${why ? `: ${why}` : "."} Try asking differently.`));
         return;
       }
-      const content = echoable(message.content);
-      if (!content.length) {
-        addNote("(Claude had nothing to say.)");
+      const kept = echoable(message.content);
+      if (!kept.length) {
+        addNote(`(${shortName(p)} had nothing to say.)`);
         if (step === 0) history.length = before;
         return;
       }
-      history.push({ role: "assistant", content });
-      const uses = content.filter((b) => b.type === "tool_use");
+      history.push({ role: "assistant", content: kept.map(strip) });
+      const uses = kept.filter((b) => b.type === "tool_use");
       if (message.stop_reason === "max_tokens" && !uses.length) addNote("(That reply hit the length limit and was cut off.)");
       if (!uses.length) return;
       const results = [];
@@ -1168,10 +1613,14 @@ function restoreDraft(text) {
 }
 function showEmpty() {
   log.replaceChildren();
+  const p = current();
   const el = document.createElement("div");
   el.className = "assistant-empty";
-  el.innerHTML = "<p>What should we do to your computer?</p>";
-  for (const idea of ["What's running right now?", "Make my desktop look like Windows 95", "Write a haiku to ~/Desktop/haiku.txt", "Is there a WOrS update?"]) {
+  const intro = document.createElement("p");
+  intro.textContent = p.kind === "eliza" ? "You're talking to ELIZA mode: it runs in this window, needs no account, and understands about 30 sentences. Pick a model in the menu above for a real conversation. Some are free." : `What should we do to your computer? (${shortName(p)}, ${modelFor(p)})`;
+  el.append(intro);
+  const ideas = p.kind === "eliza" ? ["help", "What's running?", "List my desktop", "Open notepad", "Is there an update?"] : ["What's running right now?", "Make my desktop look like Windows 95", "Write a haiku to ~/Desktop/haiku.txt", "Is there a WOrS update?"];
+  for (const idea of ideas) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "assistant-idea";
@@ -1185,17 +1634,72 @@ function showChat() {
   $("setup").hidden = true;
   log.hidden = false;
   $("composer").hidden = false;
-  if (!log.children.length) showEmpty();
+  $("key").hidden = !needsKey(current());
+  if (!log.querySelector(".assistant-msg, .assistant-tool, .assistant-error")) showEmpty();
   $("prompt").focus();
 }
-function showSetup() {
+function showSetup(p = current()) {
   $("setup").hidden = false;
   log.hidden = true;
   $("composer").hidden = true;
-  $("setupExtra").hidden = !apiKey;
-  $("keyInput").value = "";
-  $("keyInput").focus();
-  setStatus(apiKey ? "You have a key saved. Paste a new one to replace it." : "No API key yet.");
+  $("key").hidden = true;
+  $("setupTitle").textContent = needsKey(p) ? `${shortName(p)} needs a key` : `${shortName(p)}: free, but not private`;
+  $("setupNotice").textContent = p.notice || "";
+  $("setupForm").hidden = !needsKey(p);
+  $("optIn").hidden = needsKey(p);
+  $("keyLinkRow").hidden = !needsKey(p);
+  $("keyNote").hidden = !needsKey(p);
+  $("forgetKey").hidden = !keys[p.id];
+  if (needsKey(p)) {
+    $("keyLink").href = p.keyUrl;
+    $("keyLink").textContent = `Get a ${p.keyName}`;
+    $("keyInput").placeholder = p.keyHint || "";
+    $("keyInput").setAttribute("aria-label", "API key");
+    $("keyInput").value = "";
+    $("keyNote").textContent = `The key is saved to ${keyFile(p).replace("/home/user", "~")}, a file in your WOrS filesystem (which is IndexedDB, in this browser). It's sent to ${p.host} and nowhere else, in a header, never in a URL. Anything that can read your files can read it, the same as ~/.ssh on any other OS, and Settings > Back up includes it.`;
+    $("keyInput").focus();
+    setStatus(keys[p.id] ? "You have a key saved. Paste a new one to replace it." : "No key yet.");
+  } else {
+    $("optInWarning").textContent = `Everything you type here, and everything I read on this computer for you (files, command output, the process list), goes to ${p.host}. There's no account and no agreement between you and them, and they may keep it. Don't use it for anything you wouldn't post on a forum.`;
+    $("optInButton").textContent = `Use ${shortName(p)} anyway`;
+    $("optInButton").focus();
+    setStatus(`${shortName(p)} is opt-in.`);
+  }
+}
+async function saveSettings() {
+  await fs.write(SETTINGS_FILE, JSON.stringify(settings, null, 2), { parents: true }).catch(() => {
+  });
+}
+async function fillModels(p = current()) {
+  const select = $("model");
+  const fill = (list) => {
+    select.replaceChildren(...list.map((m) => {
+      const o = document.createElement("option");
+      o.value = m.id;
+      o.textContent = m.label;
+      return o;
+    }));
+    if (!list.some((m) => m.id === settings.models[p.id])) delete settings.models[p.id];
+    select.value = settings.models[p.id] || list[0].id;
+    select.disabled = list.length < 2;
+  };
+  fill(modelLists[p.id] || p.models);
+  if (p.modelsUrl && !modelLists[p.id] && ready(p)) {
+    modelLists[p.id] = await listModels(p, keys[p.id]);
+    if (current() === p) fill(modelLists[p.id]);
+  }
+}
+async function choose(id) {
+  const p = provider(id);
+  settings.provider = p.id;
+  $("provider").value = p.id;
+  await saveSettings();
+  await fillModels(p);
+  if (!ready(p)) return showSetup(p);
+  showChat();
+  if (!log.querySelector(".assistant-msg, .assistant-tool, .assistant-error")) showEmpty();
+  else addNote(`Now talking to ${shortName(p)} (${modelFor(p)}). It can see this conversation so far.`);
+  setStatus(`Using ${shortName(p)}, ${modelFor(p)}.`);
 }
 function send(text) {
   text = text.trim();
@@ -1221,63 +1725,97 @@ $("stop").onclick = () => {
 $("new").onclick = () => {
   if (busy) return;
   history = [];
-  showEmpty();
+  log.replaceChildren();
+  if (ready(current())) showChat();
   setStatus("New chat. The old one is gone; it was never saved anywhere.");
 };
+$("provider").addEventListener("change", () => {
+  if (busy) {
+    $("provider").value = settings.provider;
+    return;
+  }
+  choose($("provider").value);
+});
+$("model").addEventListener("change", async () => {
+  const p = current();
+  settings.models[p.id] = $("model").value;
+  await saveSettings();
+  setStatus(`Using ${$("model").value}. Saved to ${SETTINGS_FILE}.`);
+});
 $("key").onclick = () => showSetup();
-$("cancelSetup").onclick = () => showChat();
+$("cancelSetup").onclick = () => ready(current()) ? showChat() : choose("eliza");
+$("optInButton").onclick = async () => {
+  const p = current();
+  settings.optIn[p.id] = true;
+  await choose(p.id);
+};
 $("forgetKey").onclick = async () => {
-  await fs.rm(KEY_FILE).catch(() => {
+  const p = current();
+  await fs.rm(keyFile(p)).catch(() => {
   });
-  apiKey = "";
-  showSetup();
-  setStatus(`Deleted ${KEY_FILE}.`);
+  delete keys[p.id];
+  showSetup(p);
+  setStatus(`Deleted ${keyFile(p)}.`);
 };
 $("setupForm").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const p = current();
   const key = $("keyInput").value.trim();
   if (!key) return setStatus("That key is empty. 400 Bad Request.");
   try {
-    await fs.write(KEY_FILE, key, { parents: true });
-    apiKey = key;
+    await fs.write(keyFile(p), key, { parents: true });
+    keys[p.id] = key;
     $("keyInput").value = "";
-    setStatus(`Saved your key to ${KEY_FILE}.${key.startsWith("sk-ant-") ? "" : " (It doesn't start with sk-ant-, but you know best.)"}`);
-    showChat();
+    delete modelLists[p.id];
+    await choose(p.id);
+    setStatus(`Saved your key to ${keyFile(p)}.`);
   } catch (err) {
     setStatus(`Could not save the key: ${err.status || ""} ${err.message}`);
   }
-});
-$("model").addEventListener("change", async () => {
-  settings.model = $("model").value;
-  await fs.write(SETTINGS_FILE, JSON.stringify(settings, null, 2), { parents: true }).catch(() => {
-  });
-  setStatus(`Using ${settings.model}. Saved to ${SETTINGS_FILE}.`);
 });
 sdk_default.onTrace((r) => {
   if (busy) setStatus(`${r.method} ${r.path} -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`);
 });
 window.addEventListener("message", (e) => {
-  if (e.data && e.data.wors === "assistant-focus" && !$("prompt").hidden) $("prompt").focus();
+  if (e.data && e.data.wors === "assistant-focus" && !$("composer").hidden) $("prompt").focus();
 });
 (async () => {
-  for (const m of MODELS) {
-    const o = document.createElement("option");
-    o.value = m.id;
-    o.textContent = m.label;
-    $("model").append(o);
+  for (const group of [["offline", "No model"], ["free", "Free, no account (opt-in)"], ["account", "Free, with an account"], ["paid", "Paid"]]) {
+    const g = document.createElement("optgroup");
+    g.label = group[1];
+    for (const p of PROVIDERS.filter((x) => x.group === group[0])) {
+      const o = document.createElement("option");
+      o.value = p.id;
+      o.textContent = p.label;
+      g.append(o);
+    }
+    $("provider").append(g);
   }
   try {
-    const dir = await fs.list(CONFIG_DIR).catch(() => []);
-    if (dir.some((e) => e.name === "settings.json")) settings = { ...settings, ...JSON.parse(await fs.read(SETTINGS_FILE)) };
-    if (dir.some((e) => e.name === "api-key")) apiKey = (await fs.read(KEY_FILE)).trim();
+    const dir = (await fs.list(CONFIG_DIR).catch(() => [])).map((e) => e.name);
+    if (dir.includes("settings.json")) {
+      const saved = JSON.parse(await fs.read(SETTINGS_FILE));
+      if (!saved.provider && saved.model) {
+        saved.provider = "anthropic";
+        saved.models = { anthropic: saved.model };
+      }
+      settings = { ...settings, ...saved, models: { ...saved.models || {} }, optIn: { ...saved.optIn || {} } };
+    }
+    for (const p of PROVIDERS.filter(needsKey)) {
+      const name = keyFile(p).split("/").pop();
+      if (dir.includes(name)) keys[p.id] = (await fs.read(keyFile(p))).trim();
+    }
+    if (!dir.includes("settings.json") && keys.anthropic) settings.provider = "anthropic";
   } catch {
   }
-  if (!MODELS.some((m) => m.id === settings.model)) settings.model = MODELS[0].id;
-  $("model").value = settings.model;
+  if (sdk_default.args.provider) settings.provider = String(sdk_default.args.provider);
+  if (!PROVIDERS.some((p) => p.id === settings.provider)) settings.provider = "eliza";
+  $("provider").value = settings.provider;
+  await fillModels();
   if (sdk_default.args.prompt) $("prompt").value = String(sdk_default.args.prompt);
-  if (apiKey) {
+  if (ready(current())) {
     showChat();
-    setStatus(`Ready. Talking to ${settings.model}.`);
+    setStatus(`Ready. Talking to ${shortName(current())}.`);
   } else showSetup();
 })();
 
