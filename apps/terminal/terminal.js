@@ -2,6 +2,7 @@
 
 import W, { fs, proc, req, norm, VERSION } from '../../os/sdk.js';
 import * as gh from '../../os/gh.js';
+import { runARM } from '../../os/arm/run.js';
 
 W.applyTheme('terminal');
 
@@ -12,6 +13,10 @@ let showHttp = localStorage.getItem('wors-term-http') !== 'off';
 const hist = JSON.parse(localStorage.getItem('wors-term-history') || '[]');
 let histPos = hist.length;
 let busy = false;
+let armController = null;
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && e.key === 'c' && armController) { e.preventDefault(); armController.abort(); }
+});
 
 /* ---------------------------------------------------------------- output */
 
@@ -187,11 +192,7 @@ async function execLine(line) {
   for (let i = 0; i < stages.length; i++) {
     const [cmd, ...args] = stages[i];
     if (!cmd) return print('wsh: syntax error near |', 'term-err');
-    const fn = COMMANDS[cmd];
-    if (!fn) {
-      print(`wsh: ${cmd}: 404 Not Found (command not found). Try \`help\`.`, 'term-err');
-      return;
-    }
+    const fn = COMMANDS[cmd] || ((args, stdin, ctx) => execARMCommand(cmd, args, stdin, ctx));
     try {
       const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect });
       data = out === undefined || out === null ? '' : String(out);
@@ -215,6 +216,44 @@ async function execLine(line) {
 }
 
 /* -------------------------------------------------------------- commands */
+
+async function execARMCommand(command, args, stdin, ctx = {}) {
+  let path;
+  for (const candidate of command.includes('/') ? [P(command)] : [`/bin/${command}`, `/usr/bin/${command}`]) {
+    if ((await fs.stat(candidate))?.type === 'file') { path = candidate; break; }
+  }
+  if (!path) throw new Error(`${command}: command not found; try help`);
+  const bytes = new Uint8Array(await (await fs.readBlob(path)).arrayBuffer());
+  if (bytes.length < 4 || bytes[0] !== 127 || bytes[1] !== 69 || bytes[2] !== 76 || bytes[3] !== 70) throw new Error(`${path}: not an ARM Linux ELF executable`);
+  const process = await proc.spawn({ name: command.split('/').pop(), entry: `arm:${path}`, headless: true, architecture: 'armv4t' });
+  const controller = armController = new AbortController();
+  const off = W.on(message => { if (message.type === 'signal' && message.machine === W.machine && message.pid === process.pid) controller.abort(); });
+  let output = '';
+  const out = new TextDecoder(), err = new TextDecoder();
+  let outLine = null, errLine = null;
+  const stream = (text, stderr = false) => {
+    for (const [i, part] of text.split('\n').entries()) {
+      let line = stderr ? errLine : outLine;
+      if (!line) { line = print('', stderr ? 'term-err' : ''); if (stderr) errLine = line; else outLine = line; }
+      if (i) { line = print('', stderr ? 'term-err' : ''); if (stderr) errLine = line; else outLine = line; }
+      line.textContent += part;
+    }
+  };
+  try {
+    const result = await runARM(bytes, { fs, cwd, path, args, stdin: stdin || '', pid: process.pid, signal: controller.signal,
+      stdout: bytes => { const text = out.decode(bytes, { stream: true }); if (ctx.piped) output += text; else stream(text); },
+      stderr: bytes => stream(err.decode(bytes, { stream: true }), true) });
+    const tail = out.decode(); if (ctx.piped) output += tail; else if (tail) stream(tail);
+    const errTail = err.decode(); if (errTail) stream(errTail, true);
+    globalThis.lastExitCode = result.exitCode;
+    if (result.exitCode) print(`${command}: exited with status ${result.exitCode}`, 'term-dim');
+    if (result.unsupportedSyscalls.length) print(`ARM: unsupported Linux syscalls: ${result.unsupportedSyscalls.join(', ')} (returned ENOSYS)`, 'term-dim');
+    return ctx.piped ? output : '';
+  } finally {
+    off(); armController = null;
+    await proc.kill(process.pid).catch(() => {});
+  }
+}
 
 const flags = (args) => {
   const f = new Set(); const rest = [];
@@ -254,18 +293,21 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
+ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
+           Static ARM Linux ELF, soft-float. Pipes, redirects and Ctrl+C work.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
            sudo <cmd>   http on|off   panic   reboot   shutdown   history   clear   exit
 Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b ref]   gh status
            gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
-           code [path]   hack [dir] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
+           code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
 
 Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
 
 const COMMANDS = {
   help: () => HELP,
+  arm: ([path, ...args], stdin, ctx) => { if (!path) throw new Error('usage: arm <ELF path> [args...]'); return execARMCommand(P(path), args, stdin, ctx); },
   man: ([page]) => (page ? `No manual entry for ${page}. It's a web app: try clicking things until it works.` : 'What manual page do you want?'),
 
   async ls(args, stdin, ctx) {
@@ -701,12 +743,14 @@ const COMMANDS = {
       await must(await req('DELETE', `sys/hack/${encodeURIComponent(rest[0])}`));
       return `Deleted dev machine ${rest[0]} (and its disk). The source folder is untouched.`;
     }
-    const dir = sub ? P(sub) : (await gh.findRoot(cwd)) || gh.DEFAULT_DIR;
+    const bundles = args.includes('--bundles');
+    const target = args.find((a) => !a.startsWith('--'));
+    const dir = target ? P(target) : (await gh.findRoot(cwd)) || gh.DEFAULT_DIR;
     const name = dir.split('/').pop().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'dev';
-    const info = await (await must(await req('POST', `sys/hack/${name}`, { body: { src: dir } }))).json();
+    const info = await (await must(await req('POST', `sys/hack/${name}`, { body: { src: dir, mode: bundles ? 'bundles' : 'source' } }))).json();
     for (const p of await proc.list()) if (p.entry === info.url) await proc.kill(p.pid).catch(() => {});
     const p = await proc.spawn({ name: `WOrS (${name})`, title: `WOrS, booted from ${tilde(dir)}`, icon: '🧪', entry: info.url });
-    return `Booted ${tilde(dir)} as dev machine '${name}' (pid ${p.pid}).\nIts kernel is ${tilde(dir)}/sw.js, run by this one. Its disk is separate from yours.\nEdit, then run \`hack\` again to reboot it.`;
+    return `Booted ${tilde(dir)} as dev machine '${name}' (pid ${p.pid}).\nIts kernel runs inside this one, and its apps run ${bundles ? 'their built bundles, in QuickJS' : 'straight from source (no build step)'}. Its disk is separate from yours.\nEdit, then reload it (or run \`hack\` again).`;
   },
 };
 

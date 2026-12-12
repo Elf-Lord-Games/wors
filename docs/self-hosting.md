@@ -40,16 +40,23 @@ body[data-app="code"] { --wors-code-keyword: hotpink; --wors-code-font: 15px/1.6
 
 Code is the default app for source files (`.js`, `.css`, `.json`, `.py`, ...). Notepad is still there, and still opens `.txt` and `.md` (Code opens them too: right-click > Open with, or `code <file>`).
 
+Like every WOrS app, Code runs inside QuickJS (WebAssembly), where highlighting a 1,000-line file takes a few hundred milliseconds. So when highlighting is slow, Code shows the plain text while you type and highlights it when you pause.
+
 ## 3. Running your copy: dev machines (`hack`)
 
-The obvious plan, opening `~/src/wors/index.html` in a window, falls apart at the kernel. Your copy's `wm.js` would register `~/src/wors/sw.js` as its service worker, but browsers fetch service worker scripts straight from the network, never through a service worker, so a kernel that only exists in IndexedDB can't be registered. Running only the edited pages against the current kernel would test half the OS.
+Two things stand in the way of simply opening `~/src/wors/index.html` in a window:
 
-So the running kernel runs the edited kernel for you. `hack` (or `POST sys/hack/<name> {"src": "/home/user/src/wors"}`) makes a **dev machine** at `hack/<name>/`:
+- **The kernel.** Your copy's `wm.js` would register `~/src/wors/sw.js` as its service worker, but browsers fetch service worker scripts straight from the network, never through a service worker, so a kernel that only exists in IndexedDB can't be registered. Running only the edited pages against the current kernel would test half the OS.
+- **The build.** WOrS's pages don't run their source. `npm run build` bundles each page's scripts with esbuild into `runtime/dist/`, and the page runs the bundle in QuickJS. There's no esbuild in WOrS (yet), so editing `os/wm.js` in your copy wouldn't change the bundle it runs.
 
-- The host kernel reads `~/src/wors/sw.js` and evaluates it inside itself with a borrowed `self`: its own scope (`hack/<name>/`), its own IndexedDB database (`hack-<name>:wors`, so a separate disk), and only its own windows as clients, so its broadcasts and the host's don't cross.
+So the running kernel runs the edited kernel for you, and serves the edited pages from source. `hack` (or `POST sys/hack/<name> {"src": "/home/user/src/wors"}`) makes a **dev machine** at `hack/<name>/`:
+
+- The host kernel reads your copy's `os/kernel.js` (or `sw.js`, in copies from before the QuickJS runtime) and evaluates it inside itself, so it runs in the host's QuickJS. It gets a borrowed `self`: its own scope (`hack/<name>/`), its own IndexedDB database (`hack-<name>:wors`, so a separate disk), and only its own windows as clients, so its broadcasts and the host's don't cross.
 - Every request under `hack/<name>/` goes to the dev kernel's fetch handler first. Anything it doesn't answer (the OS's own HTML, JS and CSS) is served from the source folder in the filesystem.
+- In **source mode** (the default), the host rewrites the copy's HTML as it serves it: each built `<script type="application/wors">` goes back to a `<script type="module">` of the source it was built from, and the QuickJS loader is left out. Edit `os/wm.js`, reload the dev machine, and your edit is running, with no build step. The catch is that in this mode the copy's apps run on the browser's own JavaScript engine, not in QuickJS, so a QuickJS-only bug won't show up.
+- `hack --bundles` (`"mode": "bundles"`) serves the copy exactly as it would ship: its committed `runtime/dist/` bundles, each in its own QuickJS. Use it to check a build you made outside WOrS.
 - The copy's `wm.js` sees the `X-WOrS-Hosted-By` header on its first syscall and skips registering a service worker.
-- Save `sw.js` and the next request boots the new kernel (the host compares the file's modification time). If it doesn't parse or crashes, you get `502 Bad Gateway`, and the details are in the host's `dmesg`.
+- Save the kernel and the next request boots the new one (the host compares the file's modification time). If it doesn't parse or it crashes, you get `502 Bad Gateway`, and the details are in the host's `dmesg`.
 
 `hack ls` lists dev machines and `hack rm <name>` deletes one and its disk (not the source). In theory a dev machine can make dev machines of its own. Please don't.
 
@@ -59,6 +66,7 @@ So the running kernel runs the edited kernel for you. `hack` (or `POST sys/hack/
 - **The host's kernel decides what a kernel can do.** The dev kernel's code is yours, but it runs inside the host's service worker: its install and activate events never fire, `registration.update()` does nothing, and if it caches with the Cache API it shares the host's caches.
 - **Isolation is by convention.** A dev machine has its own disk and its own messages, but it's the same origin as the host, so its pages could open the host's IndexedDB directly if they wanted to. `localStorage` (window positions, terminal history, the sign-in) is shared.
 - **Changing the database schema** while a dev machine is running can block on the old kernel's open connection. `hack` again, or `hack rm` and start over.
+- **Changes to `runtime/` and `scripts/build.mjs`** (the QuickJS bridge and the build) can be edited and sent back, but only `--bundles` mode runs them, and only after a rebuild outside WOrS.
 - **Bare metal and ISO changes** (`boot/`) can be edited and sent back, but not run: they need QEMU, which the CI workflow does for you.
 
 ## 4. Sending it back: `gh pr create`
@@ -72,6 +80,8 @@ So the running kernel runs the edited kernel for you. `hack` (or `POST sys/hack/
 3. `POST git/trees` with the clone's tree as `base_tree`, the new blobs, and `sha: null` for deleted files. File modes are kept, so executable scripts stay executable.
 4. `POST git/commits` with the clone's commit as the parent, then `POST git/refs` for the branch (`wors/<title>` unless you pick one).
 5. `POST pulls` against the branch you cloned.
+
+The pull request changes source files only. WOrS can't run esbuild, so `runtime/dist/` and `sw.js` aren't regenerated. CI builds from source, so the tests run against your change, but someone needs to run `npm run build` and commit the result before merging, or GitHub Pages will keep serving the old bundles. The pull request body says so.
 
 The clone then sits on the new commit. Edit more and run `gh pr create` again to push another commit to the same branch, which updates the same pull request. `gh pr view [--web]` shows it.
 

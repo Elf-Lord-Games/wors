@@ -89,7 +89,34 @@ export async function blobSha(blob) {
   const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
   const all = new Uint8Array(head.length + bytes.length);
   all.set(head); all.set(bytes, head.length);
-  return hex(await crypto.subtle.digest('SHA-1', all));
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  return subtle ? hex(await subtle.digest('SHA-1', all)) : sha1(all);
+}
+
+/** SHA-1 in plain JavaScript, for engines without crypto.subtle (QuickJS has none). */
+export function sha1(bytes) {
+  const n = bytes.length;
+  const words = new Uint32Array((((n + 8) >> 6) + 1) * 16);
+  for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << (24 - (i % 4) * 8);
+  words[n >> 2] |= 0x80 << (24 - (n % 4) * 8);
+  words[words.length - 1] = (n * 8) >>> 0;
+  words[words.length - 2] = Math.floor(n / 0x20000000);
+  let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+  const w = new Uint32Array(80);
+  const rol = (x, c) => (x << c) | (x >>> (32 - c));
+  for (let o = 0; o < words.length; o += 16) {
+    for (let t = 0; t < 16; t++) w[t] = words[o + t];
+    for (let t = 16; t < 80; t++) w[t] = rol(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
+    let a = h0, b = h1, c = h2, d = h3, e = h4;
+    for (let t = 0; t < 80; t++) {
+      const f = t < 20 ? (b & c) | (~b & d) : t < 40 ? b ^ c ^ d : t < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+      const k = t < 20 ? 0x5a827999 : t < 40 ? 0x6ed9eba1 : t < 60 ? 0x8f1bbcdc : 0xca62c1d6;
+      const tmp = (rol(a, 5) + f + e + k + w[t]) >>> 0;
+      e = d; d = c; c = rol(b, 30) >>> 0; b = a; a = tmp;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4].map((x) => x.toString(16).padStart(8, '0')).join('');
 }
 
 function toBase64(bytes) {
@@ -361,8 +388,11 @@ export async function pullRequest(from, { title, body = '', branch, draft = fals
 
   if (!meta.pr) {
     const owner = pushRepo.split('/')[0];
+    // WOrS has no esbuild, so built files (runtime/dist/, sw.js) were not regenerated.
+    const needsBuild = meta.files['scripts/build.mjs'] && changes.some((c) => /\.(js|html)$/.test(c.path) && !c.path.startsWith('runtime/dist/') && c.path !== 'sw.js');
+    const footer = '_Sent from WOrS, by WOrS._' + (needsBuild ? ' It changes source that gets bundled, and WOrS can\'t run esbuild: run `npm run build` and commit the result before merging.' : '');
     const pr = await post(`/repos/${meta.repo}/pulls`, {
-      title, body: body + (body ? '\n\n' : '') + '_Sent from WOrS, by WOrS._', head: pushRepo === meta.repo ? br : `${owner}:${br}`, base: meta.base, draft,
+      title, body: body + (body ? '\n\n' : '') + footer, head: pushRepo === meta.repo ? br : `${owner}:${br}`, base: meta.base, draft,
     });
     meta.pr = { number: pr.number, url: pr.html_url };
     await writeMeta(root, meta);

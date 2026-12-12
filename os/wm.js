@@ -88,6 +88,7 @@ async function boot() {
   document.body.dataset.machine = machine;
   if (KIOSK) document.body.classList.add('wors-kiosk');
   await line(`WOrS BIOS v${VERSION}  (c) ${new Date().getFullYear()} Elf Lord Studios`, 'wors-boot-title');
+  await line('JavaScript inception: WOrS → QuickJS → WebAssembly → browser', 'wors-boot-title');
   await line(`Detecting hardware: 1 x browser tab, ${navigator.hardwareConcurrency || '?'} x CPU core (borrowed), ${screen.width}x${screen.height} display`);
   if (!KIOSK && !NESTED) {
     try {
@@ -104,14 +105,14 @@ async function boot() {
     await line('FATAL: this browser has no service workers, so WOrS has no kernel. Try a newer browser, or a non-private window.', 'wors-boot-error');
     return;
   }
-  // A dev machine (hack/<name>/, see docs/self-hosting.md): our sw.js lives in
-  // IndexedDB, and browsers only fetch service workers from the network, so
-  // the kernel that is already running runs it for us.
+  // A dev machine (hack/<name>/, see docs/self-hosting.md): our kernel lives
+  // in IndexedDB, and browsers only fetch service workers from the network,
+  // so the kernel that is already running runs it for us.
   const hostedBy = NESTED && navigator.serviceWorker.controller
     ? await fetch(base + 'sys/', { cache: 'no-store' }).then((r) => r.headers.get('X-WOrS-Hosted-By'), () => null)
     : null;
   if (hostedBy) {
-    await step(`Loading kernel ${new URL(base).pathname}sw.js from IndexedDB, hosted by ${hostedBy}`, async () => {});
+    await step(`Loading this machine's kernel from IndexedDB, hosted by ${hostedBy}`, async () => {});
   } else await step('Loading kernel /sw.js (service worker)', async () => {
     const reg = await navigator.serviceWorker.register(base + 'sw.js', { scope: base });
     reg.update().catch(() => {});
@@ -629,6 +630,7 @@ function saveGeom(w) {
 }
 
 function openWindow(p) {
+  if (p.headless) return;
   if (p.pid === 1 || wins.has(p.pid)) return;
   if (wins.size >= cssMs('--max-processes', 64)) {
     proc.kill(p.pid).catch(() => {});
@@ -972,6 +974,7 @@ Press any key to reboot.`;
 }
 
 window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu };
+if (typeof __publish === 'function') __publish(window.wors);
 
 boot().catch((e) => {
   if (e && e.message === 'halt') return;

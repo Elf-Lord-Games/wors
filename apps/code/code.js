@@ -28,19 +28,38 @@ const langFor = (p) => {
   return LANGS[(name.match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase()] || null;
 };
 
+// WOrS runs this app in QuickJS, where highlighting a big file takes a few
+// hundred milliseconds. When it's that slow, show the plain text while you
+// type (body.code-stale) and highlight once you pause.
 let pending = false;
 let gutterLines = 0;
-function render() {
+let cost = 0;
+let idle;
+function gutter() {
+  const n = text.value.split('\n').length;
+  if (gutterLines === n) return;
+  gutterLines = n;
+  $('gutter').textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n') + '\n';
+}
+function render(typing = false) {
+  gutter();
+  if (typing && cost > 40) {
+    document.body.classList.add('code-stale');
+    clearTimeout(idle);
+    idle = setTimeout(() => render(), 400);
+    return;
+  }
   if (pending) return;
   pending = true;
   requestAnimationFrame(() => {
     pending = false;
+    const t0 = performance.now();
     const src = text.value + '\n';
     const lang = langFor(path);
     const g = lang && window.Prism && Prism.languages[lang];
     $('hlcode').innerHTML = g ? Prism.highlight(src, g, lang) : esc(src);
-    const n = text.value.split('\n').length;
-    if (gutterLines !== n) gutterLines = n, $('gutter').textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n') + '\n';
+    cost = performance.now() - t0;
+    document.body.classList.remove('code-stale');
     sync();
   });
 }
@@ -51,7 +70,7 @@ function sync() {
 }
 text.addEventListener('scroll', sync);
 const dirty = () => document.body.classList.toggle('dirty', path !== null && text.value !== saved);
-text.addEventListener('input', () => { render(); dirty(); });
+text.addEventListener('input', () => { render(true); dirty(); });
 
 /* ---------------------------------------------------------------- files */
 

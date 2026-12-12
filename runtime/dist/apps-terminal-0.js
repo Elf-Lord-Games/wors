@@ -1,0 +1,5998 @@
+(async () => {
+// os/sdk.js
+var VERSION = "0.3.0";
+var base = new URL("../", globalThis.__worsSdkURL).href;
+var qs = new URLSearchParams(location.search);
+var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
+var pid = parseInt(qs.get("pid") || "0", 10) || null;
+var args = {};
+try {
+  args = JSON.parse(qs.get("args") || "{}");
+} catch {
+  args = {};
+}
+var prefix = base + (machine === "main" ? "" : `vm/${machine}/`);
+var enc = (p) => p.split("/").map(encodeURIComponent).join("/");
+var traceListeners = /* @__PURE__ */ new Set();
+function onTrace(fn) {
+  traceListeners.add(fn);
+  return () => traceListeners.delete(fn);
+}
+var sudoNext = false;
+function sudo(on2 = true) {
+  sudoNext = on2;
+}
+var SysError = class extends Error {
+  constructor(r, message) {
+    super(message);
+    this.status = r.status;
+    this.statusText = r.statusText;
+    this.response = r;
+  }
+};
+async function req(method, path, { body, headers = {} } = {}) {
+  const h = { ...headers };
+  let b = body;
+  if (b !== void 0 && b !== null && typeof b === "object" && !(b instanceof Blob) && !(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b) && !(b instanceof FormData)) {
+    b = JSON.stringify(b);
+    h["Content-Type"] = h["Content-Type"] || "application/json";
+  }
+  if (sudoNext) h["X-WOrS-Sudo"] = "please";
+  const url = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
+  const t0 = performance.now();
+  let res;
+  try {
+    res = await fetch(url, { method, body: b, headers: h, cache: "no-store" });
+  } catch (e) {
+    const r2 = { status: 0, statusText: "Network Error", ok: false, method, url, ms: performance.now() - t0, error: e };
+    traceListeners.forEach((fn) => fn(r2));
+    throw new SysError(r2, `${method} ${url}: ${e.message}`);
+  }
+  const blob = await res.blob();
+  const r = {
+    status: res.status,
+    statusText: res.statusText,
+    ok: res.ok,
+    method,
+    url,
+    path: url.startsWith(prefix) ? "/" + url.slice(prefix.length) : url,
+    ms: performance.now() - t0,
+    headers: res.headers,
+    blob,
+    text: () => blob.text(),
+    json: async () => JSON.parse(await blob.text())
+  };
+  traceListeners.forEach((fn) => fn(r));
+  return r;
+}
+async function errorMessage(r) {
+  try {
+    const j = await r.json();
+    if (j && j.error) return j.error;
+  } catch {
+  }
+  return `${r.status} ${r.statusText}`;
+}
+async function must(promise) {
+  const r = await promise;
+  if (!r.ok) throw new SysError(r, await errorMessage(r));
+  return r;
+}
+var fs = {
+  url: (p) => prefix + "fs" + enc(norm(p)),
+  async stat(p) {
+    const r = await req("HEAD", "fs" + enc(norm(p)));
+    if (!r.ok) return null;
+    return { type: r.headers.get("X-WOrS-Type") || "file", size: +(r.headers.get("Content-Length") || 0), mtime: r.headers.get("Last-Modified") };
+  },
+  async list(p) {
+    return (await must(req("GET", "fs" + enc(norm(p)), { headers: { Accept: "application/json" } }))).json();
+  },
+  async read(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).text();
+  },
+  async readBlob(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).blob;
+  },
+  async readJson(p) {
+    return JSON.parse(await fs.read(p));
+  },
+  async write(p, data, { parents = false } = {}) {
+    const headers = {};
+    if (parents) headers["X-WOrS-Parents"] = "1";
+    if (typeof data === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
+    return must(req("PUT", "fs" + enc(norm(p)), { body: data instanceof Blob || typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data, null, 2), headers }));
+  },
+  async mkdir(p, { parents = false } = {}) {
+    return must(req("MKCOL", "fs" + enc(norm(p)), { headers: parents ? { "X-WOrS-Parents": "1" } : {} }));
+  },
+  async rm(p, { recursive = false } = {}) {
+    return must(req("DELETE", "fs" + enc(norm(p)), { headers: recursive ? { Depth: "infinity" } : {} }));
+  },
+  async move(from, to) {
+    return must(req("MOVE", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async copy(from, to) {
+    return must(req("COPY", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async exists(p) {
+    return !!await fs.stat(p);
+  }
+};
+function norm(p, cwd2 = "/") {
+  const parts = [];
+  const full = (p || "").startsWith("/") ? p : cwd2 + "/" + (p || "");
+  for (const s of full.replace(/^~(?=\/|$)/, "/home/user").split("/")) {
+    if (!s || s === ".") continue;
+    if (s === "..") parts.pop();
+    else parts.push(s);
+  }
+  return "/" + parts.join("/");
+}
+var proc = {
+  async list() {
+    return (await must(req("GET", "sys/proc"))).json();
+  },
+  async get(p) {
+    return (await must(req("GET", `sys/proc/${p}`))).json();
+  },
+  async spawn(spec) {
+    return (await must(req("POST", "sys/proc", { body: { ppid: pid || 1, ...spec } }))).json();
+  },
+  async kill(p, signal = "TERM") {
+    return (await must(req("DELETE", `sys/proc/${p}?signal=${encodeURIComponent(signal)}`))).json();
+  },
+  async update(p, patch) {
+    return (await must(req("PATCH", `sys/proc/${p}`, { body: patch }))).json();
+  }
+};
+async function setTitle(title) {
+  if (pid) await proc.update(pid, { title });
+  document.title = title;
+}
+async function exit() {
+  if (pid) await proc.kill(pid, "TERM").catch(() => {
+  });
+}
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf)$/i;
+async function launch(wappPath, extra = {}) {
+  const w = await fs.readJson(wappPath);
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+}
+var SYSTEM = {
+  terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
+  files: { name: "Files", icon: "\u{1F4C1}", entry: "apps/files/index.html" },
+  notepad: { name: "Notepad", icon: "\u{1F4DD}", entry: "apps/notepad/index.html" },
+  code: { name: "Code", icon: "\u{1F9D1}\u200D\u{1F4BB}", entry: "apps/code/index.html" },
+  browser: { name: "Browser", icon: "\u{1F310}", entry: "apps/browser/index.html" },
+  taskmgr: { name: "Task Manager", icon: "\u{1F4CA}", entry: "apps/taskmgr/index.html" },
+  settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
+  photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
+  media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" }
+};
+function run(app, a = {}) {
+  const s = SYSTEM[app];
+  if (!s) throw new Error(`no such system app: ${app}`);
+  return proc.spawn({ ...s, title: s.name, args: a });
+}
+var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+var CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
+var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
+function handlersFor(p) {
+  const list = [];
+  if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
+  if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
+  if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
+  if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
+  if (TEXT_EXT.test(p) || !list.length) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (TEXT_EXT.test(p) && !list.some(([n]) => n === "Code")) list.push(["Code", () => run("code", { path: p })]);
+  return list;
+}
+var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+async function open(target) {
+  if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
+  const p = norm(target);
+  const st = await fs.stat(p);
+  if (!st) throw new Error(`404: ${p}: no such file or directory`);
+  if (st.type === "dir") return run("files", { path: p });
+  if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
+    const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
+    if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+  }
+  return handlersFor(p)[0][1]();
+}
+async function notify(title, body = "", icon = "\u{1F514}") {
+  return req("POST", "sys/notify", { body: { title, body, icon } });
+}
+var TRASH = "/home/user/.Trash";
+var TRASH_INFO = `${TRASH}/.trashinfo.json`;
+async function trashInfo() {
+  try {
+    return await fs.readJson(TRASH_INFO);
+  } catch {
+    return {};
+  }
+}
+async function trash(p) {
+  p = norm(p);
+  if (p === TRASH || p.startsWith(TRASH + "/")) return fs.rm(p, { recursive: true });
+  if (!await fs.exists(TRASH)) await fs.mkdir(TRASH, { parents: true });
+  const base_ = p.split("/").pop();
+  let name = base_;
+  for (let i = 2; await fs.exists(`${TRASH}/${name}`); i++) name = `${base_} (${i})`;
+  await fs.move(p, `${TRASH}/${name}`);
+  const info = await trashInfo();
+  info[name] = { from: p, deleted: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return name;
+}
+async function restoreFromTrash(name) {
+  const info = await trashInfo();
+  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const parent = to.slice(0, to.lastIndexOf("/")) || "/";
+  if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
+  await fs.move(`${TRASH}/${name}`, to);
+  delete info[name];
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return to;
+}
+async function emptyTrash() {
+  for (const e of await fs.list(TRASH).catch(() => [])) await fs.rm(`${TRASH}/${e.name}`, { recursive: true });
+}
+async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = false } = {}) {
+  const out = [];
+  async function go(d, depth) {
+    let list;
+    try {
+      list = await fs.list(d);
+    } catch {
+      return;
+    }
+    for (const e of list) {
+      if (skipHidden && e.name.startsWith(".")) continue;
+      const p = d === "/" ? "/" + e.name : `${d}/${e.name}`;
+      if (e.type === "dir") {
+        if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
+        if (depth < maxDepth) await go(p, depth + 1);
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+    }
+  }
+  await go(norm(dir), 0);
+  return out;
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+var handlers = /* @__PURE__ */ new Set();
+function on(fn) {
+  handlers.add(fn);
+  return () => handlers.delete(fn);
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const msg = e.data;
+    if (!msg || !msg.wors) return;
+    handlers.forEach((fn) => fn(msg));
+  });
+  navigator.serviceWorker.startMessages();
+}
+function applyTheme(appName) {
+  if (appName) document.body.dataset.app = appName;
+  document.body.classList.add("wors-app");
+  let link = document.getElementById("wors-user-css");
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.id = "wors-user-css";
+    document.head.appendChild(link);
+  }
+  const reload = () => {
+    link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
+  };
+  reload();
+  on((m) => {
+    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+  });
+  on((m) => {
+    if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
+  });
+  forwardHotkeys();
+}
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do {
+    n /= 1024;
+    i++;
+  } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
+}
+var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+async function unzip(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 101010256) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("not a zip file");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const out = [];
+  const td = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
+    const method = dv.getUint16(off + 10, true);
+    const csize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const local = dv.getUint32(off + 42, true);
+    const name = td.decode(buf.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/")) continue;
+    const lNameLen = dv.getUint16(local + 26, true);
+    const lExtraLen = dv.getUint16(local + 28, true);
+    const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    out.push({ name, blob: new Blob([bytes]) });
+  }
+  return out;
+}
+var CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 4294967295;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+  return (c ^ 4294967295) >>> 0;
+}
+async function zip(files) {
+  const te = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const crc = crc32(data);
+    let comp = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    let method = 8;
+    if (comp.length >= data.length) {
+      comp = data;
+      method = 0;
+    }
+    const name = te.encode(f.name);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 67324752, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 2048, true);
+    lh.setUint16(8, method, true);
+    lh.setUint16(10, 0, true);
+    lh.setUint16(12, 33, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true);
+    lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, comp);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 33639248, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 2048, true);
+    ch.setUint16(10, method, true);
+    ch.setUint16(12, 0, true);
+    ch.setUint16(14, 33, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, comp.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 101010256, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+function hotkeyName(e) {
+  if (e.ctrlKey && e.code === "Space") return "launcher";
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files" }[e.code] || null;
+}
+function forwardHotkeys() {
+  if (window.parent === window) return;
+  document.addEventListener("keydown", (e) => {
+    const name = hotkeyName(e);
+    if (!name) return;
+    try {
+      if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } catch {
+    }
+  }, true);
+}
+async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true } = {}) {
+  const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const names = files.map((f) => f.name.replace(/^\/+/, ""));
+  const tops = new Set(names.map((n) => n.split("/")[0]));
+  let strip = "";
+  if (tops.size === 1 && names.every((n) => n.includes("/"))) strip = [...tops][0] + "/";
+  const rel = files.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
+  const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
+  if (!index) throw new Error("no index.html found: a web app needs one");
+  const root = `/apps/${slug2}`;
+  if (await fs.exists(root)) await fs.rm(root, { recursive: true });
+  for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
+  const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
+  const wapp = {
+    name: appName,
+    icon,
+    entry: `fs:${root}/${index.path}`,
+    bundled,
+    size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
+    installed: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug2}.wapp`;
+}
+async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } = {}) {
+  const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const wapp = { name: appName, icon, entry: url, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug2}.wapp`;
+}
+var WOrS = {
+  VERSION,
+  base,
+  machine,
+  pid,
+  args,
+  prefix,
+  req,
+  fs,
+  proc,
+  norm,
+  run,
+  open,
+  launch,
+  handlersFor,
+  on,
+  onTrace,
+  sudo,
+  setTitle,
+  exit,
+  applyTheme,
+  fmtBytes,
+  esc,
+  unzip,
+  zip,
+  installFiles,
+  installUrl,
+  SysError,
+  enc,
+  notify,
+  trash,
+  restoreFromTrash,
+  emptyTrash,
+  TRASH,
+  walk,
+  download,
+  hotkeyName,
+  IMAGE_EXT,
+  MEDIA_EXT,
+  CODE_EXT
+};
+globalThis.WOrS = WOrS;
+var sdk_default = WOrS;
+
+// os/gh.js
+var API = "https://api.github.com";
+var RAW = "https://raw.githubusercontent.com";
+var TOKEN_FILE = "/home/user/.config/gh/token";
+var META = ".git/wors.json";
+var DEFAULT_REPO = "Elf-Lord-Games/wors";
+var DEFAULT_DIR = "/home/user/src/wors";
+var GhError = class extends Error {
+  constructor(status2, statusText, message) {
+    super(message);
+    this.status = status2;
+    this.statusText = statusText;
+  }
+};
+async function token() {
+  try {
+    return (await fs.read(TOKEN_FILE)).trim() || null;
+  } catch {
+    return null;
+  }
+}
+async function setToken(t) {
+  await fs.write(TOKEN_FILE, t.trim() + "\n", { parents: true });
+}
+async function clearToken() {
+  await fs.rm(TOKEN_FILE).catch(() => {
+  });
+}
+async function api(method, path, body, { tok } = {}) {
+  const t = tok === void 0 ? await token() : tok;
+  const headers = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  if (t) headers.Authorization = `Bearer ${t}`;
+  const r = await req(method, API + path, { body, headers });
+  if (r.status === 0) throw new GhError(0, "Network Error", "could not reach api.github.com (offline, or blocked by something)");
+  let data = null;
+  const text = await r.text();
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!r.ok) {
+    let msg = data && data.message || r.statusText;
+    if (data && Array.isArray(data.errors)) msg += ": " + data.errors.map((e) => e.message || e.code || JSON.stringify(e)).join("; ");
+    if ((r.status === 403 || r.status === 429) && r.headers.get("x-ratelimit-remaining") === "0") {
+      msg = `GitHub rate limit reached${t ? "" : " (60 requests an hour without a token; `gh auth login` makes it 5,000)"}.`;
+    }
+    if (r.status === 401) msg += t ? " (the token in " + TOKEN_FILE + " was refused; run `gh auth login` again)" : " (run `gh auth login` first)";
+    throw new GhError(r.status, r.statusText, msg);
+  }
+  return { data, headers: r.headers };
+}
+var get = async (path) => (await api("GET", path)).data;
+var post = async (path, body) => (await api("POST", path, body)).data;
+function parseRepo(s) {
+  const m = String(s || DEFAULT_REPO).trim().replace(/\.git$/, "").match(/(?:github\.com[/:])?([\w.-]+)\/([\w.-]+)\/?$/);
+  if (!m) throw new GhError(400, "Bad Request", `'${s}' is not owner/repo`);
+  return `${m[1]}/${m[2]}`;
+}
+var hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function blobSha(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
+  const all = new Uint8Array(head.length + bytes.length);
+  all.set(head);
+  all.set(bytes, head.length);
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  return subtle ? hex(await subtle.digest("SHA-1", all)) : sha1(all);
+}
+function sha1(bytes) {
+  const n = bytes.length;
+  const words = new Uint32Array(((n + 8 >> 6) + 1) * 16);
+  for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << 24 - i % 4 * 8;
+  words[n >> 2] |= 128 << 24 - n % 4 * 8;
+  words[words.length - 1] = n * 8 >>> 0;
+  words[words.length - 2] = Math.floor(n / 536870912);
+  let h0 = 1732584193, h1 = 4023233417, h2 = 2562383102, h3 = 271733878, h4 = 3285377520;
+  const w = new Uint32Array(80);
+  const rol = (x, c) => x << c | x >>> 32 - c;
+  for (let o = 0; o < words.length; o += 16) {
+    for (let t = 0; t < 16; t++) w[t] = words[o + t];
+    for (let t = 16; t < 80; t++) w[t] = rol(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
+    let a = h0, b = h1, c = h2, d = h3, e = h4;
+    for (let t = 0; t < 80; t++) {
+      const f = t < 20 ? b & c | ~b & d : t < 40 ? b ^ c ^ d : t < 60 ? b & c | b & d | c & d : b ^ c ^ d;
+      const k = t < 20 ? 1518500249 : t < 40 ? 1859775393 : t < 60 ? 2400959708 : 3395469782;
+      const tmp = rol(a, 5) + f + e + k + w[t] >>> 0;
+      e = d;
+      d = c;
+      c = rol(b, 30) >>> 0;
+      b = a;
+      a = tmp;
+    }
+    h0 = h0 + a >>> 0;
+    h1 = h1 + b >>> 0;
+    h2 = h2 + c >>> 0;
+    h3 = h3 + d >>> 0;
+    h4 = h4 + e >>> 0;
+  }
+  return [h0, h1, h2, h3, h4].map((x) => x.toString(16).padStart(8, "0")).join("");
+}
+function toBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(s);
+}
+function fromBase64(b64) {
+  const s = atob(b64.replace(/\s/g, ""));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+async function pool(items, n, fn) {
+  let i = 0;
+  const workers = Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) {
+      const k = i++;
+      await fn(items[k], k);
+    }
+  });
+  await Promise.all(workers);
+}
+var rawUrl = (repo, sha, path) => `${RAW}/${repo}/${sha}/${path.split("/").map(encodeURIComponent).join("/")}`;
+async function fetchBlob(repo, commit, path, sha, tok) {
+  if (tok) {
+    const b = await get(`/repos/${repo}/git/blobs/${sha}`);
+    return new Blob([fromBase64(b.content)]);
+  }
+  const r = await req("GET", rawUrl(repo, commit, path));
+  if (!r.ok) throw new GhError(r.status || 502, r.statusText || "Bad Gateway", `could not download ${path}`);
+  return r.blob;
+}
+async function resolveRef(repo, ref) {
+  if (/^[0-9a-f]{40}$/i.test(ref)) return ref;
+  for (const kind of ["heads", "tags"]) {
+    try {
+      const r = await get(`/repos/${repo}/git/ref/${kind}/${ref.split("/").map(encodeURIComponent).join("/")}`);
+      if (r.object.type === "commit") return r.object.sha;
+      if (r.object.type === "tag") return (await get(`/repos/${repo}/git/tags/${r.object.sha}`)).object.sha;
+    } catch (e) {
+      if (e.status !== 404) throw e;
+    }
+  }
+  throw new GhError(404, "Not Found", `no branch or tag '${ref}' in ${repo}`);
+}
+async function clone(repoArg, dir = DEFAULT_DIR, { ref, onProgress = () => {
+} } = {}) {
+  const repo = parseRepo(repoArg);
+  dir = norm(dir);
+  const existing = await fs.stat(dir);
+  if (existing) {
+    const list = existing.type === "dir" ? await fs.list(dir) : [1];
+    if (list.length) throw new GhError(409, "Conflict", `${dir} already exists and is not empty`);
+  }
+  const info = await get(`/repos/${repo}`);
+  const base2 = ref || info.default_branch;
+  const commit = await resolveRef(repo, base2);
+  const c = await get(`/repos/${repo}/git/commits/${commit}`);
+  const tree = await get(`/repos/${repo}/git/trees/${c.tree.sha}?recursive=1`);
+  if (tree.truncated) throw new GhError(507, "Insufficient Storage", `${repo} is too big for GitHub to list in one request`);
+  const files = tree.tree.filter((e) => e.type === "blob" && e.mode !== "120000");
+  onProgress(`${repo}@${base2} (${commit.slice(0, 7)}): ${files.length} files`);
+  const tok = await token();
+  let done = 0;
+  await pool(files, 8, async (f) => {
+    const blob = await fetchBlob(repo, commit, f.path, f.sha, tok);
+    await fs.write(`${dir}/${f.path}`, blob, { parents: true });
+    done++;
+    if (done % 10 === 0 || done === files.length) onProgress(`  ${done}/${files.length} files`);
+  });
+  const meta = {
+    note: "Not a git repository. This is how gh (the WOrS one) remembers where this folder came from.",
+    repo,
+    base: base2,
+    commit,
+    tree: c.tree.sha,
+    pushRepo: null,
+    branch: null,
+    pr: null,
+    files: Object.fromEntries(files.map((f) => [f.path, { sha: f.sha, mode: f.mode }]))
+  };
+  await writeMeta(dir, meta);
+  return { repo, base: base2, commit, files: files.length, dir };
+}
+async function findRoot(from) {
+  let d = norm(from);
+  for (; ; ) {
+    if (await fs.exists(`${d}/${META}`)) return d;
+    if (d === "/") return null;
+    d = d.slice(0, d.lastIndexOf("/")) || "/";
+  }
+}
+async function needRoot(from) {
+  const root = await findRoot(from);
+  if (!root) throw new GhError(404, "Not Found", `not inside a clone (no ${META} here or above). Try \`gh repo clone\`.`);
+  return root;
+}
+async function readMeta(root) {
+  return fs.readJson(`${root}/${META}`);
+}
+async function writeMeta(root, meta) {
+  await fs.write(`${root}/${META}`, JSON.stringify(meta, null, 2), { parents: true });
+}
+async function status(from) {
+  const root = await needRoot(from);
+  const meta = await readMeta(root);
+  const local = (await walk(root, { maxDepth: 64 })).filter((f) => !f.path.slice(root.length + 1).startsWith(".git/"));
+  const seen = /* @__PURE__ */ new Set();
+  const changes = [];
+  await pool(local, 8, async (f) => {
+    const path = f.path.slice(root.length + 1);
+    seen.add(path);
+    const known = meta.files[path];
+    const sha = await blobSha(await fs.readBlob(f.path));
+    if (!known) changes.push({ path, status: "A", sha });
+    else if (known.sha !== sha) changes.push({ path, status: "M", sha });
+  });
+  for (const path of Object.keys(meta.files)) if (!seen.has(path)) changes.push({ path, status: "D" });
+  changes.sort((a, b) => a.path.localeCompare(b.path));
+  return { root, meta, changes };
+}
+function unifiedDiff(a, b, name) {
+  const lines = (s) => s === "" ? [] : s.replace(/\n$/, "").split("\n");
+  const A = lines(a);
+  const B = lines(b);
+  let pre = 0;
+  while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre++;
+  let suf = 0;
+  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf++;
+  const a2 = A.slice(pre, A.length - suf);
+  const b2 = B.slice(pre, B.length - suf);
+  if ((a2.length + 1) * (b2.length + 1) > 4e6) return `--- a/${name}
++++ b/${name}
+(too many changes to diff in a browser tab, which is saying something)`;
+  const W = b2.length + 1;
+  const L = new Uint32Array((a2.length + 1) * W);
+  for (let i = a2.length - 1; i >= 0; i--) {
+    for (let j = b2.length - 1; j >= 0; j--) {
+      L[i * W + j] = a2[i] === b2[j] ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+    }
+  }
+  const ops = A.slice(0, pre).map((l) => [" ", l]);
+  for (let i = 0, j = 0; i < a2.length || j < b2.length; ) {
+    if (i < a2.length && j < b2.length && a2[i] === b2[j]) {
+      ops.push([" ", a2[i]]);
+      i++;
+      j++;
+    } else if (i < a2.length && (j === b2.length || L[(i + 1) * W + j] >= L[i * W + j + 1])) {
+      ops.push(["-", a2[i]]);
+      i++;
+    } else {
+      ops.push(["+", b2[j]]);
+      j++;
+    }
+  }
+  for (const l of A.slice(A.length - suf)) ops.push([" ", l]);
+  const out = [`--- a/${name}`, `+++ b/${name}`];
+  const CTX = 3;
+  const aAt = [];
+  const bAt = [];
+  for (let k2 = 0, an = 1, bn = 1; k2 < ops.length; k2++) {
+    aAt.push(an);
+    bAt.push(bn);
+    if (ops[k2][0] !== "+") an++;
+    if (ops[k2][0] !== "-") bn++;
+  }
+  let k = 0;
+  while (k < ops.length) {
+    if (ops[k][0] === " ") {
+      k++;
+      continue;
+    }
+    const start = Math.max(0, k - CTX);
+    let end = k;
+    let t = k;
+    while (t < ops.length) {
+      if (ops[t][0] !== " ") {
+        end = ++t;
+        continue;
+      }
+      let run2 = 0;
+      while (t + run2 < ops.length && ops[t + run2][0] === " ") run2++;
+      if (t + run2 >= ops.length || run2 > CTX * 2) break;
+      t += run2;
+    }
+    const stop = Math.min(ops.length, end + CTX);
+    const hunk = ops.slice(start, stop);
+    const aLen = hunk.filter((o) => o[0] !== "+").length;
+    const bLen = hunk.filter((o) => o[0] !== "-").length;
+    out.push(`@@ -${aLen ? aAt[start] : aAt[start] - 1},${aLen} +${bLen ? bAt[start] : bAt[start] - 1},${bLen} @@`);
+    for (const [op, l] of hunk) out.push(op + l);
+    k = stop;
+  }
+  return out.join("\n");
+}
+async function diff(from, paths = []) {
+  const { root, meta, changes } = await status(from);
+  const want = paths.map((p) => norm(p, from).slice(root.length + 1));
+  const tok = await token();
+  const src = meta.pushRepo || meta.repo;
+  const out = [];
+  for (const c of changes) {
+    if (want.length && !want.some((w) => c.path === w || c.path.startsWith(w + "/"))) continue;
+    const before = c.status === "A" ? "" : await (await fetchBlob(src, meta.commit, c.path, meta.files[c.path].sha, tok)).text();
+    const after = c.status === "D" ? "" : await fs.read(`${root}/${c.path}`);
+    if (before.includes("\0") || after.includes("\0")) {
+      out.push(`Binary file ${c.path} ${c.status === "A" ? "added" : c.status === "D" ? "deleted" : "changed"}`);
+      continue;
+    }
+    out.push(`diff --wors a/${c.path} b/${c.path}`, unifiedDiff(before, after, c.path));
+  }
+  return out.join("\n");
+}
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "change";
+async function pullRequest(from, { title, body = "", branch, draft = false, onProgress = () => {
+} } = {}) {
+  const tok = await token();
+  if (!tok) throw new GhError(401, "Unauthorized", "no GitHub token. Run `gh auth login` first.");
+  const { root, meta, changes } = await status(from);
+  if (!title && !meta.pr) throw new GhError(400, "Bad Request", 'a pull request needs a title: gh pr create -t "what it does"');
+  if (!changes.length) {
+    if (meta.pr) return { pr: meta.pr, pushed: 0, branch: meta.branch };
+    throw new GhError(304, "Not Modified", "nothing to commit: every file matches " + meta.commit.slice(0, 7));
+  }
+  const me = await get("/user");
+  let pushRepo = meta.pushRepo;
+  if (!pushRepo) {
+    const info = await get(`/repos/${meta.repo}`);
+    if (info.permissions && info.permissions.push) pushRepo = meta.repo;
+    else {
+      onProgress(`You can't push to ${meta.repo}, so forking it to ${me.login}/...`);
+      const f = await post(`/repos/${meta.repo}/forks`, { default_branch_only: true });
+      pushRepo = f.full_name;
+      for (let i = 0; ; i++) {
+        try {
+          await get(`/repos/${pushRepo}/git/commits/${meta.commit}`);
+          break;
+        } catch (e) {
+          if (i > 30) throw new GhError(504, "Gateway Timeout", `GitHub is still making the fork ${pushRepo}. Try again in a minute.`);
+          await sleep(2e3);
+        }
+      }
+    }
+  }
+  const br = meta.branch || branch || `wors/${slug(title)}`;
+  const message = (title || `Update ${meta.pr ? "#" + meta.pr.number : ""}`.trim()) + (body ? `
+
+${body}` : "");
+  onProgress(`Uploading ${changes.filter((c) => c.status !== "D").length} blob(s) to ${pushRepo}`);
+  const entries = [];
+  await pool(changes, 4, async (c) => {
+    const mode = meta.files[c.path] && meta.files[c.path].mode || "100644";
+    if (c.status === "D") {
+      entries.push({ path: c.path, mode, type: "blob", sha: null });
+      return;
+    }
+    const bytes = new Uint8Array(await (await fs.readBlob(`${root}/${c.path}`)).arrayBuffer());
+    const b = await post(`/repos/${pushRepo}/git/blobs`, { content: toBase64(bytes), encoding: "base64" });
+    entries.push({ path: c.path, mode, type: "blob", sha: b.sha });
+  });
+  const tree = await post(`/repos/${pushRepo}/git/trees`, { base_tree: meta.tree, tree: entries });
+  const commit = await post(`/repos/${pushRepo}/git/commits`, { message, tree: tree.sha, parents: [meta.commit] });
+  onProgress(`Committed ${commit.sha.slice(0, 7)} (${changes.length} file${changes.length === 1 ? "" : "s"})`);
+  if (meta.branch) {
+    await api("PATCH", `/repos/${pushRepo}/git/refs/heads/${br}`, { sha: commit.sha, force: false });
+  } else {
+    try {
+      await post(`/repos/${pushRepo}/git/refs`, { ref: `refs/heads/${br}`, sha: commit.sha });
+    } catch (e) {
+      if (e.status === 422) throw new GhError(409, "Conflict", `branch '${br}' already exists on ${pushRepo}. Pick another with --branch.`);
+      throw e;
+    }
+  }
+  onProgress(`Pushed ${pushRepo}:${br}`);
+  meta.commit = commit.sha;
+  meta.tree = tree.sha;
+  meta.pushRepo = pushRepo;
+  meta.branch = br;
+  for (const c of changes) {
+    if (c.status === "D") delete meta.files[c.path];
+    else meta.files[c.path] = { sha: c.sha, mode: meta.files[c.path] && meta.files[c.path].mode || "100644" };
+  }
+  await writeMeta(root, meta);
+  if (!meta.pr) {
+    const owner = pushRepo.split("/")[0];
+    const needsBuild = meta.files["scripts/build.mjs"] && changes.some((c) => /\.(js|html)$/.test(c.path) && !c.path.startsWith("runtime/dist/") && c.path !== "sw.js");
+    const footer = "_Sent from WOrS, by WOrS._" + (needsBuild ? " It changes source that gets bundled, and WOrS can't run esbuild: run `npm run build` and commit the result before merging." : "");
+    const pr = await post(`/repos/${meta.repo}/pulls`, {
+      title,
+      body: body + (body ? "\n\n" : "") + footer,
+      head: pushRepo === meta.repo ? br : `${owner}:${br}`,
+      base: meta.base,
+      draft
+    });
+    meta.pr = { number: pr.number, url: pr.html_url };
+    await writeMeta(root, meta);
+    return { pr: meta.pr, pushed: changes.length, branch: br, commit: commit.sha, created: true };
+  }
+  return { pr: meta.pr, pushed: changes.length, branch: br, commit: commit.sha, created: false };
+}
+
+// vendor/gbajs/arm.js
+function ARMCoreArm(cpu) {
+  this.cpu = cpu;
+  this.addressingMode23Immediate = [
+    // 000x0
+    function(rn, offset, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn];
+        if (!condOp || condOp()) {
+          gprs[rn] -= offset;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    // 000xW
+    null,
+    null,
+    null,
+    // 00Ux0
+    function(rn, offset, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn];
+        if (!condOp || condOp()) {
+          gprs[rn] += offset;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    // 00UxW
+    null,
+    null,
+    null,
+    // 0P0x0
+    function(rn, offset, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        return gprs[rn] - offset;
+      };
+      address.writesPC = false;
+      return address;
+    },
+    // 0P0xW
+    function(rn, offset, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn] - offset;
+        if (!condOp || condOp()) {
+          gprs[rn] = addr;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    null,
+    null,
+    // 0PUx0
+    function(rn, offset, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        return gprs[rn] + offset;
+      };
+      address.writesPC = false;
+      return address;
+    },
+    // 0PUxW
+    function(rn, offset, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn] + offset;
+        if (!condOp || condOp()) {
+          gprs[rn] = addr;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    null,
+    null
+  ];
+  this.addressingMode23Register = [
+    // I00x0
+    function(rn, rm, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn];
+        if (!condOp || condOp()) {
+          gprs[rn] -= gprs[rm];
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    // I00xW
+    null,
+    null,
+    null,
+    // I0Ux0
+    function(rn, rm, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn];
+        if (!condOp || condOp()) {
+          gprs[rn] += gprs[rm];
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    // I0UxW
+    null,
+    null,
+    null,
+    // IP0x0
+    function(rn, rm, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        return gprs[rn] - gprs[rm];
+      };
+      address.writesPC = false;
+      return address;
+    },
+    // IP0xW
+    function(rn, rm, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn] - gprs[rm];
+        if (!condOp || condOp()) {
+          gprs[rn] = addr;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    null,
+    null,
+    // IPUx0
+    function(rn, rm, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn] + gprs[rm];
+        return addr;
+      };
+      address.writesPC = false;
+      return address;
+    },
+    // IPUxW
+    function(rn, rm, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn] + gprs[rm];
+        if (!condOp || condOp()) {
+          gprs[rn] = addr;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    null,
+    null
+  ];
+  this.addressingMode2RegisterShifted = [
+    // I00x0
+    function(rn, shiftOp, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn];
+        if (!condOp || condOp()) {
+          shiftOp();
+          gprs[rn] -= cpu.shifterOperand;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    // I00xW
+    null,
+    null,
+    null,
+    // I0Ux0
+    function(rn, shiftOp, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        var addr = gprs[rn];
+        if (!condOp || condOp()) {
+          shiftOp();
+          gprs[rn] += cpu.shifterOperand;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    // I0UxW
+    null,
+    null,
+    null,
+    // IP0x0
+    function(rn, shiftOp, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        shiftOp();
+        return gprs[rn] - cpu.shifterOperand;
+      };
+      address.writesPC = false;
+      return address;
+    },
+    // IP0xW
+    function(rn, shiftOp, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        shiftOp();
+        var addr = gprs[rn] - cpu.shifterOperand;
+        if (!condOp || condOp()) {
+          gprs[rn] = addr;
+        }
+        return addr;
+      };
+      address.writesPC = rn == cpu.PC;
+      return address;
+    },
+    null,
+    null,
+    // IPUx0
+    function(rn, shiftOp, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        shiftOp();
+        return gprs[rn] + cpu.shifterOperand;
+      };
+      address.writesPC = false;
+      return address;
+    },
+    // IPUxW
+    function(rn, shiftOp, condOp) {
+      var gprs = cpu.gprs;
+      var address = function() {
+        shiftOp();
+        var addr = gprs[rn] + cpu.shifterOperand;
+        if (!condOp || condOp()) {
+          gprs[rn] = addr;
+        }
+        return addr;
+      };
+      address.writePC = rn == cpu.PC;
+      return address;
+    },
+    null,
+    null
+  ];
+}
+ARMCoreArm.prototype.constructAddressingMode1ASR = function(rs, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    ++cpu.cycles;
+    var shift = gprs[rs];
+    if (rs == cpu.PC) {
+      shift += 4;
+    }
+    shift &= 255;
+    var shiftVal = gprs[rm];
+    if (rm == cpu.PC) {
+      shiftVal += 4;
+    }
+    if (shift == 0) {
+      cpu.shifterOperand = shiftVal;
+      cpu.shifterCarryOut = cpu.cpsrC;
+    } else if (shift < 32) {
+      cpu.shifterOperand = shiftVal >> shift;
+      cpu.shifterCarryOut = shiftVal & 1 << shift - 1;
+    } else if (gprs[rm] >> 31) {
+      cpu.shifterOperand = 4294967295;
+      cpu.shifterCarryOut = 2147483648;
+    } else {
+      cpu.shifterOperand = 0;
+      cpu.shifterCarryOut = 0;
+    }
+  };
+};
+ARMCoreArm.prototype.constructAddressingMode1Immediate = function(immediate) {
+  var cpu = this.cpu;
+  return function() {
+    cpu.shifterOperand = immediate;
+    cpu.shifterCarryOut = cpu.cpsrC;
+  };
+};
+ARMCoreArm.prototype.constructAddressingMode1ImmediateRotate = function(immediate, rotate) {
+  var cpu = this.cpu;
+  return function() {
+    cpu.shifterOperand = immediate >>> rotate | immediate << 32 - rotate;
+    cpu.shifterCarryOut = cpu.shifterOperand >> 31;
+  };
+};
+ARMCoreArm.prototype.constructAddressingMode1LSL = function(rs, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    ++cpu.cycles;
+    var shift = gprs[rs];
+    if (rs == cpu.PC) {
+      shift += 4;
+    }
+    shift &= 255;
+    var shiftVal = gprs[rm];
+    if (rm == cpu.PC) {
+      shiftVal += 4;
+    }
+    if (shift == 0) {
+      cpu.shifterOperand = shiftVal;
+      cpu.shifterCarryOut = cpu.cpsrC;
+    } else if (shift < 32) {
+      cpu.shifterOperand = shiftVal << shift;
+      cpu.shifterCarryOut = shiftVal & 1 << 32 - shift;
+    } else if (shift == 32) {
+      cpu.shifterOperand = 0;
+      cpu.shifterCarryOut = shiftVal & 1;
+    } else {
+      cpu.shifterOperand = 0;
+      cpu.shifterCarryOut = 0;
+    }
+  };
+};
+ARMCoreArm.prototype.constructAddressingMode1LSR = function(rs, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    ++cpu.cycles;
+    var shift = gprs[rs];
+    if (rs == cpu.PC) {
+      shift += 4;
+    }
+    shift &= 255;
+    var shiftVal = gprs[rm];
+    if (rm == cpu.PC) {
+      shiftVal += 4;
+    }
+    if (shift == 0) {
+      cpu.shifterOperand = shiftVal;
+      cpu.shifterCarryOut = cpu.cpsrC;
+    } else if (shift < 32) {
+      cpu.shifterOperand = shiftVal >>> shift;
+      cpu.shifterCarryOut = shiftVal & 1 << shift - 1;
+    } else if (shift == 32) {
+      cpu.shifterOperand = 0;
+      cpu.shifterCarryOut = shiftVal >> 31;
+    } else {
+      cpu.shifterOperand = 0;
+      cpu.shifterCarryOut = 0;
+    }
+  };
+};
+ARMCoreArm.prototype.constructAddressingMode1ROR = function(rs, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    ++cpu.cycles;
+    var shift = gprs[rs];
+    if (rs == cpu.PC) {
+      shift += 4;
+    }
+    shift &= 255;
+    var shiftVal = gprs[rm];
+    if (rm == cpu.PC) {
+      shiftVal += 4;
+    }
+    var rotate = shift & 31;
+    if (shift == 0) {
+      cpu.shifterOperand = shiftVal;
+      cpu.shifterCarryOut = cpu.cpsrC;
+    } else if (rotate) {
+      cpu.shifterOperand = gprs[rm] >>> rotate | gprs[rm] << 32 - rotate;
+      cpu.shifterCarryOut = shiftVal & 1 << rotate - 1;
+    } else {
+      cpu.shifterOperand = shiftVal;
+      cpu.shifterCarryOut = shiftVal >> 31;
+    }
+  };
+};
+ARMCoreArm.prototype.constructAddressingMode23Immediate = function(instruction, immediate, condOp) {
+  var rn = (instruction & 983040) >> 16;
+  return this.addressingMode23Immediate[(instruction & 27262976) >> 21](rn, immediate, condOp);
+};
+ARMCoreArm.prototype.constructAddressingMode23Register = function(instruction, rm, condOp) {
+  var rn = (instruction & 983040) >> 16;
+  return this.addressingMode23Register[(instruction & 27262976) >> 21](rn, rm, condOp);
+};
+ARMCoreArm.prototype.constructAddressingMode2RegisterShifted = function(instruction, shiftOp, condOp) {
+  var rn = (instruction & 983040) >> 16;
+  return this.addressingMode2RegisterShifted[(instruction & 27262976) >> 21](rn, shiftOp, condOp);
+};
+ARMCoreArm.prototype.constructAddressingMode4 = function(immediate, rn) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    var addr = gprs[rn] + immediate;
+    return addr;
+  };
+};
+ARMCoreArm.prototype.constructAddressingMode4Writeback = function(immediate, offset, rn, overlap) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function(writeInitial) {
+    var addr = gprs[rn] + immediate;
+    if (writeInitial && overlap) {
+      cpu.mmu.store32(gprs[rn] + immediate - 4, gprs[rn]);
+    }
+    gprs[rn] += offset;
+    return addr;
+  };
+};
+ARMCoreArm.prototype.constructADC = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var shifterOperand = (cpu.shifterOperand >>> 0) + !!cpu.cpsrC;
+    gprs[rd] = (gprs[rn] >>> 0) + shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructADCS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var shifterOperand = (cpu.shifterOperand >>> 0) + !!cpu.cpsrC;
+    var d = (gprs[rn] >>> 0) + shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = d >> 31;
+      cpu.cpsrZ = !(d & 4294967295);
+      cpu.cpsrC = d > 4294967295;
+      cpu.cpsrV = gprs[rn] >> 31 == shifterOperand >> 31 && gprs[rn] >> 31 != d >> 31 && shifterOperand >> 31 != d >> 31;
+    }
+    gprs[rd] = d;
+  };
+};
+ARMCoreArm.prototype.constructADD = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = (gprs[rn] >>> 0) + (cpu.shifterOperand >>> 0);
+  };
+};
+ARMCoreArm.prototype.constructADDS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var d = (gprs[rn] >>> 0) + (cpu.shifterOperand >>> 0);
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = d >> 31;
+      cpu.cpsrZ = !(d & 4294967295);
+      cpu.cpsrC = d > 4294967295;
+      cpu.cpsrV = gprs[rn] >> 31 == cpu.shifterOperand >> 31 && gprs[rn] >> 31 != d >> 31 && cpu.shifterOperand >> 31 != d >> 31;
+    }
+    gprs[rd] = d;
+  };
+};
+ARMCoreArm.prototype.constructAND = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] & cpu.shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructANDS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] & cpu.shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = gprs[rd] >> 31;
+      cpu.cpsrZ = !(gprs[rd] & 4294967295);
+      cpu.cpsrC = cpu.shifterCarryOut;
+    }
+  };
+};
+ARMCoreArm.prototype.constructB = function(immediate, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    if (condOp && !condOp()) {
+      cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    gprs[cpu.PC] += immediate;
+  };
+};
+ARMCoreArm.prototype.constructBIC = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] & ~cpu.shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructBICS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] & ~cpu.shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = gprs[rd] >> 31;
+      cpu.cpsrZ = !(gprs[rd] & 4294967295);
+      cpu.cpsrC = cpu.shifterCarryOut;
+    }
+  };
+};
+ARMCoreArm.prototype.constructBL = function(immediate, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    if (condOp && !condOp()) {
+      cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    gprs[cpu.LR] = gprs[cpu.PC] - 4;
+    gprs[cpu.PC] += immediate;
+  };
+};
+ARMCoreArm.prototype.constructBX = function(rm, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    if (condOp && !condOp()) {
+      cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    cpu.switchExecMode(gprs[rm] & 1);
+    gprs[cpu.PC] = gprs[rm] & 4294967294;
+  };
+};
+ARMCoreArm.prototype.constructCMN = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var aluOut = (gprs[rn] >>> 0) + (cpu.shifterOperand >>> 0);
+    cpu.cpsrN = aluOut >> 31;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+    cpu.cpsrC = aluOut > 4294967295;
+    cpu.cpsrV = gprs[rn] >> 31 == cpu.shifterOperand >> 31 && gprs[rn] >> 31 != aluOut >> 31 && cpu.shifterOperand >> 31 != aluOut >> 31;
+  };
+};
+ARMCoreArm.prototype.constructCMP = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var aluOut = gprs[rn] - cpu.shifterOperand;
+    cpu.cpsrN = aluOut >> 31;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+    cpu.cpsrC = gprs[rn] >>> 0 >= cpu.shifterOperand >>> 0;
+    cpu.cpsrV = gprs[rn] >> 31 != cpu.shifterOperand >> 31 && gprs[rn] >> 31 != aluOut >> 31;
+  };
+};
+ARMCoreArm.prototype.constructEOR = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] ^ cpu.shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructEORS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] ^ cpu.shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = gprs[rd] >> 31;
+      cpu.cpsrZ = !(gprs[rd] & 4294967295);
+      cpu.cpsrC = cpu.shifterCarryOut;
+    }
+  };
+};
+ARMCoreArm.prototype.constructLDM = function(rs, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  var mmu = cpu.mmu;
+  return function() {
+    mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    var addr = address(false);
+    var total = 0;
+    var m, i;
+    for (m = rs, i = 0; m; m >>= 1, ++i) {
+      if (m & 1) {
+        gprs[i] = mmu.load32(addr & 4294967292);
+        addr += 4;
+        ++total;
+      }
+    }
+    mmu.waitMulti32(addr, total);
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructLDMS = function(rs, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  var mmu = cpu.mmu;
+  return function() {
+    mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    var addr = address(false);
+    var total = 0;
+    var mode = cpu.mode;
+    cpu.switchMode(cpu.MODE_SYSTEM);
+    var m, i;
+    for (m = rs, i = 0; m; m >>= 1, ++i) {
+      if (m & 1) {
+        gprs[i] = mmu.load32(addr & 4294967292);
+        addr += 4;
+        ++total;
+      }
+    }
+    cpu.switchMode(mode);
+    mmu.waitMulti32(addr, total);
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructLDR = function(rd, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    var addr = address();
+    gprs[rd] = cpu.mmu.load32(addr);
+    cpu.mmu.wait32(addr);
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructLDRB = function(rd, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    var addr = address();
+    gprs[rd] = cpu.mmu.loadU8(addr);
+    cpu.mmu.wait(addr);
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructLDRH = function(rd, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    var addr = address();
+    gprs[rd] = cpu.mmu.loadU16(addr);
+    cpu.mmu.wait(addr);
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructLDRSB = function(rd, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    var addr = address();
+    gprs[rd] = cpu.mmu.load8(addr);
+    cpu.mmu.wait(addr);
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructLDRSH = function(rd, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    var addr = address();
+    gprs[rd] = cpu.mmu.load16(addr);
+    cpu.mmu.wait(addr);
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructMLA = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    ++cpu.cycles;
+    cpu.mmu.waitMul(rs);
+    if (gprs[rm] & 4294901760 && gprs[rs] & 4294901760) {
+      var hi = (gprs[rm] & 4294901760) * gprs[rs] & 4294967295;
+      var lo = (gprs[rm] & 65535) * gprs[rs] & 4294967295;
+      gprs[rd] = hi + lo + gprs[rn] & 4294967295;
+    } else {
+      gprs[rd] = gprs[rm] * gprs[rs] + gprs[rn];
+    }
+  };
+};
+ARMCoreArm.prototype.constructMLAS = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    ++cpu.cycles;
+    cpu.mmu.waitMul(rs);
+    if (gprs[rm] & 4294901760 && gprs[rs] & 4294901760) {
+      var hi = (gprs[rm] & 4294901760) * gprs[rs] & 4294967295;
+      var lo = (gprs[rm] & 65535) * gprs[rs] & 4294967295;
+      gprs[rd] = hi + lo + gprs[rn] & 4294967295;
+    } else {
+      gprs[rd] = gprs[rm] * gprs[rs] + gprs[rn];
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreArm.prototype.constructMOV = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = cpu.shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructMOVS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = cpu.shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = gprs[rd] >> 31;
+      cpu.cpsrZ = !(gprs[rd] & 4294967295);
+      cpu.cpsrC = cpu.shifterCarryOut;
+    }
+  };
+};
+ARMCoreArm.prototype.constructMRS = function(rd, r, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    if (r) {
+      gprs[rd] = cpu.spsr;
+    } else {
+      gprs[rd] = cpu.packCPSR();
+    }
+  };
+};
+ARMCoreArm.prototype.constructMSR = function(rm, r, instruction, immediate, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  var c = instruction & 65536;
+  var f = instruction & 524288;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    var operand;
+    if (instruction & 33554432) {
+      operand = immediate;
+    } else {
+      operand = gprs[rm];
+    }
+    var mask = (c ? 255 : 0) | //(x ? 0x0000FF00 : 0x00000000) | // Irrelevant on ARMv4T
+    //(s ? 0x00FF0000 : 0x00000000) | // Irrelevant on ARMv4T
+    (f ? 4278190080 : 0);
+    if (r) {
+      mask &= cpu.USER_MASK | cpu.PRIV_MASK | cpu.STATE_MASK;
+      cpu.spsr = cpu.spsr & ~mask | operand & mask;
+    } else {
+      if (mask & cpu.USER_MASK) {
+        cpu.cpsrN = operand >> 31;
+        cpu.cpsrZ = operand & 1073741824;
+        cpu.cpsrC = operand & 536870912;
+        cpu.cpsrV = operand & 268435456;
+      }
+      if (cpu.mode != cpu.MODE_USER && mask & cpu.PRIV_MASK) {
+        cpu.switchMode(operand & 15 | 16);
+        cpu.cpsrI = operand & 128;
+        cpu.cpsrF = operand & 64;
+      }
+    }
+  };
+};
+ARMCoreArm.prototype.constructMUL = function(rd, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    cpu.mmu.waitMul(gprs[rs]);
+    if (gprs[rm] & 4294901760 && gprs[rs] & 4294901760) {
+      var hi = (gprs[rm] & 4294901760) * gprs[rs] | 0;
+      var lo = (gprs[rm] & 65535) * gprs[rs] | 0;
+      gprs[rd] = hi + lo;
+    } else {
+      gprs[rd] = gprs[rm] * gprs[rs];
+    }
+  };
+};
+ARMCoreArm.prototype.constructMULS = function(rd, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    cpu.mmu.waitMul(gprs[rs]);
+    if (gprs[rm] & 4294901760 && gprs[rs] & 4294901760) {
+      var hi = (gprs[rm] & 4294901760) * gprs[rs] | 0;
+      var lo = (gprs[rm] & 65535) * gprs[rs] | 0;
+      gprs[rd] = hi + lo;
+    } else {
+      gprs[rd] = gprs[rm] * gprs[rs];
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreArm.prototype.constructMVN = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = ~cpu.shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructMVNS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = ~cpu.shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = gprs[rd] >> 31;
+      cpu.cpsrZ = !(gprs[rd] & 4294967295);
+      cpu.cpsrC = cpu.shifterCarryOut;
+    }
+  };
+};
+ARMCoreArm.prototype.constructORR = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] | cpu.shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructORRS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] | cpu.shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = gprs[rd] >> 31;
+      cpu.cpsrZ = !(gprs[rd] & 4294967295);
+      cpu.cpsrC = cpu.shifterCarryOut;
+    }
+  };
+};
+ARMCoreArm.prototype.constructRSB = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = cpu.shifterOperand - gprs[rn];
+  };
+};
+ARMCoreArm.prototype.constructRSBS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var d = cpu.shifterOperand - gprs[rn];
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = d >> 31;
+      cpu.cpsrZ = !(d & 4294967295);
+      cpu.cpsrC = cpu.shifterOperand >>> 0 >= gprs[rn] >>> 0;
+      cpu.cpsrV = cpu.shifterOperand >> 31 != gprs[rn] >> 31 && cpu.shifterOperand >> 31 != d >> 31;
+    }
+    gprs[rd] = d;
+  };
+};
+ARMCoreArm.prototype.constructRSC = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var n = (gprs[rn] >>> 0) + !cpu.cpsrC;
+    gprs[rd] = (cpu.shifterOperand >>> 0) - n;
+  };
+};
+ARMCoreArm.prototype.constructRSCS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var n = (gprs[rn] >>> 0) + !cpu.cpsrC;
+    var d = (cpu.shifterOperand >>> 0) - n;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = d >> 31;
+      cpu.cpsrZ = !(d & 4294967295);
+      cpu.cpsrC = cpu.shifterOperand >>> 0 >= d >>> 0;
+      cpu.cpsrV = cpu.shifterOperand >> 31 != n >> 31 && cpu.shifterOperand >> 31 != d >> 31;
+    }
+    gprs[rd] = d;
+  };
+};
+ARMCoreArm.prototype.constructSBC = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var shifterOperand = (cpu.shifterOperand >>> 0) + !cpu.cpsrC;
+    gprs[rd] = (gprs[rn] >>> 0) - shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructSBCS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var shifterOperand = (cpu.shifterOperand >>> 0) + !cpu.cpsrC;
+    var d = (gprs[rn] >>> 0) - shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = d >> 31;
+      cpu.cpsrZ = !(d & 4294967295);
+      cpu.cpsrC = gprs[rn] >>> 0 >= d >>> 0;
+      cpu.cpsrV = gprs[rn] >> 31 != shifterOperand >> 31 && gprs[rn] >> 31 != d >> 31;
+    }
+    gprs[rd] = d;
+  };
+};
+ARMCoreArm.prototype.constructSMLAL = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var SHIFT_32 = 1 / 4294967296;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    cpu.cycles += 2;
+    cpu.mmu.waitMul(rs);
+    var hi = (gprs[rm] & 4294901760) * gprs[rs];
+    var lo = (gprs[rm] & 65535) * gprs[rs];
+    var carry = (gprs[rn] >>> 0) + hi + lo;
+    gprs[rn] = carry;
+    gprs[rd] += Math.floor(carry * SHIFT_32);
+  };
+};
+ARMCoreArm.prototype.constructSMLALS = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var SHIFT_32 = 1 / 4294967296;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    cpu.cycles += 2;
+    cpu.mmu.waitMul(rs);
+    var hi = (gprs[rm] & 4294901760) * gprs[rs];
+    var lo = (gprs[rm] & 65535) * gprs[rs];
+    var carry = (gprs[rn] >>> 0) + hi + lo;
+    gprs[rn] = carry;
+    gprs[rd] += Math.floor(carry * SHIFT_32);
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295 || gprs[rn] & 4294967295);
+  };
+};
+ARMCoreArm.prototype.constructSMULL = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var SHIFT_32 = 1 / 4294967296;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    ++cpu.cycles;
+    cpu.mmu.waitMul(gprs[rs]);
+    var hi = ((gprs[rm] & 4294901760) >> 0) * (gprs[rs] >> 0);
+    var lo = ((gprs[rm] & 65535) >> 0) * (gprs[rs] >> 0);
+    gprs[rn] = (hi & 4294967295) + (lo & 4294967295) & 4294967295;
+    gprs[rd] = Math.floor(hi * SHIFT_32 + lo * SHIFT_32);
+  };
+};
+ARMCoreArm.prototype.constructSMULLS = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var SHIFT_32 = 1 / 4294967296;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    ++cpu.cycles;
+    cpu.mmu.waitMul(gprs[rs]);
+    var hi = ((gprs[rm] & 4294901760) >> 0) * (gprs[rs] >> 0);
+    var lo = ((gprs[rm] & 65535) >> 0) * (gprs[rs] >> 0);
+    gprs[rn] = (hi & 4294967295) + (lo & 4294967295) & 4294967295;
+    gprs[rd] = Math.floor(hi * SHIFT_32 + lo * SHIFT_32);
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295 || gprs[rn] & 4294967295);
+  };
+};
+ARMCoreArm.prototype.constructSTM = function(rs, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  var mmu = cpu.mmu;
+  return function() {
+    if (condOp && !condOp()) {
+      mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    mmu.wait32(gprs[cpu.PC]);
+    var addr = address(true);
+    var total = 0;
+    var m, i;
+    for (m = rs, i = 0; m; m >>= 1, ++i) {
+      if (m & 1) {
+        mmu.store32(addr, gprs[i]);
+        addr += 4;
+        ++total;
+      }
+    }
+    mmu.waitMulti32(addr, total);
+  };
+};
+ARMCoreArm.prototype.constructSTMS = function(rs, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  var mmu = cpu.mmu;
+  return function() {
+    if (condOp && !condOp()) {
+      mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    mmu.wait32(gprs[cpu.PC]);
+    var mode = cpu.mode;
+    var addr = address(true);
+    var total = 0;
+    var m, i;
+    cpu.switchMode(cpu.MODE_SYSTEM);
+    for (m = rs, i = 0; m; m >>= 1, ++i) {
+      if (m & 1) {
+        mmu.store32(addr, gprs[i]);
+        addr += 4;
+        ++total;
+      }
+    }
+    cpu.switchMode(mode);
+    mmu.waitMulti32(addr, total);
+  };
+};
+ARMCoreArm.prototype.constructSTR = function(rd, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    if (condOp && !condOp()) {
+      cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    var addr = address();
+    cpu.mmu.store32(addr, gprs[rd]);
+    cpu.mmu.wait32(addr);
+    cpu.mmu.wait32(gprs[cpu.PC]);
+  };
+};
+ARMCoreArm.prototype.constructSTRB = function(rd, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    if (condOp && !condOp()) {
+      cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    var addr = address();
+    cpu.mmu.store8(addr, gprs[rd]);
+    cpu.mmu.wait(addr);
+    cpu.mmu.wait32(gprs[cpu.PC]);
+  };
+};
+ARMCoreArm.prototype.constructSTRH = function(rd, address, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    if (condOp && !condOp()) {
+      cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    var addr = address();
+    cpu.mmu.store16(addr, gprs[rd]);
+    cpu.mmu.wait(addr);
+    cpu.mmu.wait32(gprs[cpu.PC]);
+  };
+};
+ARMCoreArm.prototype.constructSUB = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    gprs[rd] = gprs[rn] - cpu.shifterOperand;
+  };
+};
+ARMCoreArm.prototype.constructSUBS = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var d = gprs[rn] - cpu.shifterOperand;
+    if (rd == cpu.PC && cpu.hasSPSR()) {
+      cpu.unpackCPSR(cpu.spsr);
+    } else {
+      cpu.cpsrN = d >> 31;
+      cpu.cpsrZ = !(d & 4294967295);
+      cpu.cpsrC = gprs[rn] >>> 0 >= cpu.shifterOperand >>> 0;
+      cpu.cpsrV = gprs[rn] >> 31 != cpu.shifterOperand >> 31 && gprs[rn] >> 31 != d >> 31;
+    }
+    gprs[rd] = d;
+  };
+};
+ARMCoreArm.prototype.constructSWI = function(immediate, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    if (condOp && !condOp()) {
+      cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+      return;
+    }
+    cpu.irq.swi32(immediate);
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+  };
+};
+ARMCoreArm.prototype.constructSWP = function(rd, rn, rm, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    cpu.mmu.wait32(gprs[rn]);
+    cpu.mmu.wait32(gprs[rn]);
+    var d = cpu.mmu.load32(gprs[rn]);
+    cpu.mmu.store32(gprs[rn], gprs[rm]);
+    gprs[rd] = d;
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructSWPB = function(rd, rn, rm, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    cpu.mmu.wait(gprs[rn]);
+    cpu.mmu.wait(gprs[rn]);
+    var d = cpu.mmu.load8(gprs[rn]);
+    cpu.mmu.store8(gprs[rn], gprs[rm]);
+    gprs[rd] = d;
+    ++cpu.cycles;
+  };
+};
+ARMCoreArm.prototype.constructTEQ = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var aluOut = gprs[rn] ^ cpu.shifterOperand;
+    cpu.cpsrN = aluOut >> 31;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+    cpu.cpsrC = cpu.shifterCarryOut;
+  };
+};
+ARMCoreArm.prototype.constructTST = function(rd, rn, shiftOp, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    shiftOp();
+    var aluOut = gprs[rn] & cpu.shifterOperand;
+    cpu.cpsrN = aluOut >> 31;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+    cpu.cpsrC = cpu.shifterCarryOut;
+  };
+};
+ARMCoreArm.prototype.constructUMLAL = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var SHIFT_32 = 1 / 4294967296;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    cpu.cycles += 2;
+    cpu.mmu.waitMul(rs);
+    var hi = ((gprs[rm] & 4294901760) >>> 0) * (gprs[rs] >>> 0);
+    var lo = (gprs[rm] & 65535) * (gprs[rs] >>> 0);
+    var carry = (gprs[rn] >>> 0) + hi + lo;
+    gprs[rn] = carry;
+    gprs[rd] += carry * SHIFT_32;
+  };
+};
+ARMCoreArm.prototype.constructUMLALS = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var SHIFT_32 = 1 / 4294967296;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    cpu.cycles += 2;
+    cpu.mmu.waitMul(rs);
+    var hi = ((gprs[rm] & 4294901760) >>> 0) * (gprs[rs] >>> 0);
+    var lo = (gprs[rm] & 65535) * (gprs[rs] >>> 0);
+    var carry = (gprs[rn] >>> 0) + hi + lo;
+    gprs[rn] = carry;
+    gprs[rd] += carry * SHIFT_32;
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295 || gprs[rn] & 4294967295);
+  };
+};
+ARMCoreArm.prototype.constructUMULL = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var SHIFT_32 = 1 / 4294967296;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    ++cpu.cycles;
+    cpu.mmu.waitMul(gprs[rs]);
+    var hi = ((gprs[rm] & 4294901760) >>> 0) * (gprs[rs] >>> 0);
+    var lo = ((gprs[rm] & 65535) >>> 0) * (gprs[rs] >>> 0);
+    gprs[rn] = (hi & 4294967295) + (lo & 4294967295) & 4294967295;
+    gprs[rd] = hi * SHIFT_32 + lo * SHIFT_32 >>> 0;
+  };
+};
+ARMCoreArm.prototype.constructUMULLS = function(rd, rn, rs, rm, condOp) {
+  var cpu = this.cpu;
+  var SHIFT_32 = 1 / 4294967296;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch32(gprs[cpu.PC]);
+    if (condOp && !condOp()) {
+      return;
+    }
+    ++cpu.cycles;
+    cpu.mmu.waitMul(gprs[rs]);
+    var hi = ((gprs[rm] & 4294901760) >>> 0) * (gprs[rs] >>> 0);
+    var lo = ((gprs[rm] & 65535) >>> 0) * (gprs[rs] >>> 0);
+    gprs[rn] = (hi & 4294967295) + (lo & 4294967295) & 4294967295;
+    gprs[rd] = hi * SHIFT_32 + lo * SHIFT_32 >>> 0;
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295 || gprs[rn] & 4294967295);
+  };
+};
+
+// vendor/gbajs/thumb.js
+function ARMCoreThumb(cpu) {
+  this.cpu = cpu;
+}
+ARMCoreThumb.prototype.constructADC = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var m = (gprs[rm] >>> 0) + !!cpu.cpsrC;
+    var oldD = gprs[rd];
+    var d = (oldD >>> 0) + m;
+    var oldDn = oldD >> 31;
+    var dn = d >> 31;
+    var mn = m >> 31;
+    cpu.cpsrN = dn;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = d > 4294967295;
+    cpu.cpsrV = oldDn == mn && oldDn != dn && mn != dn;
+    gprs[rd] = d;
+  };
+};
+ARMCoreThumb.prototype.constructADD1 = function(rd, rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = (gprs[rn] >>> 0) + immediate;
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = d > 4294967295;
+    cpu.cpsrV = !(gprs[rn] >> 31) && (gprs[rn] >> 31 ^ d) >> 31 && d >> 31;
+    gprs[rd] = d;
+  };
+};
+ARMCoreThumb.prototype.constructADD2 = function(rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = (gprs[rn] >>> 0) + immediate;
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = d > 4294967295;
+    cpu.cpsrV = !(gprs[rn] >> 31) && (gprs[rn] ^ d) >> 31 && (immediate ^ d) >> 31;
+    gprs[rn] = d;
+  };
+};
+ARMCoreThumb.prototype.constructADD3 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = (gprs[rn] >>> 0) + (gprs[rm] >>> 0);
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = d > 4294967295;
+    cpu.cpsrV = !((gprs[rn] ^ gprs[rm]) >> 31) && (gprs[rn] ^ d) >> 31 && (gprs[rm] ^ d) >> 31;
+    gprs[rd] = d;
+  };
+};
+ARMCoreThumb.prototype.constructADD4 = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] += gprs[rm];
+  };
+};
+ARMCoreThumb.prototype.constructADD5 = function(rd, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = (gprs[cpu.PC] & 4294967292) + immediate;
+  };
+};
+ARMCoreThumb.prototype.constructADD6 = function(rd, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = gprs[cpu.SP] + immediate;
+  };
+};
+ARMCoreThumb.prototype.constructADD7 = function(immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[cpu.SP] += immediate;
+  };
+};
+ARMCoreThumb.prototype.constructAND = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = gprs[rd] & gprs[rm];
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructASR1 = function(rd, rm, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    if (immediate == 0) {
+      cpu.cpsrC = gprs[rm] >> 31;
+      if (cpu.cpsrC) {
+        gprs[rd] = 4294967295;
+      } else {
+        gprs[rd] = 0;
+      }
+    } else {
+      cpu.cpsrC = gprs[rm] & 1 << immediate - 1;
+      gprs[rd] = gprs[rm] >> immediate;
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructASR2 = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var rs = gprs[rm] & 255;
+    if (rs) {
+      if (rs < 32) {
+        cpu.cpsrC = gprs[rd] & 1 << rs - 1;
+        gprs[rd] >>= rs;
+      } else {
+        cpu.cpsrC = gprs[rd] >> 31;
+        if (cpu.cpsrC) {
+          gprs[rd] = 4294967295;
+        } else {
+          gprs[rd] = 0;
+        }
+      }
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructB1 = function(immediate, condOp) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    if (condOp()) {
+      gprs[cpu.PC] += immediate;
+    }
+  };
+};
+ARMCoreThumb.prototype.constructB2 = function(immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[cpu.PC] += immediate;
+  };
+};
+ARMCoreThumb.prototype.constructBIC = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = gprs[rd] & ~gprs[rm];
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructBL1 = function(immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[cpu.LR] = gprs[cpu.PC] + immediate;
+  };
+};
+ARMCoreThumb.prototype.constructBL2 = function(immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var pc = gprs[cpu.PC];
+    gprs[cpu.PC] = gprs[cpu.LR] + (immediate << 1);
+    gprs[cpu.LR] = pc - 1;
+  };
+};
+ARMCoreThumb.prototype.constructBX = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    cpu.switchExecMode(gprs[rm] & 1);
+    var misalign = 0;
+    if (rm == 15) {
+      misalign = gprs[rm] & 2;
+    }
+    gprs[cpu.PC] = gprs[rm] & 4294967294 - misalign;
+  };
+};
+ARMCoreThumb.prototype.constructCMN = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var aluOut = (gprs[rd] >>> 0) + (gprs[rm] >>> 0);
+    cpu.cpsrN = aluOut >> 31;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+    cpu.cpsrC = aluOut > 4294967295;
+    cpu.cpsrV = gprs[rd] >> 31 == gprs[rm] >> 31 && gprs[rd] >> 31 != aluOut >> 31 && gprs[rm] >> 31 != aluOut >> 31;
+  };
+};
+ARMCoreThumb.prototype.constructCMP1 = function(rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var aluOut = gprs[rn] - immediate;
+    cpu.cpsrN = aluOut >> 31;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+    cpu.cpsrC = gprs[rn] >>> 0 >= immediate;
+    cpu.cpsrV = gprs[rn] >> 31 && (gprs[rn] ^ aluOut) >> 31;
+  };
+};
+ARMCoreThumb.prototype.constructCMP2 = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = gprs[rd];
+    var m = gprs[rm];
+    var aluOut = d - m;
+    var an = aluOut >> 31;
+    var dn = d >> 31;
+    cpu.cpsrN = an;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+    cpu.cpsrC = d >>> 0 >= m >>> 0;
+    cpu.cpsrV = dn != m >> 31 && dn != an;
+  };
+};
+ARMCoreThumb.prototype.constructCMP3 = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var aluOut = gprs[rd] - gprs[rm];
+    cpu.cpsrN = aluOut >> 31;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+    cpu.cpsrC = gprs[rd] >>> 0 >= gprs[rm] >>> 0;
+    cpu.cpsrV = (gprs[rd] ^ gprs[rm]) >> 31 && (gprs[rd] ^ aluOut) >> 31;
+  };
+};
+ARMCoreThumb.prototype.constructEOR = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = gprs[rd] ^ gprs[rm];
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructLDMIA = function(rn, rs) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var address = gprs[rn];
+    var total = 0;
+    var m, i;
+    for (m = 1, i = 0; i < 8; m <<= 1, ++i) {
+      if (rs & m) {
+        gprs[i] = cpu.mmu.load32(address);
+        address += 4;
+        ++total;
+      }
+    }
+    cpu.mmu.waitMulti32(address, total);
+    if (!(1 << rn & rs)) {
+      gprs[rn] = address;
+    }
+  };
+};
+ARMCoreThumb.prototype.constructLDR1 = function(rd, rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var n = gprs[rn] + immediate;
+    gprs[rd] = cpu.mmu.load32(n);
+    cpu.mmu.wait32(n);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDR2 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.load32(gprs[rn] + gprs[rm]);
+    cpu.mmu.wait32(gprs[rn] + gprs[rm]);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDR3 = function(rd, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.load32((gprs[cpu.PC] & 4294967292) + immediate);
+    cpu.mmu.wait32(gprs[cpu.PC]);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDR4 = function(rd, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.load32(gprs[cpu.SP] + immediate);
+    cpu.mmu.wait32(gprs[cpu.SP] + immediate);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDRB1 = function(rd, rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    var n = gprs[rn] + immediate;
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.loadU8(n);
+    cpu.mmu.wait(n);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDRB2 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.loadU8(gprs[rn] + gprs[rm]);
+    cpu.mmu.wait(gprs[rn] + gprs[rm]);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDRH1 = function(rd, rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    var n = gprs[rn] + immediate;
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.loadU16(n);
+    cpu.mmu.wait(n);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDRH2 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.loadU16(gprs[rn] + gprs[rm]);
+    cpu.mmu.wait(gprs[rn] + gprs[rm]);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDRSB = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.load8(gprs[rn] + gprs[rm]);
+    cpu.mmu.wait(gprs[rn] + gprs[rm]);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLDRSH = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = cpu.mmu.load16(gprs[rn] + gprs[rm]);
+    cpu.mmu.wait(gprs[rn] + gprs[rm]);
+    ++cpu.cycles;
+  };
+};
+ARMCoreThumb.prototype.constructLSL1 = function(rd, rm, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    if (immediate == 0) {
+      gprs[rd] = gprs[rm];
+    } else {
+      cpu.cpsrC = gprs[rm] & 1 << 32 - immediate;
+      gprs[rd] = gprs[rm] << immediate;
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructLSL2 = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var rs = gprs[rm] & 255;
+    if (rs) {
+      if (rs < 32) {
+        cpu.cpsrC = gprs[rd] & 1 << 32 - rs;
+        gprs[rd] <<= rs;
+      } else {
+        if (rs > 32) {
+          cpu.cpsrC = 0;
+        } else {
+          cpu.cpsrC = gprs[rd] & 1;
+        }
+        gprs[rd] = 0;
+      }
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructLSR1 = function(rd, rm, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    if (immediate == 0) {
+      cpu.cpsrC = gprs[rm] >> 31;
+      gprs[rd] = 0;
+    } else {
+      cpu.cpsrC = gprs[rm] & 1 << immediate - 1;
+      gprs[rd] = gprs[rm] >>> immediate;
+    }
+    cpu.cpsrN = 0;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructLSR2 = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var rs = gprs[rm] & 255;
+    if (rs) {
+      if (rs < 32) {
+        cpu.cpsrC = gprs[rd] & 1 << rs - 1;
+        gprs[rd] >>>= rs;
+      } else {
+        if (rs > 32) {
+          cpu.cpsrC = 0;
+        } else {
+          cpu.cpsrC = gprs[rd] >> 31;
+        }
+        gprs[rd] = 0;
+      }
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructMOV1 = function(rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rn] = immediate;
+    cpu.cpsrN = immediate >> 31;
+    cpu.cpsrZ = !(immediate & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructMOV2 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = gprs[rn];
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = 0;
+    cpu.cpsrV = 0;
+    gprs[rd] = d;
+  };
+};
+ARMCoreThumb.prototype.constructMOV3 = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = gprs[rm];
+  };
+};
+ARMCoreThumb.prototype.constructMUL = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    cpu.mmu.waitMul(gprs[rm]);
+    if (gprs[rm] & 4294901760 && gprs[rd] & 4294901760) {
+      var hi = (gprs[rd] & 4294901760) * gprs[rm] & 4294967295;
+      var lo = (gprs[rd] & 65535) * gprs[rm] & 4294967295;
+      gprs[rd] = hi + lo & 4294967295;
+    } else {
+      gprs[rd] *= gprs[rm];
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructMVN = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = ~gprs[rm];
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructNEG = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = -gprs[rm];
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = 0 >= d >>> 0;
+    cpu.cpsrV = gprs[rm] >> 31 && d >> 31;
+    gprs[rd] = d;
+  };
+};
+ARMCoreThumb.prototype.constructORR = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    gprs[rd] = gprs[rd] | gprs[rm];
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructPOP = function(rs, r) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    ++cpu.cycles;
+    var address = gprs[cpu.SP];
+    var total = 0;
+    var m, i;
+    for (m = 1, i = 0; i < 8; m <<= 1, ++i) {
+      if (rs & m) {
+        cpu.mmu.waitSeq32(address);
+        gprs[i] = cpu.mmu.load32(address);
+        address += 4;
+        ++total;
+      }
+    }
+    if (r) {
+      gprs[cpu.PC] = cpu.mmu.load32(address) & 4294967294;
+      address += 4;
+      ++total;
+    }
+    cpu.mmu.waitMulti32(address, total);
+    gprs[cpu.SP] = address;
+  };
+};
+ARMCoreThumb.prototype.constructPUSH = function(rs, r) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    var address = gprs[cpu.SP] - 4;
+    var total = 0;
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    if (r) {
+      cpu.mmu.store32(address, gprs[cpu.LR]);
+      address -= 4;
+      ++total;
+    }
+    var m, i;
+    for (m = 128, i = 7; m; m >>= 1, --i) {
+      if (rs & m) {
+        cpu.mmu.store32(address, gprs[i]);
+        address -= 4;
+        ++total;
+        break;
+      }
+    }
+    for (m >>= 1, --i; m; m >>= 1, --i) {
+      if (rs & m) {
+        cpu.mmu.store32(address, gprs[i]);
+        address -= 4;
+        ++total;
+      }
+    }
+    cpu.mmu.waitMulti32(address, total);
+    gprs[cpu.SP] = address + 4;
+  };
+};
+ARMCoreThumb.prototype.constructROR = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var rs = gprs[rm] & 255;
+    if (rs) {
+      var r4 = rs & 31;
+      if (r4 > 0) {
+        cpu.cpsrC = gprs[rd] & 1 << r4 - 1;
+        gprs[rd] = gprs[rd] >>> r4 | gprs[rd] << 32 - r4;
+      } else {
+        cpu.cpsrC = gprs[rd] >> 31;
+      }
+    }
+    cpu.cpsrN = gprs[rd] >> 31;
+    cpu.cpsrZ = !(gprs[rd] & 4294967295);
+  };
+};
+ARMCoreThumb.prototype.constructSBC = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var m = (gprs[rm] >>> 0) + !cpu.cpsrC;
+    var d = (gprs[rd] >>> 0) - m;
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = gprs[rd] >>> 0 >= d >>> 0;
+    cpu.cpsrV = (gprs[rd] ^ m) >> 31 && (gprs[rd] ^ d) >> 31;
+    gprs[rd] = d;
+  };
+};
+ARMCoreThumb.prototype.constructSTMIA = function(rn, rs) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.wait(gprs[cpu.PC]);
+    var address = gprs[rn];
+    var total = 0;
+    var m, i;
+    for (m = 1, i = 0; i < 8; m <<= 1, ++i) {
+      if (rs & m) {
+        cpu.mmu.store32(address, gprs[i]);
+        address += 4;
+        ++total;
+        break;
+      }
+    }
+    for (m <<= 1, ++i; i < 8; m <<= 1, ++i) {
+      if (rs & m) {
+        cpu.mmu.store32(address, gprs[i]);
+        address += 4;
+        ++total;
+      }
+    }
+    cpu.mmu.waitMulti32(address, total);
+    gprs[rn] = address;
+  };
+};
+ARMCoreThumb.prototype.constructSTR1 = function(rd, rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    var n = gprs[rn] + immediate;
+    cpu.mmu.store32(n, gprs[rd]);
+    cpu.mmu.wait(gprs[cpu.PC]);
+    cpu.mmu.wait32(n);
+  };
+};
+ARMCoreThumb.prototype.constructSTR2 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.store32(gprs[rn] + gprs[rm], gprs[rd]);
+    cpu.mmu.wait(gprs[cpu.PC]);
+    cpu.mmu.wait32(gprs[rn] + gprs[rm]);
+  };
+};
+ARMCoreThumb.prototype.constructSTR3 = function(rd, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.store32(gprs[cpu.SP] + immediate, gprs[rd]);
+    cpu.mmu.wait(gprs[cpu.PC]);
+    cpu.mmu.wait32(gprs[cpu.SP] + immediate);
+  };
+};
+ARMCoreThumb.prototype.constructSTRB1 = function(rd, rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    var n = gprs[rn] + immediate;
+    cpu.mmu.store8(n, gprs[rd]);
+    cpu.mmu.wait(gprs[cpu.PC]);
+    cpu.mmu.wait(n);
+  };
+};
+ARMCoreThumb.prototype.constructSTRB2 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.store8(gprs[rn] + gprs[rm], gprs[rd]);
+    cpu.mmu.wait(gprs[cpu.PC]);
+    cpu.mmu.wait(gprs[rn] + gprs[rm]);
+  };
+};
+ARMCoreThumb.prototype.constructSTRH1 = function(rd, rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    var n = gprs[rn] + immediate;
+    cpu.mmu.store16(n, gprs[rd]);
+    cpu.mmu.wait(gprs[cpu.PC]);
+    cpu.mmu.wait(n);
+  };
+};
+ARMCoreThumb.prototype.constructSTRH2 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.store16(gprs[rn] + gprs[rm], gprs[rd]);
+    cpu.mmu.wait(gprs[cpu.PC]);
+    cpu.mmu.wait(gprs[rn] + gprs[rm]);
+  };
+};
+ARMCoreThumb.prototype.constructSUB1 = function(rd, rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = gprs[rn] - immediate;
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = gprs[rn] >>> 0 >= immediate;
+    cpu.cpsrV = gprs[rn] >> 31 && (gprs[rn] ^ d) >> 31;
+    gprs[rd] = d;
+  };
+};
+ARMCoreThumb.prototype.constructSUB2 = function(rn, immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = gprs[rn] - immediate;
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = gprs[rn] >>> 0 >= immediate;
+    cpu.cpsrV = gprs[rn] >> 31 && (gprs[rn] ^ d) >> 31;
+    gprs[rn] = d;
+  };
+};
+ARMCoreThumb.prototype.constructSUB3 = function(rd, rn, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var d = gprs[rn] - gprs[rm];
+    cpu.cpsrN = d >> 31;
+    cpu.cpsrZ = !(d & 4294967295);
+    cpu.cpsrC = gprs[rn] >>> 0 >= gprs[rm] >>> 0;
+    cpu.cpsrV = gprs[rn] >> 31 != gprs[rm] >> 31 && gprs[rn] >> 31 != d >> 31;
+    gprs[rd] = d;
+  };
+};
+ARMCoreThumb.prototype.constructSWI = function(immediate) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.irq.swi(immediate);
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+  };
+};
+ARMCoreThumb.prototype.constructTST = function(rd, rm) {
+  var cpu = this.cpu;
+  var gprs = cpu.gprs;
+  return function() {
+    cpu.mmu.waitPrefetch(gprs[cpu.PC]);
+    var aluOut = gprs[rd] & gprs[rm];
+    cpu.cpsrN = aluOut >> 31;
+    cpu.cpsrZ = !(aluOut & 4294967295);
+  };
+};
+
+// vendor/gbajs/core.js
+function ARMCore() {
+  this.SP = 13;
+  this.LR = 14;
+  this.PC = 15;
+  this.MODE_ARM = 0;
+  this.MODE_THUMB = 1;
+  this.MODE_USER = 16;
+  this.MODE_FIQ = 17;
+  this.MODE_IRQ = 18;
+  this.MODE_SUPERVISOR = 19;
+  this.MODE_ABORT = 23;
+  this.MODE_UNDEFINED = 27;
+  this.MODE_SYSTEM = 31;
+  this.BANK_NONE = 0;
+  this.BANK_FIQ = 1;
+  this.BANK_IRQ = 2;
+  this.BANK_SUPERVISOR = 3;
+  this.BANK_ABORT = 4;
+  this.BANK_UNDEFINED = 5;
+  this.UNALLOC_MASK = 268435200;
+  this.USER_MASK = 4026531840;
+  this.PRIV_MASK = 207;
+  this.STATE_MASK = 32;
+  this.WORD_SIZE_ARM = 4;
+  this.WORD_SIZE_THUMB = 2;
+  this.BASE_RESET = 0;
+  this.BASE_UNDEF = 4;
+  this.BASE_SWI = 8;
+  this.BASE_PABT = 12;
+  this.BASE_DABT = 16;
+  this.BASE_IRQ = 24;
+  this.BASE_FIQ = 28;
+  this.armCompiler = new ARMCoreArm(this);
+  this.thumbCompiler = new ARMCoreThumb(this);
+  this.generateConds();
+  this.gprs = new Int32Array(16);
+}
+ARMCore.prototype.resetCPU = function(startOffset) {
+  for (var i = 0; i < this.PC; ++i) {
+    this.gprs[i] = 0;
+  }
+  this.gprs[this.PC] = startOffset + this.WORD_SIZE_ARM;
+  this.loadInstruction = this.loadInstructionArm;
+  this.execMode = this.MODE_ARM;
+  this.instructionWidth = this.WORD_SIZE_ARM;
+  this.mode = this.MODE_SYSTEM;
+  this.cpsrI = false;
+  this.cpsrF = false;
+  this.cpsrV = false;
+  this.cpsrC = false;
+  this.cpsrZ = false;
+  this.cpsrN = false;
+  this.bankedRegisters = [
+    new Int32Array(7),
+    new Int32Array(7),
+    new Int32Array(2),
+    new Int32Array(2),
+    new Int32Array(2),
+    new Int32Array(2)
+  ];
+  this.spsr = 0;
+  this.bankedSPSRs = new Int32Array(6);
+  this.cycles = 0;
+  this.shifterOperand = 0;
+  this.shifterCarryOut = 0;
+  this.page = null;
+  this.pageId = 0;
+  this.pageRegion = -1;
+  this.instruction = null;
+  this.irq.clear();
+  var gprs = this.gprs;
+  var mmu = this.mmu;
+  this.step = function() {
+    var instruction = this.instruction || (this.instruction = this.loadInstruction(gprs[this.PC] - this.instructionWidth));
+    gprs[this.PC] += this.instructionWidth;
+    this.conditionPassed = true;
+    instruction();
+    if (!instruction.writesPC) {
+      if (this.instruction != null) {
+        if (instruction.next == null || instruction.next.page.invalid) {
+          instruction.next = this.loadInstruction(gprs[this.PC] - this.instructionWidth);
+        }
+        this.instruction = instruction.next;
+      }
+    } else {
+      if (this.conditionPassed) {
+        var pc = gprs[this.PC] &= 4294967294;
+        if (this.execMode == this.MODE_ARM) {
+          mmu.wait32(pc);
+          mmu.waitPrefetch32(pc);
+        } else {
+          mmu.wait(pc);
+          mmu.waitPrefetch(pc);
+        }
+        gprs[this.PC] += this.instructionWidth;
+        if (!instruction.fixedJump) {
+          this.instruction = null;
+        } else if (this.instruction != null) {
+          if (instruction.next == null || instruction.next.page.invalid) {
+            instruction.next = this.loadInstruction(gprs[this.PC] - this.instructionWidth);
+          }
+          this.instruction = instruction.next;
+        }
+      } else {
+        this.instruction = null;
+      }
+    }
+    this.irq.updateTimers();
+  };
+};
+ARMCore.prototype.freeze = function() {
+  return {
+    "gprs": [
+      this.gprs[0],
+      this.gprs[1],
+      this.gprs[2],
+      this.gprs[3],
+      this.gprs[4],
+      this.gprs[5],
+      this.gprs[6],
+      this.gprs[7],
+      this.gprs[8],
+      this.gprs[9],
+      this.gprs[10],
+      this.gprs[11],
+      this.gprs[12],
+      this.gprs[13],
+      this.gprs[14],
+      this.gprs[15]
+    ],
+    "mode": this.mode,
+    "cpsrI": this.cpsrI,
+    "cpsrF": this.cpsrF,
+    "cpsrV": this.cpsrV,
+    "cpsrC": this.cpsrC,
+    "cpsrZ": this.cpsrZ,
+    "cpsrN": this.cpsrN,
+    "bankedRegisters": [
+      [
+        this.bankedRegisters[0][0],
+        this.bankedRegisters[0][1],
+        this.bankedRegisters[0][2],
+        this.bankedRegisters[0][3],
+        this.bankedRegisters[0][4],
+        this.bankedRegisters[0][5],
+        this.bankedRegisters[0][6]
+      ],
+      [
+        this.bankedRegisters[1][0],
+        this.bankedRegisters[1][1],
+        this.bankedRegisters[1][2],
+        this.bankedRegisters[1][3],
+        this.bankedRegisters[1][4],
+        this.bankedRegisters[1][5],
+        this.bankedRegisters[1][6]
+      ],
+      [
+        this.bankedRegisters[2][0],
+        this.bankedRegisters[2][1]
+      ],
+      [
+        this.bankedRegisters[3][0],
+        this.bankedRegisters[3][1]
+      ],
+      [
+        this.bankedRegisters[4][0],
+        this.bankedRegisters[4][1]
+      ],
+      [
+        this.bankedRegisters[5][0],
+        this.bankedRegisters[5][1]
+      ]
+    ],
+    "spsr": this.spsr,
+    "bankedSPSRs": [
+      this.bankedSPSRs[0],
+      this.bankedSPSRs[1],
+      this.bankedSPSRs[2],
+      this.bankedSPSRs[3],
+      this.bankedSPSRs[4],
+      this.bankedSPSRs[5]
+    ],
+    "cycles": this.cycles
+  };
+};
+ARMCore.prototype.defrost = function(frost) {
+  this.instruction = null;
+  this.page = null;
+  this.pageId = 0;
+  this.pageRegion = -1;
+  this.gprs[0] = frost.gprs[0];
+  this.gprs[1] = frost.gprs[1];
+  this.gprs[2] = frost.gprs[2];
+  this.gprs[3] = frost.gprs[3];
+  this.gprs[4] = frost.gprs[4];
+  this.gprs[5] = frost.gprs[5];
+  this.gprs[6] = frost.gprs[6];
+  this.gprs[7] = frost.gprs[7];
+  this.gprs[8] = frost.gprs[8];
+  this.gprs[9] = frost.gprs[9];
+  this.gprs[10] = frost.gprs[10];
+  this.gprs[11] = frost.gprs[11];
+  this.gprs[12] = frost.gprs[12];
+  this.gprs[13] = frost.gprs[13];
+  this.gprs[14] = frost.gprs[14];
+  this.gprs[15] = frost.gprs[15];
+  this.mode = frost.mode;
+  this.cpsrI = frost.cpsrI;
+  this.cpsrF = frost.cpsrF;
+  this.cpsrV = frost.cpsrV;
+  this.cpsrC = frost.cpsrC;
+  this.cpsrZ = frost.cpsrZ;
+  this.cpsrN = frost.cpsrN;
+  this.bankedRegisters[0][0] = frost.bankedRegisters[0][0];
+  this.bankedRegisters[0][1] = frost.bankedRegisters[0][1];
+  this.bankedRegisters[0][2] = frost.bankedRegisters[0][2];
+  this.bankedRegisters[0][3] = frost.bankedRegisters[0][3];
+  this.bankedRegisters[0][4] = frost.bankedRegisters[0][4];
+  this.bankedRegisters[0][5] = frost.bankedRegisters[0][5];
+  this.bankedRegisters[0][6] = frost.bankedRegisters[0][6];
+  this.bankedRegisters[1][0] = frost.bankedRegisters[1][0];
+  this.bankedRegisters[1][1] = frost.bankedRegisters[1][1];
+  this.bankedRegisters[1][2] = frost.bankedRegisters[1][2];
+  this.bankedRegisters[1][3] = frost.bankedRegisters[1][3];
+  this.bankedRegisters[1][4] = frost.bankedRegisters[1][4];
+  this.bankedRegisters[1][5] = frost.bankedRegisters[1][5];
+  this.bankedRegisters[1][6] = frost.bankedRegisters[1][6];
+  this.bankedRegisters[2][0] = frost.bankedRegisters[2][0];
+  this.bankedRegisters[2][1] = frost.bankedRegisters[2][1];
+  this.bankedRegisters[3][0] = frost.bankedRegisters[3][0];
+  this.bankedRegisters[3][1] = frost.bankedRegisters[3][1];
+  this.bankedRegisters[4][0] = frost.bankedRegisters[4][0];
+  this.bankedRegisters[4][1] = frost.bankedRegisters[4][1];
+  this.bankedRegisters[5][0] = frost.bankedRegisters[5][0];
+  this.bankedRegisters[5][1] = frost.bankedRegisters[5][1];
+  this.spsr = frost.spsr;
+  this.bankedSPSRs[0] = frost.bankedSPSRs[0];
+  this.bankedSPSRs[1] = frost.bankedSPSRs[1];
+  this.bankedSPSRs[2] = frost.bankedSPSRs[2];
+  this.bankedSPSRs[3] = frost.bankedSPSRs[3];
+  this.bankedSPSRs[4] = frost.bankedSPSRs[4];
+  this.bankedSPSRs[5] = frost.bankedSPSRs[5];
+  this.cycles = frost.cycles;
+};
+ARMCore.prototype.fetchPage = function(address) {
+  var region = address >> this.mmu.BASE_OFFSET;
+  var pageId = this.mmu.addressToPage(region, address & this.mmu.OFFSET_MASK);
+  if (region == this.pageRegion) {
+    if (pageId == this.pageId && !this.page.invalid) {
+      return;
+    }
+    this.pageId = pageId;
+  } else {
+    this.pageMask = this.mmu.memory[region].PAGE_MASK;
+    this.pageRegion = region;
+    this.pageId = pageId;
+  }
+  this.page = this.mmu.accessPage(region, pageId);
+};
+ARMCore.prototype.loadInstructionArm = function(address) {
+  var next = null;
+  this.fetchPage(address);
+  var offset = (address & this.pageMask) >> 2;
+  next = this.page.arm[offset];
+  if (next) {
+    return next;
+  }
+  var instruction = this.mmu.load32(address) >>> 0;
+  next = this.compileArm(instruction);
+  next.next = null;
+  next.page = this.page;
+  next.address = address;
+  next.opcode = instruction;
+  this.page.arm[offset] = next;
+  return next;
+};
+ARMCore.prototype.loadInstructionThumb = function(address) {
+  var next = null;
+  this.fetchPage(address);
+  var offset = (address & this.pageMask) >> 1;
+  next = this.page.thumb[offset];
+  if (next) {
+    return next;
+  }
+  var instruction = this.mmu.load16(address);
+  next = this.compileThumb(instruction);
+  next.next = null;
+  next.page = this.page;
+  next.address = address;
+  next.opcode = instruction;
+  this.page.thumb[offset] = next;
+  return next;
+};
+ARMCore.prototype.selectBank = function(mode) {
+  switch (mode) {
+    case this.MODE_USER:
+    case this.MODE_SYSTEM:
+      return this.BANK_NONE;
+    case this.MODE_FIQ:
+      return this.BANK_FIQ;
+    case this.MODE_IRQ:
+      return this.BANK_IRQ;
+    case this.MODE_SUPERVISOR:
+      return this.BANK_SUPERVISOR;
+    case this.MODE_ABORT:
+      return this.BANK_ABORT;
+    case this.MODE_UNDEFINED:
+      return this.BANK_UNDEFINED;
+    default:
+      throw "Invalid user mode passed to selectBank";
+  }
+};
+ARMCore.prototype.switchExecMode = function(newMode) {
+  if (this.execMode != newMode) {
+    this.execMode = newMode;
+    if (newMode == this.MODE_ARM) {
+      this.instructionWidth = this.WORD_SIZE_ARM;
+      this.loadInstruction = this.loadInstructionArm;
+    } else {
+      this.instructionWidth = this.WORD_SIZE_THUMB;
+      this.loadInstruction = this.loadInstructionThumb;
+    }
+  }
+};
+ARMCore.prototype.switchMode = function(newMode) {
+  if (newMode == this.mode) {
+    return;
+  }
+  if (newMode != this.MODE_USER || newMode != this.MODE_SYSTEM) {
+    var newBank = this.selectBank(newMode);
+    var oldBank = this.selectBank(this.mode);
+    if (newBank != oldBank) {
+      if (newMode == this.MODE_FIQ || this.mode == this.MODE_FIQ) {
+        var oldFiqBank = (oldBank == this.BANK_FIQ) + 0;
+        var newFiqBank = (newBank == this.BANK_FIQ) + 0;
+        this.bankedRegisters[oldFiqBank][2] = this.gprs[8];
+        this.bankedRegisters[oldFiqBank][3] = this.gprs[9];
+        this.bankedRegisters[oldFiqBank][4] = this.gprs[10];
+        this.bankedRegisters[oldFiqBank][5] = this.gprs[11];
+        this.bankedRegisters[oldFiqBank][6] = this.gprs[12];
+        this.gprs[8] = this.bankedRegisters[newFiqBank][2];
+        this.gprs[9] = this.bankedRegisters[newFiqBank][3];
+        this.gprs[10] = this.bankedRegisters[newFiqBank][4];
+        this.gprs[11] = this.bankedRegisters[newFiqBank][5];
+        this.gprs[12] = this.bankedRegisters[newFiqBank][6];
+      }
+      this.bankedRegisters[oldBank][0] = this.gprs[this.SP];
+      this.bankedRegisters[oldBank][1] = this.gprs[this.LR];
+      this.gprs[this.SP] = this.bankedRegisters[newBank][0];
+      this.gprs[this.LR] = this.bankedRegisters[newBank][1];
+      this.bankedSPSRs[oldBank] = this.spsr;
+      this.spsr = this.bankedSPSRs[newBank];
+    }
+  }
+  this.mode = newMode;
+};
+ARMCore.prototype.packCPSR = function() {
+  return this.mode | !!this.execMode << 5 | !!this.cpsrF << 6 | !!this.cpsrI << 7 | !!this.cpsrN << 31 | !!this.cpsrZ << 30 | !!this.cpsrC << 29 | !!this.cpsrV << 28;
+};
+ARMCore.prototype.unpackCPSR = function(spsr) {
+  this.switchMode(spsr & 31);
+  this.switchExecMode(!!(spsr & 32));
+  this.cpsrF = spsr & 64;
+  this.cpsrI = spsr & 128;
+  this.cpsrN = spsr & 2147483648;
+  this.cpsrZ = spsr & 1073741824;
+  this.cpsrC = spsr & 536870912;
+  this.cpsrV = spsr & 268435456;
+  this.irq.testIRQ();
+};
+ARMCore.prototype.hasSPSR = function() {
+  return this.mode != this.MODE_SYSTEM && this.mode != this.MODE_USER;
+};
+ARMCore.prototype.raiseIRQ = function() {
+  if (this.cpsrI) {
+    return;
+  }
+  var cpsr = this.packCPSR();
+  var instructionWidth = this.instructionWidth;
+  this.switchMode(this.MODE_IRQ);
+  this.spsr = cpsr;
+  this.gprs[this.LR] = this.gprs[this.PC] - instructionWidth + 4;
+  this.gprs[this.PC] = this.BASE_IRQ + this.WORD_SIZE_ARM;
+  this.instruction = null;
+  this.switchExecMode(this.MODE_ARM);
+  this.cpsrI = true;
+};
+ARMCore.prototype.raiseTrap = function() {
+  var cpsr = this.packCPSR();
+  var instructionWidth = this.instructionWidth;
+  this.switchMode(this.MODE_SUPERVISOR);
+  this.spsr = cpsr;
+  this.gprs[this.LR] = this.gprs[this.PC] - instructionWidth;
+  this.gprs[this.PC] = this.BASE_SWI + this.WORD_SIZE_ARM;
+  this.instruction = null;
+  this.switchExecMode(this.MODE_ARM);
+  this.cpsrI = true;
+};
+ARMCore.prototype.badOp = function(instruction) {
+  var func = function() {
+    throw "Illegal instruction: 0x" + instruction.toString(16);
+  };
+  func.writesPC = true;
+  func.fixedJump = false;
+  return func;
+};
+ARMCore.prototype.generateConds = function() {
+  var cpu = this;
+  this.conds = [
+    // EQ
+    function() {
+      return cpu.conditionPassed = cpu.cpsrZ;
+    },
+    // NE
+    function() {
+      return cpu.conditionPassed = !cpu.cpsrZ;
+    },
+    // CS
+    function() {
+      return cpu.conditionPassed = cpu.cpsrC;
+    },
+    // CC
+    function() {
+      return cpu.conditionPassed = !cpu.cpsrC;
+    },
+    // MI
+    function() {
+      return cpu.conditionPassed = cpu.cpsrN;
+    },
+    // PL
+    function() {
+      return cpu.conditionPassed = !cpu.cpsrN;
+    },
+    // VS
+    function() {
+      return cpu.conditionPassed = cpu.cpsrV;
+    },
+    // VC
+    function() {
+      return cpu.conditionPassed = !cpu.cpsrV;
+    },
+    // HI
+    function() {
+      return cpu.conditionPassed = cpu.cpsrC && !cpu.cpsrZ;
+    },
+    // LS
+    function() {
+      return cpu.conditionPassed = !cpu.cpsrC || cpu.cpsrZ;
+    },
+    // GE
+    function() {
+      return cpu.conditionPassed = !cpu.cpsrN == !cpu.cpsrV;
+    },
+    // LT
+    function() {
+      return cpu.conditionPassed = !cpu.cpsrN != !cpu.cpsrV;
+    },
+    // GT
+    function() {
+      return cpu.conditionPassed = !cpu.cpsrZ && !cpu.cpsrN == !cpu.cpsrV;
+    },
+    // LE
+    function() {
+      return cpu.conditionPassed = cpu.cpsrZ || !cpu.cpsrN != !cpu.cpsrV;
+    },
+    // AL
+    null,
+    null
+  ];
+};
+ARMCore.prototype.barrelShiftImmediate = function(shiftType, immediate, rm) {
+  var cpu = this;
+  var gprs = this.gprs;
+  var shiftOp = this.badOp;
+  switch (shiftType) {
+    case 0:
+      if (immediate) {
+        shiftOp = function() {
+          cpu.shifterOperand = gprs[rm] << immediate;
+          cpu.shifterCarryOut = gprs[rm] & 1 << 32 - immediate;
+        };
+      } else {
+        shiftOp = function() {
+          cpu.shifterOperand = gprs[rm];
+          cpu.shifterCarryOut = cpu.cpsrC;
+        };
+      }
+      break;
+    case 32:
+      if (immediate) {
+        shiftOp = function() {
+          cpu.shifterOperand = gprs[rm] >>> immediate;
+          cpu.shifterCarryOut = gprs[rm] & 1 << immediate - 1;
+        };
+      } else {
+        shiftOp = function() {
+          cpu.shifterOperand = 0;
+          cpu.shifterCarryOut = gprs[rm] & 2147483648;
+        };
+      }
+      break;
+    case 64:
+      if (immediate) {
+        shiftOp = function() {
+          cpu.shifterOperand = gprs[rm] >> immediate;
+          cpu.shifterCarryOut = gprs[rm] & 1 << immediate - 1;
+        };
+      } else {
+        shiftOp = function() {
+          cpu.shifterCarryOut = gprs[rm] & 2147483648;
+          if (cpu.shifterCarryOut) {
+            cpu.shifterOperand = 4294967295;
+          } else {
+            cpu.shifterOperand = 0;
+          }
+        };
+      }
+      break;
+    case 96:
+      if (immediate) {
+        shiftOp = function() {
+          cpu.shifterOperand = gprs[rm] >>> immediate | gprs[rm] << 32 - immediate;
+          cpu.shifterCarryOut = gprs[rm] & 1 << immediate - 1;
+        };
+      } else {
+        shiftOp = function() {
+          cpu.shifterOperand = !!cpu.cpsrC << 31 | gprs[rm] >>> 1;
+          cpu.shifterCarryOut = gprs[rm] & 1;
+        };
+      }
+      break;
+  }
+  return shiftOp;
+};
+ARMCore.prototype.compileArm = function(instruction) {
+  var op = this.badOp(instruction);
+  var i = instruction & 234881024;
+  var cpu = this;
+  var gprs = this.gprs;
+  var condOp = this.conds[(instruction & 4026531840) >>> 28];
+  if ((instruction & 268435440) == 19922704) {
+    var rm = instruction & 15;
+    op = this.armCompiler.constructBX(rm, condOp);
+    op.writesPC = true;
+    op.fixedJump = false;
+  } else if (!(instruction & 201326592) && (i == 33554432 || (instruction & 144) != 144)) {
+    var opcode = instruction & 31457280;
+    var s = instruction & 1048576;
+    var shiftsRs = false;
+    if ((opcode & 25165824) == 16777216 && !s) {
+      var r = instruction & 4194304;
+      if ((instruction & 11595776) == 2158592) {
+        var rm = instruction & 15;
+        var immediate = instruction & 255;
+        var rotateImm = (instruction & 3840) >> 7;
+        immediate = immediate >>> rotateImm | immediate << 32 - rotateImm;
+        op = this.armCompiler.constructMSR(rm, r, instruction, immediate, condOp);
+        op.writesPC = false;
+      } else if ((instruction & 12517376) == 983040) {
+        var rd = (instruction & 61440) >> 12;
+        op = this.armCompiler.constructMRS(rd, r, condOp);
+        op.writesPC = rd == this.PC;
+      }
+    } else {
+      var rn = (instruction & 983040) >> 16;
+      var rd = (instruction & 61440) >> 12;
+      var shiftType = instruction & 96;
+      var rm = instruction & 15;
+      var shiftOp = function() {
+        throw "BUG: invalid barrel shifter";
+      };
+      if (instruction & 33554432) {
+        var immediate = instruction & 255;
+        var rotate = (instruction & 3840) >> 7;
+        if (!rotate) {
+          shiftOp = this.armCompiler.constructAddressingMode1Immediate(immediate);
+        } else {
+          shiftOp = this.armCompiler.constructAddressingMode1ImmediateRotate(immediate, rotate);
+        }
+      } else if (instruction & 16) {
+        var rs = (instruction & 3840) >> 8;
+        shiftsRs = true;
+        switch (shiftType) {
+          case 0:
+            shiftOp = this.armCompiler.constructAddressingMode1LSL(rs, rm);
+            break;
+          case 32:
+            shiftOp = this.armCompiler.constructAddressingMode1LSR(rs, rm);
+            break;
+          case 64:
+            shiftOp = this.armCompiler.constructAddressingMode1ASR(rs, rm);
+            break;
+          case 96:
+            shiftOp = this.armCompiler.constructAddressingMode1ROR(rs, rm);
+            break;
+        }
+      } else {
+        var immediate = (instruction & 3968) >> 7;
+        shiftOp = this.barrelShiftImmediate(shiftType, immediate, rm);
+      }
+      switch (opcode) {
+        case 0:
+          if (s) {
+            op = this.armCompiler.constructANDS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructAND(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 2097152:
+          if (s) {
+            op = this.armCompiler.constructEORS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructEOR(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 4194304:
+          if (s) {
+            op = this.armCompiler.constructSUBS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructSUB(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 6291456:
+          if (s) {
+            op = this.armCompiler.constructRSBS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructRSB(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 8388608:
+          if (s) {
+            op = this.armCompiler.constructADDS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructADD(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 10485760:
+          if (s) {
+            op = this.armCompiler.constructADCS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructADC(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 12582912:
+          if (s) {
+            op = this.armCompiler.constructSBCS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructSBC(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 14680064:
+          if (s) {
+            op = this.armCompiler.constructRSCS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructRSC(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 16777216:
+          op = this.armCompiler.constructTST(rd, rn, shiftOp, condOp);
+          break;
+        case 18874368:
+          op = this.armCompiler.constructTEQ(rd, rn, shiftOp, condOp);
+          break;
+        case 20971520:
+          op = this.armCompiler.constructCMP(rd, rn, shiftOp, condOp);
+          break;
+        case 23068672:
+          op = this.armCompiler.constructCMN(rd, rn, shiftOp, condOp);
+          break;
+        case 25165824:
+          if (s) {
+            op = this.armCompiler.constructORRS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructORR(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 27262976:
+          if (s) {
+            op = this.armCompiler.constructMOVS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructMOV(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 29360128:
+          if (s) {
+            op = this.armCompiler.constructBICS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructBIC(rd, rn, shiftOp, condOp);
+          }
+          break;
+        case 31457280:
+          if (s) {
+            op = this.armCompiler.constructMVNS(rd, rn, shiftOp, condOp);
+          } else {
+            op = this.armCompiler.constructMVN(rd, rn, shiftOp, condOp);
+          }
+          break;
+      }
+      op.writesPC = rd == this.PC;
+    }
+  } else if ((instruction & 263196656) == 16777360) {
+    var rm = instruction & 15;
+    var rd = instruction >> 12 & 15;
+    var rn = instruction >> 16 & 15;
+    if (instruction & 4194304) {
+      op = this.armCompiler.constructSWPB(rd, rn, rm, condOp);
+    } else {
+      op = this.armCompiler.constructSWP(rd, rn, rm, condOp);
+    }
+    op.writesPC = rd == this.PC;
+  } else {
+    switch (i) {
+      case 0:
+        if ((instruction & 16777456) == 144) {
+          var rd = (instruction & 983040) >> 16;
+          var rn = (instruction & 61440) >> 12;
+          var rs = (instruction & 3840) >> 8;
+          var rm = instruction & 15;
+          switch (instruction & 15728640) {
+            case 0:
+              op = this.armCompiler.constructMUL(rd, rs, rm, condOp);
+              break;
+            case 1048576:
+              op = this.armCompiler.constructMULS(rd, rs, rm, condOp);
+              break;
+            case 2097152:
+              op = this.armCompiler.constructMLA(rd, rn, rs, rm, condOp);
+              break;
+            case 3145728:
+              op = this.armCompiler.constructMLAS(rd, rn, rs, rm, condOp);
+              break;
+            case 8388608:
+              op = this.armCompiler.constructUMULL(rd, rn, rs, rm, condOp);
+              break;
+            case 9437184:
+              op = this.armCompiler.constructUMULLS(rd, rn, rs, rm, condOp);
+              break;
+            case 10485760:
+              op = this.armCompiler.constructUMLAL(rd, rn, rs, rm, condOp);
+              break;
+            case 11534336:
+              op = this.armCompiler.constructUMLALS(rd, rn, rs, rm, condOp);
+              break;
+            case 12582912:
+              op = this.armCompiler.constructSMULL(rd, rn, rs, rm, condOp);
+              break;
+            case 13631488:
+              op = this.armCompiler.constructSMULLS(rd, rn, rs, rm, condOp);
+              break;
+            case 14680064:
+              op = this.armCompiler.constructSMLAL(rd, rn, rs, rm, condOp);
+              break;
+            case 15728640:
+              op = this.armCompiler.constructSMLALS(rd, rn, rs, rm, condOp);
+              break;
+          }
+          op.writesPC = rd == this.PC;
+        } else {
+          var load = instruction & 1048576;
+          var rd = (instruction & 61440) >> 12;
+          var hiOffset = (instruction & 3840) >> 4;
+          var loOffset = rm = instruction & 15;
+          var h = instruction & 32;
+          var s = instruction & 64;
+          var w = instruction & 2097152;
+          var i = instruction & 4194304;
+          var address;
+          if (i) {
+            var immediate = loOffset | hiOffset;
+            address = this.armCompiler.constructAddressingMode23Immediate(instruction, immediate, condOp);
+          } else {
+            address = this.armCompiler.constructAddressingMode23Register(instruction, rm, condOp);
+          }
+          address.writesPC = !!w && rn == this.PC;
+          if ((instruction & 144) == 144) {
+            if (load) {
+              if (h) {
+                if (s) {
+                  op = this.armCompiler.constructLDRSH(rd, address, condOp);
+                } else {
+                  op = this.armCompiler.constructLDRH(rd, address, condOp);
+                }
+              } else {
+                if (s) {
+                  op = this.armCompiler.constructLDRSB(rd, address, condOp);
+                }
+              }
+            } else if (!s && h) {
+              op = this.armCompiler.constructSTRH(rd, address, condOp);
+            }
+          }
+          op.writesPC = rd == this.PC || address.writesPC;
+        }
+        break;
+      case 67108864:
+      case 100663296:
+        var rd = (instruction & 61440) >> 12;
+        var load = instruction & 1048576;
+        var b = instruction & 4194304;
+        var i = instruction & 33554432;
+        var address = function() {
+          throw "Unimplemented memory access: 0x" + instruction.toString(16);
+        };
+        if (~instruction & 16777216) {
+          instruction &= 4292870143;
+        }
+        if (i) {
+          var rm = instruction & 15;
+          var shiftType = instruction & 96;
+          var shiftImmediate = (instruction & 3968) >> 7;
+          if (shiftType || shiftImmediate) {
+            var shiftOp = this.barrelShiftImmediate(shiftType, shiftImmediate, rm);
+            address = this.armCompiler.constructAddressingMode2RegisterShifted(instruction, shiftOp, condOp);
+          } else {
+            address = this.armCompiler.constructAddressingMode23Register(instruction, rm, condOp);
+          }
+        } else {
+          var offset = instruction & 4095;
+          address = this.armCompiler.constructAddressingMode23Immediate(instruction, offset, condOp);
+        }
+        if (load) {
+          if (b) {
+            op = this.armCompiler.constructLDRB(rd, address, condOp);
+          } else {
+            op = this.armCompiler.constructLDR(rd, address, condOp);
+          }
+        } else {
+          if (b) {
+            op = this.armCompiler.constructSTRB(rd, address, condOp);
+          } else {
+            op = this.armCompiler.constructSTR(rd, address, condOp);
+          }
+        }
+        op.writesPC = rd == this.PC || address.writesPC;
+        break;
+      case 134217728:
+        var load = instruction & 1048576;
+        var w = instruction & 2097152;
+        var user = instruction & 4194304;
+        var u = instruction & 8388608;
+        var p = instruction & 16777216;
+        var rs = instruction & 65535;
+        var rn = (instruction & 983040) >> 16;
+        var address;
+        var immediate = 0;
+        var offset = 0;
+        var overlap = false;
+        if (u) {
+          if (p) {
+            immediate = 4;
+          }
+          for (var m = 1, i = 0; i < 16; m <<= 1, ++i) {
+            if (rs & m) {
+              if (w && i == rn && !offset) {
+                rs &= ~m;
+                immediate += 4;
+                overlap = true;
+              }
+              offset += 4;
+            }
+          }
+        } else {
+          if (!p) {
+            immediate = 4;
+          }
+          for (var m = 1, i = 0; i < 16; m <<= 1, ++i) {
+            if (rs & m) {
+              if (w && i == rn && !offset) {
+                rs &= ~m;
+                immediate += 4;
+                overlap = true;
+              }
+              immediate -= 4;
+              offset -= 4;
+            }
+          }
+        }
+        if (w) {
+          address = this.armCompiler.constructAddressingMode4Writeback(immediate, offset, rn, overlap);
+        } else {
+          address = this.armCompiler.constructAddressingMode4(immediate, rn);
+        }
+        if (load) {
+          if (user) {
+            op = this.armCompiler.constructLDMS(rs, address, condOp);
+          } else {
+            op = this.armCompiler.constructLDM(rs, address, condOp);
+          }
+          op.writesPC = !!(rs & 1 << 15);
+        } else {
+          if (user) {
+            op = this.armCompiler.constructSTMS(rs, address, condOp);
+          } else {
+            op = this.armCompiler.constructSTM(rs, address, condOp);
+          }
+          op.writesPC = false;
+        }
+        break;
+      case 167772160:
+        var immediate = instruction & 16777215;
+        if (immediate & 8388608) {
+          immediate |= 4278190080;
+        }
+        immediate <<= 2;
+        var link = instruction & 16777216;
+        if (link) {
+          op = this.armCompiler.constructBL(immediate, condOp);
+        } else {
+          op = this.armCompiler.constructB(immediate, condOp);
+        }
+        op.writesPC = true;
+        op.fixedJump = true;
+        break;
+      case 201326592:
+        break;
+      case 234881024:
+        if ((instruction & 251658240) == 251658240) {
+          var immediate = instruction & 16777215;
+          op = this.armCompiler.constructSWI(immediate, condOp);
+          op.writesPC = false;
+        }
+        break;
+      default:
+        throw "Bad opcode: 0x" + instruction.toString(16);
+    }
+  }
+  op.execMode = this.MODE_ARM;
+  op.fixedJump = op.fixedJump || false;
+  return op;
+};
+ARMCore.prototype.compileThumb = function(instruction) {
+  var op = this.badOp(instruction & 65535);
+  var cpu = this;
+  var gprs = this.gprs;
+  if ((instruction & 64512) == 16384) {
+    var rm = (instruction & 56) >> 3;
+    var rd = instruction & 7;
+    switch (instruction & 960) {
+      case 0:
+        op = this.thumbCompiler.constructAND(rd, rm);
+        break;
+      case 64:
+        op = this.thumbCompiler.constructEOR(rd, rm);
+        break;
+      case 128:
+        op = this.thumbCompiler.constructLSL2(rd, rm);
+        break;
+      case 192:
+        op = this.thumbCompiler.constructLSR2(rd, rm);
+        break;
+      case 256:
+        op = this.thumbCompiler.constructASR2(rd, rm);
+        break;
+      case 320:
+        op = this.thumbCompiler.constructADC(rd, rm);
+        break;
+      case 384:
+        op = this.thumbCompiler.constructSBC(rd, rm);
+        break;
+      case 448:
+        op = this.thumbCompiler.constructROR(rd, rm);
+        break;
+      case 512:
+        op = this.thumbCompiler.constructTST(rd, rm);
+        break;
+      case 576:
+        op = this.thumbCompiler.constructNEG(rd, rm);
+        break;
+      case 640:
+        op = this.thumbCompiler.constructCMP2(rd, rm);
+        break;
+      case 704:
+        op = this.thumbCompiler.constructCMN(rd, rm);
+        break;
+      case 768:
+        op = this.thumbCompiler.constructORR(rd, rm);
+        break;
+      case 832:
+        op = this.thumbCompiler.constructMUL(rd, rm);
+        break;
+      case 896:
+        op = this.thumbCompiler.constructBIC(rd, rm);
+        break;
+      case 960:
+        op = this.thumbCompiler.constructMVN(rd, rm);
+        break;
+    }
+    op.writesPC = false;
+  } else if ((instruction & 64512) == 17408) {
+    var rm = (instruction & 120) >> 3;
+    var rn = instruction & 7;
+    var h1 = instruction & 128;
+    var rd = rn | h1 >> 4;
+    switch (instruction & 768) {
+      case 0:
+        op = this.thumbCompiler.constructADD4(rd, rm);
+        op.writesPC = rd == this.PC;
+        break;
+      case 256:
+        op = this.thumbCompiler.constructCMP3(rd, rm);
+        op.writesPC = false;
+        break;
+      case 512:
+        op = this.thumbCompiler.constructMOV3(rd, rm);
+        op.writesPC = rd == this.PC;
+        break;
+      case 768:
+        op = this.thumbCompiler.constructBX(rd, rm);
+        op.writesPC = true;
+        op.fixedJump = false;
+        break;
+    }
+  } else if ((instruction & 63488) == 6144) {
+    var rm = (instruction & 448) >> 6;
+    var rn = (instruction & 56) >> 3;
+    var rd = instruction & 7;
+    switch (instruction & 1536) {
+      case 0:
+        op = this.thumbCompiler.constructADD3(rd, rn, rm);
+        break;
+      case 512:
+        op = this.thumbCompiler.constructSUB3(rd, rn, rm);
+        break;
+      case 1024:
+        var immediate = (instruction & 448) >> 6;
+        if (immediate) {
+          op = this.thumbCompiler.constructADD1(rd, rn, immediate);
+        } else {
+          op = this.thumbCompiler.constructMOV2(rd, rn, rm);
+        }
+        break;
+      case 1536:
+        var immediate = (instruction & 448) >> 6;
+        op = this.thumbCompiler.constructSUB1(rd, rn, immediate);
+        break;
+    }
+    op.writesPC = false;
+  } else if (!(instruction & 57344)) {
+    var rd = instruction & 7;
+    var rm = (instruction & 56) >> 3;
+    var immediate = (instruction & 1984) >> 6;
+    switch (instruction & 6144) {
+      case 0:
+        op = this.thumbCompiler.constructLSL1(rd, rm, immediate);
+        break;
+      case 2048:
+        op = this.thumbCompiler.constructLSR1(rd, rm, immediate);
+        break;
+      case 4096:
+        op = this.thumbCompiler.constructASR1(rd, rm, immediate);
+        break;
+      case 6144:
+        break;
+    }
+    op.writesPC = false;
+  } else if ((instruction & 57344) == 8192) {
+    var immediate = instruction & 255;
+    var rn = (instruction & 1792) >> 8;
+    switch (instruction & 6144) {
+      case 0:
+        op = this.thumbCompiler.constructMOV1(rn, immediate);
+        break;
+      case 2048:
+        op = this.thumbCompiler.constructCMP1(rn, immediate);
+        break;
+      case 4096:
+        op = this.thumbCompiler.constructADD2(rn, immediate);
+        break;
+      case 6144:
+        op = this.thumbCompiler.constructSUB2(rn, immediate);
+        break;
+    }
+    op.writesPC = false;
+  } else if ((instruction & 63488) == 18432) {
+    var rd = (instruction & 1792) >> 8;
+    var immediate = (instruction & 255) << 2;
+    op = this.thumbCompiler.constructLDR3(rd, immediate);
+    op.writesPC = false;
+  } else if ((instruction & 61440) == 20480) {
+    var rd = instruction & 7;
+    var rn = (instruction & 56) >> 3;
+    var rm = (instruction & 448) >> 6;
+    var opcode = instruction & 3584;
+    switch (opcode) {
+      case 0:
+        op = this.thumbCompiler.constructSTR2(rd, rn, rm);
+        break;
+      case 512:
+        op = this.thumbCompiler.constructSTRH2(rd, rn, rm);
+        break;
+      case 1024:
+        op = this.thumbCompiler.constructSTRB2(rd, rn, rm);
+        break;
+      case 1536:
+        op = this.thumbCompiler.constructLDRSB(rd, rn, rm);
+        break;
+      case 2048:
+        op = this.thumbCompiler.constructLDR2(rd, rn, rm);
+        break;
+      case 2560:
+        op = this.thumbCompiler.constructLDRH2(rd, rn, rm);
+        break;
+      case 3072:
+        op = this.thumbCompiler.constructLDRB2(rd, rn, rm);
+        break;
+      case 3584:
+        op = this.thumbCompiler.constructLDRSH(rd, rn, rm);
+        break;
+    }
+    op.writesPC = false;
+  } else if ((instruction & 57344) == 24576) {
+    var rd = instruction & 7;
+    var rn = (instruction & 56) >> 3;
+    var immediate = (instruction & 1984) >> 4;
+    var b = instruction & 4096;
+    if (b) {
+      immediate >>= 2;
+    }
+    var load = instruction & 2048;
+    if (load) {
+      if (b) {
+        op = this.thumbCompiler.constructLDRB1(rd, rn, immediate);
+      } else {
+        op = this.thumbCompiler.constructLDR1(rd, rn, immediate);
+      }
+    } else {
+      if (b) {
+        op = this.thumbCompiler.constructSTRB1(rd, rn, immediate);
+      } else {
+        op = this.thumbCompiler.constructSTR1(rd, rn, immediate);
+      }
+    }
+    op.writesPC = false;
+  } else if ((instruction & 62976) == 46080) {
+    var r = !!(instruction & 256);
+    var rs = instruction & 255;
+    if (instruction & 2048) {
+      op = this.thumbCompiler.constructPOP(rs, r);
+      op.writesPC = r;
+      op.fixedJump = false;
+    } else {
+      op = this.thumbCompiler.constructPUSH(rs, r);
+      op.writesPC = false;
+    }
+  } else if (instruction & 32768) {
+    switch (instruction & 28672) {
+      case 0:
+        var rd = instruction & 7;
+        var rn = (instruction & 56) >> 3;
+        var immediate = (instruction & 1984) >> 5;
+        if (instruction & 2048) {
+          op = this.thumbCompiler.constructLDRH1(rd, rn, immediate);
+        } else {
+          op = this.thumbCompiler.constructSTRH1(rd, rn, immediate);
+        }
+        op.writesPC = false;
+        break;
+      case 4096:
+        var rd = (instruction & 1792) >> 8;
+        var immediate = (instruction & 255) << 2;
+        var load = instruction & 2048;
+        if (load) {
+          op = this.thumbCompiler.constructLDR4(rd, immediate);
+        } else {
+          op = this.thumbCompiler.constructSTR3(rd, immediate);
+        }
+        op.writesPC = false;
+        break;
+      case 8192:
+        var rd = (instruction & 1792) >> 8;
+        var immediate = (instruction & 255) << 2;
+        if (instruction & 2048) {
+          op = this.thumbCompiler.constructADD6(rd, immediate);
+        } else {
+          op = this.thumbCompiler.constructADD5(rd, immediate);
+        }
+        op.writesPC = false;
+        break;
+      case 12288:
+        if (!(instruction & 3840)) {
+          var b = instruction & 128;
+          var immediate = (instruction & 127) << 2;
+          if (b) {
+            immediate = -immediate;
+          }
+          op = this.thumbCompiler.constructADD7(immediate);
+          op.writesPC = false;
+        }
+        break;
+      case 16384:
+        var rn = (instruction & 1792) >> 8;
+        var rs = instruction & 255;
+        if (instruction & 2048) {
+          op = this.thumbCompiler.constructLDMIA(rn, rs);
+        } else {
+          op = this.thumbCompiler.constructSTMIA(rn, rs);
+        }
+        op.writesPC = false;
+        break;
+      case 20480:
+        var cond = (instruction & 3840) >> 8;
+        var immediate = instruction & 255;
+        if (cond == 15) {
+          op = this.thumbCompiler.constructSWI(immediate);
+          op.writesPC = false;
+        } else {
+          if (instruction & 128) {
+            immediate |= 4294967040;
+          }
+          immediate <<= 1;
+          var condOp = this.conds[cond];
+          op = this.thumbCompiler.constructB1(immediate, condOp);
+          op.writesPC = true;
+          op.fixedJump = true;
+        }
+        break;
+      case 24576:
+      case 28672:
+        var immediate = instruction & 2047;
+        var h = instruction & 6144;
+        switch (h) {
+          case 0:
+            if (immediate & 1024) {
+              immediate |= 4294965248;
+            }
+            immediate <<= 1;
+            op = this.thumbCompiler.constructB2(immediate);
+            op.writesPC = true;
+            op.fixedJump = true;
+            break;
+          case 2048:
+            break;
+          case 4096:
+            if (immediate & 1024) {
+              immediate |= 4294966272;
+            }
+            immediate <<= 12;
+            op = this.thumbCompiler.constructBL1(immediate);
+            op.writesPC = false;
+            break;
+          case 6144:
+            op = this.thumbCompiler.constructBL2(immediate);
+            op.writesPC = true;
+            op.fixedJump = false;
+            break;
+        }
+        break;
+      default:
+        this.WARN("Undefined instruction: 0x" + instruction.toString(16));
+    }
+  } else {
+    throw "Bad opcode: 0x" + instruction.toString(16);
+  }
+  op.execMode = this.MODE_THUMB;
+  op.fixedJump = op.fixedJump || false;
+  return op;
+};
+
+// os/arm/memory.js
+var PAGE = 4096;
+var align = (n) => Math.ceil(n / PAGE) * PAGE;
+var MemoryFault = class extends Error {
+  constructor(address) {
+    super(`ARM memory fault at 0x${(address >>> 0).toString(16)}`);
+    this.errno = 14;
+  }
+};
+var Memory = class {
+  constructor(limit = 128 * 1024 * 1024) {
+    this.pages = /* @__PURE__ */ new Map();
+    this.limit = limit;
+  }
+  map(address, length, flags2 = 3, merge = false) {
+    if (!Number.isSafeInteger(address) || !Number.isSafeInteger(length) || address < 0 || length < 0 || address + length > 4294967296) throw new MemoryFault(address);
+    const start = Math.floor(address / PAGE) * PAGE, end = align(address + length);
+    let needed = 0;
+    for (let p = start; p < end; p += PAGE) if (!this.pages.has(p)) needed++;
+    if ((this.pages.size + needed) * PAGE > this.limit) throw Object.assign(new Error("ARM memory limit exceeded"), { errno: 12 });
+    for (let p = start; p < end; p += PAGE) {
+      const old = this.pages.get(p);
+      if (!old) this.pages.set(p, { bytes: new Uint8Array(PAGE), arm: [], thumb: [], invalid: false, flags: flags2 });
+      else {
+        old.flags = merge ? old.flags | flags2 : flags2;
+        this.invalidate(old);
+      }
+    }
+    return address;
+  }
+  unmap(address, length) {
+    for (let p = address; p < align(address + length); p += PAGE) {
+      const old = this.pages.get(p);
+      if (old) old.invalid = true;
+      this.pages.delete(p);
+    }
+  }
+  page(address, permission = 1) {
+    const p = this.pages.get(Math.floor((address >>> 0) / PAGE) * PAGE);
+    if (!p || !(p.flags & permission)) throw new MemoryFault(address);
+    return p;
+  }
+  invalidate(page) {
+    page.invalid = true;
+    for (const [key, p] of this.pages) if (p === page) {
+      this.pages.set(key, { ...page, arm: [], thumb: [], invalid: false });
+      break;
+    }
+  }
+  loadU8(a) {
+    return this.page(a).bytes[a & PAGE - 1];
+  }
+  load8(a) {
+    return this.loadU8(a) << 24 >> 24;
+  }
+  loadU16(a) {
+    return this.loadU8(a) | this.loadU8(a + 1) << 8;
+  }
+  load16(a) {
+    return this.loadU16(a) << 16 >> 16;
+  }
+  load32(a) {
+    const b = a & ~3, shift = (a & 3) * 8;
+    const n = this.loadU8(b) | this.loadU8(b + 1) << 8 | this.loadU8(b + 2) << 16 | this.loadU8(b + 3) << 24;
+    return n >>> shift | n << 32 - shift;
+  }
+  store8(a, value) {
+    const p = this.page(a, 2);
+    p.bytes[a & PAGE - 1] = value;
+    if (p.arm.length || p.thumb.length) this.invalidate(p);
+  }
+  store16(a, v) {
+    a &= ~1;
+    this.store8(a, v);
+    this.store8(a + 1, v >>> 8);
+  }
+  store32(a, v) {
+    a &= ~3;
+    for (let i = 0; i < 4; i++) this.store8(a + i, v >>> 8 * i);
+  }
+  write(address, bytes, force = false) {
+    for (let i = 0; i < bytes.length; ) {
+      const a = address + i, p = this.pages.get(Math.floor(a / PAGE) * PAGE);
+      if (!p || !force && !(p.flags & 2)) throw new MemoryFault(a);
+      const n = Math.min(PAGE - a % PAGE, bytes.length - i);
+      p.bytes.set(bytes.subarray(i, i + n), a % PAGE);
+      if (p.arm.length || p.thumb.length) this.invalidate(p);
+      i += n;
+    }
+  }
+  read(address, size) {
+    if (!Number.isSafeInteger(size) || size < 0 || size > 16 * 1024 * 1024 || address + size > 4294967296) throw new MemoryFault(address);
+    const out = new Uint8Array(size);
+    for (let i = 0; i < size; ) {
+      const a = address + i, p = this.page(a), n = Math.min(PAGE - a % PAGE, size - i);
+      out.set(p.bytes.subarray(a % PAGE, a % PAGE + n), i);
+      i += n;
+    }
+    return out;
+  }
+  string(address) {
+    const bytes = [];
+    for (let i = 0; i < 4096; i++) {
+      const c = this.loadU8(address + i);
+      if (!c) return new TextDecoder().decode(new Uint8Array(bytes));
+      bytes.push(c);
+    }
+    throw Object.assign(new Error("ARM pathname is too long"), { errno: 36 });
+  }
+  wait() {
+  }
+  wait32() {
+  }
+  waitMul() {
+  }
+  waitMulti32() {
+  }
+  waitPrefetch() {
+  }
+  waitPrefetch32() {
+  }
+  waitSeq32() {
+  }
+};
+
+// os/arm/elf.js
+function loadELF(input2, { argv = ["/bin/program"], env = ["PATH=/bin:/usr/bin", "HOME=/home/user", "TERM=dumb"], random } = {}) {
+  const bytes = input2 instanceof Uint8Array ? input2 : new Uint8Array(input2);
+  const fail = (message) => {
+    throw new Error(`Cannot execute ARM ELF: ${message}`);
+  };
+  if (bytes.length < 52) fail("truncated ELF header");
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (v.getUint32(0, false) !== 2135247942) fail("not an ELF file");
+  if (bytes[4] !== 1 || bytes[5] !== 1 || bytes[6] !== 1) fail("expected 32-bit little-endian ELF");
+  if (v.getUint16(18, true) !== 40) fail("expected an ARM executable (EM_ARM)");
+  if (v.getUint16(16, true) !== 2) fail("only fixed-address static ET_EXEC programs are supported; PIE/shared libraries need a dynamic loader");
+  if (v.getUint32(36, true) & 1024) fail("hard-float ABI requires an FPU; use -march=armv4t -mfloat-abi=soft");
+  const entry = v.getUint32(24, true), phoff = v.getUint32(28, true);
+  const phsize = v.getUint16(42, true), phnum = v.getUint16(44, true);
+  if (v.getUint32(20, true) !== 1 || phsize !== 32 || !phnum || phnum > 1024 || phoff + phsize * phnum > bytes.length) fail("invalid program header table");
+  const memory = new Memory(), segments = [];
+  let end = 0, phdr = 0;
+  for (let i = 0; i < phnum; i++) {
+    const h = phoff + i * phsize, type = v.getUint32(h, true);
+    if (type === 3 || type === 2) fail("dynamic linking is not supported; compile with -static -no-pie");
+    if (type === 6) phdr = v.getUint32(h + 8, true);
+    if (type !== 1) continue;
+    const offset = v.getUint32(h + 4, true), addr = v.getUint32(h + 8, true);
+    const filesz = v.getUint32(h + 16, true), memsz = v.getUint32(h + 20, true), flags2 = v.getUint32(h + 24, true);
+    if (filesz > memsz || offset + filesz > bytes.length || addr < PAGE || addr + memsz > 1073741824) fail("invalid or oversized load segment");
+    if (memsz) memory.map(addr, memsz, (flags2 & 4 ? 1 : 0) | (flags2 & 2 ? 2 : 0) | (flags2 & 1 ? 4 : 0), true);
+    memory.write(addr, bytes.subarray(offset, offset + filesz), true);
+    if (phoff >= offset && phoff + phsize * phnum <= offset + filesz) phdr = addr + phoff - offset;
+    segments.push({ addr, memsz, flags: flags2 });
+    end = Math.max(end, addr + memsz);
+  }
+  const codeEntry = entry & ~1;
+  if (!segments.some((s) => s.flags & 1 && codeEntry >= s.addr && codeEntry < s.addr + s.memsz)) fail("entry point is not in an executable segment");
+  const stackTop = 2146435072;
+  memory.map(stackTop - 1024 * 1024, 1024 * 1024, 3);
+  let sp = stackTop;
+  const pushBytes = (b) => {
+    sp -= b.length;
+    if (sp < stackTop - 1024 * 1024) fail("arguments exceed the stack size");
+    memory.write(sp, b);
+    return sp;
+  };
+  const pushString = (s) => pushBytes(new TextEncoder().encode(String(s) + "\0"));
+  const argPointers = argv.map(pushString), envPointers = env.map(pushString);
+  const platform = pushString("v4l"), execfn = pushString(argv[0] || "/bin/program");
+  const entropy = new Uint8Array(16);
+  if (random) random(entropy);
+  const randomPtr = pushBytes(entropy);
+  const aux = [3, phdr, 4, phsize, 5, phnum, 6, PAGE, 7, 0, 8, 0, 9, entry, 11, 1e3, 12, 1e3, 13, 1e3, 14, 1e3, 15, platform, 16, 0, 17, 100, 23, 0, 25, randomPtr, 31, execfn, 0, 0];
+  const words = [argv.length, ...argPointers, 0, ...envPointers, 0, ...aux];
+  sp = Math.floor((sp - words.length * 4) / 16) * 16;
+  words.forEach((word, i) => memory.store32(sp + i * 4, word));
+  return { memory, entry, sp, brk: align(end), segments };
+}
+
+// os/arm/linux.js
+var error = (errno, message) => Object.assign(new Error(message || `errno ${errno}`), { errno });
+var normalize = (path, cwd2) => {
+  const out = [];
+  for (const s of (path.startsWith("/") ? path : cwd2 + "/" + path).split("/")) {
+    if (s === "..") out.pop();
+    else if (s && s !== ".") out.push(s);
+  }
+  return "/" + out.join("/");
+};
+var Linux = class {
+  constructor(image, { fs: fs2, cwd: cwd2 = "/home/user", stdin = "", stdout = () => {
+  }, stderr = () => {
+  }, pid: pid2 = 42, path = "/bin/program", signal } = {}) {
+    this.memory = image.memory;
+    this.fs = fs2;
+    this.cwd = cwd2;
+    this.pid = pid2;
+    this.path = path;
+    this.signal = signal;
+    this.initialBrk = this.brk = image.brk;
+    this.mapTop = 1073741824;
+    this.tls = 0;
+    this.exited = false;
+    this.exitCode = 0;
+    this.unsupported = /* @__PURE__ */ new Set();
+    this.outputBytes = 0;
+    this.stdout = stdout;
+    this.stderr = stderr;
+    this.fds = /* @__PURE__ */ new Map([
+      [0, { kind: "stdin", bytes: typeof stdin === "string" ? new TextEncoder().encode(stdin) : stdin, pos: 0, flags: 0 }],
+      [1, { kind: "stdout", flags: 1 }],
+      [2, { kind: "stderr", flags: 1 }]
+    ]);
+  }
+  fd(n) {
+    if (!this.fds.has(n)) throw error(9);
+    return this.fds.get(n);
+  }
+  allocate(fd, min = 3) {
+    let n = min;
+    while (this.fds.has(n)) n++;
+    if (n >= 1024) throw error(24);
+    this.fds.set(n, fd);
+    return n;
+  }
+  pathname(ptr, dir = -100) {
+    const s = this.memory.string(ptr);
+    if (!s) throw error(2);
+    const cwd2 = s.startsWith("/") || dir === -100 ? this.cwd : this.fd(dir).path;
+    return normalize(s, cwd2);
+  }
+  async stat(path) {
+    if (path === "/dev/null") return { type: "device", size: 0 };
+    const st = await this.fs.stat(path);
+    if (!st) throw error(2);
+    return st;
+  }
+  async open(path, flags2) {
+    if (path === "/dev/null") return this.allocate({ kind: "null", flags: flags2, path, pos: 0 });
+    let st = await this.fs.stat(path);
+    if (!st && !(flags2 & 64)) throw error(2);
+    if (st && flags2 & 64 && flags2 & 128) throw error(17);
+    if (!st) {
+      await this.fs.write(path, new Uint8Array());
+      st = { type: "file", size: 0 };
+    }
+    if (st.type === "dir") {
+      if (flags2 & 3) throw error(21);
+      return this.allocate({ kind: "dir", path, flags: flags2, pos: 0 });
+    }
+    if (flags2 & 65536) throw error(20);
+    const bytes = flags2 & 512 && flags2 & 3 ? new Uint8Array() : new Uint8Array(await (await this.fs.readBlob(path)).arrayBuffer());
+    if (flags2 & 512 && flags2 & 3) await this.fs.write(path, bytes);
+    return this.allocate({ kind: "file", path, bytes, flags: flags2, pos: flags2 & 1024 ? bytes.length : 0 });
+  }
+  async read(fdno, address, count) {
+    const fd = this.fd(fdno);
+    if (count > 16 * 1024 * 1024) throw error(22);
+    if (fd.kind === "null") return 0;
+    if (!fd.bytes || (fd.flags & 3) === 1) throw error(fd.kind === "dir" ? 21 : 9);
+    const bytes = fd.bytes.subarray(fd.pos, fd.pos + count);
+    this.memory.write(address, bytes);
+    fd.pos += bytes.length;
+    return bytes.length;
+  }
+  async write(fdno, address, count) {
+    const fd = this.fd(fdno), bytes = this.memory.read(address, count);
+    if (fd.kind === "null") return count;
+    if (fd.kind === "stdout" || fd.kind === "stderr") {
+      this.outputBytes += count;
+      if (this.outputBytes > 4 * 1024 * 1024) throw error(27, "ARM output exceeds 4 MiB");
+      (fd.kind === "stdout" ? this.stdout : this.stderr)(bytes);
+      return count;
+    }
+    if (fd.kind !== "file" || !(fd.flags & 3)) throw error(9);
+    if (fd.flags & 1024) fd.pos = fd.bytes.length;
+    if (fd.pos + count > 16 * 1024 * 1024) throw error(27);
+    const data = new Uint8Array(Math.max(fd.pos + count, fd.bytes.length));
+    data.set(fd.bytes);
+    data.set(bytes, fd.pos);
+    await this.fs.write(fd.path, data);
+    fd.bytes = data;
+    fd.pos += count;
+    return count;
+  }
+  async writeStat(address, st, wide = true) {
+    const b = new Uint8Array(wide ? 104 : 64), d = new DataView(b.buffer);
+    const mode = st.type === "dir" ? 16877 : st.type === "device" ? 8630 : 33261;
+    const size = st.size || 0, time = Math.floor((Date.parse(st.mtime) || Date.now()) / 1e3);
+    const u32 = (o, n) => d.setUint32(o, n, true);
+    if (wide) {
+      u32(0, 1);
+      u32(12, 1);
+      u32(16, mode);
+      u32(20, 1);
+      u32(24, 1e3);
+      u32(28, 1e3);
+      u32(48, size);
+      u32(56, PAGE);
+      u32(64, Math.ceil(size / 512));
+      u32(72, time);
+      u32(80, time);
+      u32(88, time);
+      u32(96, 1);
+    } else {
+      u32(0, 1);
+      u32(4, 1);
+      d.setUint16(8, mode, true);
+      d.setUint16(10, 1, true);
+      d.setUint16(12, 1e3, true);
+      d.setUint16(14, 1e3, true);
+      u32(20, size);
+      u32(24, PAGE);
+      u32(28, Math.ceil(size / 512));
+      u32(32, time);
+      u32(40, time);
+      u32(48, time);
+    }
+    this.memory.write(address, b);
+    return 0;
+  }
+  async fstat(fdno, address, wide) {
+    const fd = this.fd(fdno);
+    const st = fd.kind === "file" || fd.kind === "dir" ? await this.stat(fd.path) : { type: "device", size: 0 };
+    return this.writeStat(address, st, wide);
+  }
+  async syscall(number, registers) {
+    const a = Array.from(registers.slice(0, 7), (x) => x >>> 0), m = this.memory;
+    const signed = (n) => n | 0;
+    try {
+      switch (number) {
+        case 1:
+        case 248:
+          this.exited = true;
+          this.exitCode = a[0] & 255;
+          return 0;
+        case 3:
+          return await this.read(a[0], a[1], a[2]);
+        case 4:
+          return await this.write(a[0], a[1], a[2]);
+        case 5:
+          return await this.open(this.pathname(a[0]), a[1]);
+        case 8:
+          return await this.open(this.pathname(a[0]), 64 | 512 | 1);
+        case 6:
+          this.fd(a[0]);
+          this.fds.delete(a[0]);
+          return 0;
+        case 10:
+        case 40: {
+          const path = this.pathname(a[0]), st = await this.stat(path);
+          if (number === 10 && st.type === "dir") throw error(21);
+          if (number === 40 && st.type !== "dir") throw error(20);
+          await this.fs.rm(path);
+          return 0;
+        }
+        case 12: {
+          const path = this.pathname(a[0]);
+          if ((await this.stat(path)).type !== "dir") throw error(20);
+          this.cwd = path;
+          return 0;
+        }
+        case 19: {
+          const fd = this.fd(a[0]);
+          if (fd.kind !== "file") throw error(29);
+          const base2 = a[2] === 0 ? 0 : a[2] === 1 ? fd.pos : a[2] === 2 ? fd.bytes.length : -1;
+          if (base2 < 0 || base2 + signed(a[1]) < 0) throw error(22);
+          return fd.pos = base2 + signed(a[1]);
+        }
+        case 20:
+        case 224:
+        case 256:
+          return this.pid;
+        case 24:
+        case 47:
+        case 49:
+        case 50:
+        case 199:
+        case 200:
+        case 201:
+        case 202:
+          return 1e3;
+        case 33:
+        case 334:
+          await this.stat(this.pathname(a[number === 33 ? 0 : 1], number === 33 ? -100 : signed(a[0])));
+          return 0;
+        case 38:
+          await this.fs.move(this.pathname(a[0]), this.pathname(a[1]));
+          return 0;
+        case 39:
+          await this.fs.mkdir(this.pathname(a[0]));
+          return 0;
+        case 41:
+          return this.allocate(this.fd(a[0]));
+        case 45: {
+          if (!a[0]) return this.brk;
+          if (a[0] < this.initialBrk || a[0] > 805306368) return this.brk;
+          try {
+            if (a[0] > this.brk) m.map(align(this.brk), align(a[0]) - align(this.brk), 3);
+          } catch {
+            return this.brk;
+          }
+          return this.brk = a[0];
+        }
+        case 54:
+          this.fd(a[0]);
+          throw error(25);
+        // No host terminal ioctls.
+        case 55:
+        case 221:
+          if (a[1] === 0 || a[1] === 1030) return this.allocate(this.fd(a[0]), a[2]);
+          if (a[1] === 3) return this.fd(a[0]).flags;
+          if (a[1] === 1 || a[1] === 2) {
+            this.fd(a[0]);
+            return 0;
+          }
+          if (a[1] === 4) {
+            this.fd(a[0]).flags = this.fd(a[0]).flags & 3 | a[2] & ~3;
+            return 0;
+          }
+          throw error(22);
+        case 60: {
+          const old = this.umask ?? 18;
+          this.umask = a[0] & 511;
+          return old;
+        }
+        case 63: {
+          const fd = this.fd(a[0]);
+          if (a[1] >= 1024) throw error(9);
+          this.fds.set(a[1], fd);
+          return a[1];
+        }
+        case 64:
+          return 1;
+        case 78: {
+          const now = Date.now();
+          if (a[0]) {
+            m.store32(a[0], Math.floor(now / 1e3));
+            m.store32(a[0] + 4, now % 1e3 * 1e3);
+          }
+          if (a[1]) m.write(a[1], new Uint8Array(8));
+          return 0;
+        }
+        case 85:
+        case 332: {
+          const offset = number === 85 ? 0 : 1, path = this.pathname(a[offset]);
+          if (path !== "/proc/self/exe") throw error(22);
+          const bytes = new TextEncoder().encode(this.path).subarray(0, a[offset + 2]);
+          m.write(a[offset + 1], bytes);
+          return bytes.length;
+        }
+        case 91:
+          if (a[0] % PAGE || !a[1]) throw error(22);
+          m.unmap(a[0], a[1]);
+          return 0;
+        case 106:
+        case 107:
+        case 195:
+        case 196:
+          return await this.writeStat(a[1], await this.stat(this.pathname(a[0])), number >= 195);
+        case 108:
+        case 197:
+          return await this.fstat(a[0], a[1], number === 197);
+        case 118:
+        case 148:
+          this.fd(a[0]);
+          return 0;
+        case 122: {
+          const fields = ["Linux", "wors", "6.1.0-wors", "#1 QuickJS/WASM ARMv4T user emulator", "armv4tl", "(none)"];
+          const data = new Uint8Array(65 * fields.length);
+          fields.forEach((s, i) => data.set(new TextEncoder().encode(s).subarray(0, 64), i * 65));
+          m.write(a[0], data);
+          return 0;
+        }
+        case 125: {
+          if (a[0] % PAGE) throw error(22);
+          for (let p = a[0]; p < align(a[0] + a[1]); p += PAGE) if (!m.pages.has(p)) throw error(12);
+          for (let p = a[0]; p < align(a[0] + a[1]); p += PAGE) m.pages.get(p).flags = a[2] & 7;
+          return 0;
+        }
+        case 140: {
+          const fd = this.fd(a[0]);
+          if (fd.kind !== "file") throw error(29);
+          if (signed(a[1]) !== (signed(a[2]) < 0 ? -1 : 0)) throw error(75);
+          const base2 = a[4] === 0 ? 0 : a[4] === 1 ? fd.pos : a[4] === 2 ? fd.bytes.length : -1;
+          const pos = base2 + signed(a[2]);
+          if (base2 < 0 || pos < 0) throw error(22);
+          m.store32(a[3], pos);
+          m.store32(a[3] + 4, 0);
+          fd.pos = pos;
+          return 0;
+        }
+        case 145:
+        case 146: {
+          if (a[2] > 1024) throw error(22);
+          let count = 0;
+          for (let i = 0; i < a[2]; i++) {
+            const addr = m.load32(a[1] + i * 8) >>> 0, len = m.load32(a[1] + i * 8 + 4) >>> 0;
+            const n = await (number === 145 ? this.read(a[0], addr, len) : this.write(a[0], addr, len));
+            count += n;
+            if (n < len) break;
+          }
+          return count;
+        }
+        case 162: {
+          const ms = m.load32(a[0]) * 1e3 + m.load32(a[0] + 4) / 1e6;
+          if (ms < 0 || ms > 1e3) throw error(22);
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          return 0;
+        }
+        case 183: {
+          const bytes = new TextEncoder().encode(this.cwd + "\0");
+          if (bytes.length > a[1]) throw error(34);
+          m.write(a[0], bytes);
+          return bytes.length;
+        }
+        case 191:
+          if (a[0] > 15) throw error(22);
+          m.store32(a[1], a[0] === 3 ? 1024 * 1024 : 2147483647);
+          m.store32(a[1] + 4, 2147483647);
+          return 0;
+        case 192: {
+          if (!a[1] || a[1] > 64 * 1024 * 1024) throw error(12);
+          const size = align(a[1]), fixed = !!(a[3] & 16);
+          const addr = fixed ? a[0] : align(this.mapTop);
+          if (addr % PAGE || addr < PAGE || addr + size > 1879048192) throw error(22);
+          let bytes;
+          if (!(a[3] & 32)) {
+            const fd = this.fd(a[4]);
+            if (!fd.bytes) throw error(19);
+            bytes = fd.bytes.subarray(a[5] * PAGE, a[5] * PAGE + size);
+          }
+          if (fixed) m.unmap(addr, size);
+          m.map(addr, size, a[2] & 7);
+          if (bytes) m.write(addr, bytes, true);
+          if (!fixed) this.mapTop = addr + size;
+          return addr;
+        }
+        case 263: {
+          const ms = a[0] === 0 ? Date.now() : performance.now();
+          m.store32(a[1], Math.floor(ms / 1e3));
+          m.store32(a[1] + 4, Math.floor(ms % 1e3 * 1e6));
+          return 0;
+        }
+        case 322:
+          return await this.open(this.pathname(a[1], signed(a[0])), a[2]);
+        case 327:
+          if (a[3] & ~256) throw error(22);
+          return await this.writeStat(a[2], await this.stat(this.pathname(a[1], signed(a[0]))), true);
+        case 384: {
+          if (a[1] > 16 * 1024 * 1024) throw error(22);
+          const b = new Uint8Array(a[1]);
+          for (let i = 0; i < b.length; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536));
+          m.write(a[0], b);
+          return b.length;
+        }
+        case 983042:
+          return 0;
+        // cacheflush: stores already invalidate the instruction cache.
+        case 983045:
+          this.tls = a[0];
+          return 0;
+        default:
+          this.unsupported.add(number);
+          return -38;
+      }
+    } catch (e) {
+      const errno = e.errno || { 400: 22, 403: 13, 404: 2, 409: 39, 507: 28 }[e.status] || 5;
+      return -errno;
+    }
+  }
+};
+
+// os/arm/run.js
+async function runARM(bytes, options = {}) {
+  const image = loadELF(bytes, {
+    argv: [options.path || "/bin/program", ...options.args || []],
+    env: options.env,
+    random: (array) => crypto.getRandomValues(array)
+  });
+  const linux = new Linux(image, options), cpu = new ARMCore();
+  cpu.mmu = image.memory;
+  let pending = null;
+  const swi = (immediate) => {
+    pending = immediate >= 9437184 ? immediate - 9437184 : cpu.gprs[7] >>> 0;
+  };
+  cpu.irq = { clear() {
+  }, updateTimers() {
+  }, testIRQ() {
+  }, swi, swi32: swi };
+  cpu.fetchPage = function(address) {
+    this.page = this.mmu.page(address, 4);
+    this.pageMask = 4095;
+  };
+  cpu.resetCPU(image.entry & ~1);
+  cpu.switchMode(cpu.MODE_USER);
+  cpu.switchExecMode(image.entry & 1);
+  cpu.gprs[15] = (image.entry & ~1) + cpu.instructionWidth;
+  cpu.gprs[13] = image.sp;
+  image.memory.map(4294901760, 65536, 5);
+  image.memory.write(4294905852, new Uint8Array([5, 0, 0, 0]), true);
+  const started = performance.now();
+  let instructions = 0;
+  const maxInstructions = options.maxInstructions ?? 5e7;
+  while (!linux.exited) {
+    if (options.signal?.aborted) throw new Error("ARM program interrupted");
+    if (performance.now() - started > (options.timeoutMs ?? 3e4)) throw new Error("ARM program exceeded its time limit");
+    for (let n = 0; n < 2e3 && !linux.exited; n++) {
+      if (++instructions > maxInstructions) throw new Error("ARM program exceeded its instruction limit");
+      const pc = cpu.gprs[15] - cpu.instructionWidth >>> 0;
+      if (pc === 4294905824 || pc === 4294905792 || pc === 4294905760) {
+        if (pc === 4294905824) cpu.gprs[0] = linux.tls;
+        if (pc === 4294905792) {
+          const equal = image.memory.load32(cpu.gprs[2]) === cpu.gprs[0];
+          if (equal) image.memory.store32(cpu.gprs[2], cpu.gprs[1]);
+          cpu.gprs[0] = equal ? 0 : -1;
+          cpu.cpsrC = equal;
+        }
+        const lr = cpu.gprs[14];
+        cpu.switchExecMode(lr & 1);
+        cpu.gprs[15] = (lr & ~1) + cpu.instructionWidth;
+        cpu.instruction = null;
+      } else {
+        try {
+          image.memory.page(pc, 4);
+          if (cpu.instruction?.page.invalid) cpu.instruction = null;
+          cpu.step();
+        } catch (error2) {
+          throw new Error(`ARM fault at 0x${pc.toString(16)}: ${error2.message || error2}`);
+        }
+      }
+      if (pending !== null) {
+        const number = pending;
+        pending = null;
+        cpu.gprs[0] = await linux.syscall(number, cpu.gprs);
+      }
+    }
+    if (!linux.exited) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return { exitCode: linux.exitCode, instructions, unsupportedSyscalls: [...linux.unsupported] };
+}
+
+// apps/terminal/terminal.js
+sdk_default.applyTheme("terminal");
+var term = document.getElementById("term");
+var cwd = sdk_default.args.cwd || "/home/user";
+var host = "wors";
+var showHttp = localStorage.getItem("wors-term-http") !== "off";
+var hist = JSON.parse(localStorage.getItem("wors-term-history") || "[]");
+var histPos = hist.length;
+var busy = false;
+var armController = null;
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key === "c" && armController) {
+    e.preventDefault();
+    armController.abort();
+  }
+});
+function print(text = "", cls = "") {
+  const d = document.createElement("div");
+  d.className = "term-line " + cls;
+  d.textContent = text;
+  term.insertBefore(d, inputLine);
+  term.scrollTop = term.scrollHeight;
+  return d;
+}
+sdk_default.onTrace((r) => {
+  if (!showHttp || !busy) return;
+  const d = print("", "term-http");
+  const cls = r.status === 418 ? "status-418" : `status-${Math.floor(r.status / 100)}xx`;
+  const m = document.createElement("span");
+  m.className = "m";
+  m.textContent = `  \u21B3 ${r.method} `;
+  const p = document.createTextNode(r.path.length > 70 ? r.path.slice(0, 67) + "..." : r.path);
+  const s = document.createElement("span");
+  s.className = cls;
+  s.textContent = `  ${r.status} ${r.statusText}`;
+  const t = document.createTextNode(`  ${r.ms.toFixed(1)}ms`);
+  d.append(m, p, s, t);
+});
+var inputLine = document.createElement("div");
+inputLine.className = "term-input-line";
+var promptEl = document.createElement("span");
+promptEl.className = "term-prompt";
+var input = document.createElement("input");
+input.className = "term-input";
+input.spellcheck = false;
+input.autocomplete = "off";
+input.setAttribute("aria-label", "Command");
+inputLine.append(promptEl, input);
+term.append(inputLine);
+var tilde = (p) => p === "/home/user" ? "~" : p.startsWith("/home/user/") ? "~" + p.slice(10) : p;
+function renderPrompt() {
+  promptEl.replaceChildren();
+  const u = document.createElement("span");
+  u.className = "term-prompt-user";
+  u.textContent = `user@${host}`;
+  const pth = document.createElement("span");
+  pth.className = "term-prompt-path";
+  pth.textContent = tilde(cwd);
+  promptEl.append(u, ":", pth, "$ ");
+}
+term.addEventListener("mouseup", () => {
+  if (!getSelection().toString()) input.focus();
+});
+var asking = null;
+function ask(label, { secret = false } = {}) {
+  return new Promise((resolve) => {
+    asking = { resolve, secret, label };
+    promptEl.textContent = label;
+    input.type = secret ? "password" : "text";
+    inputLine.style.visibility = "";
+    input.focus();
+  });
+}
+function answer(value) {
+  const a = asking;
+  asking = null;
+  input.value = "";
+  input.type = "text";
+  inputLine.style.visibility = "hidden";
+  print(a.label + (value === null ? "^C" : a.secret ? "(hidden)" : value));
+  a.resolve(value);
+}
+input.addEventListener("keydown", async (e) => {
+  if (asking) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      answer(input.value);
+    } else if (e.key === "c" && e.ctrlKey) {
+      e.preventDefault();
+      answer(null);
+    }
+    return;
+  }
+  if (e.key === "Enter") {
+    const line = input.value;
+    input.value = "";
+    const echo = print("", "");
+    echo.append(promptEl.cloneNode(true), line);
+    if (line.trim()) {
+      hist.push(line);
+      if (hist.length > 200) hist.shift();
+      localStorage.setItem("wors-term-history", JSON.stringify(hist));
+    }
+    histPos = hist.length;
+    inputLine.style.visibility = "hidden";
+    busy = true;
+    try {
+      await execLine(line);
+    } finally {
+      busy = false;
+      inputLine.style.visibility = "";
+      renderPrompt();
+      term.scrollTop = term.scrollHeight;
+      input.focus();
+    }
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    if (histPos > 0) input.value = hist[--histPos];
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    histPos = Math.min(hist.length, histPos + 1);
+    input.value = hist[histPos] || "";
+  } else if (e.key === "Tab") {
+    e.preventDefault();
+    await complete();
+  } else if (e.key === "l" && e.ctrlKey) {
+    e.preventDefault();
+    clear();
+  } else if (e.key === "c" && e.ctrlKey && !getSelection().toString()) {
+    print(promptEl.textContent + input.value + "^C");
+    input.value = "";
+  }
+});
+async function complete() {
+  const v = input.value;
+  const words = v.split(" ");
+  const last = words[words.length - 1];
+  if (words.length === 1) {
+    const hits = Object.keys(COMMANDS).filter((c) => c.startsWith(last));
+    if (hits.length === 1) input.value = hits[0] + " ";
+    else if (hits.length > 1) print(hits.join("  "), "term-dim");
+    return;
+  }
+  const slash = last.lastIndexOf("/");
+  const dirPart = slash >= 0 ? last.slice(0, slash + 1) : "";
+  const stem = slash >= 0 ? last.slice(slash + 1) : last;
+  try {
+    const list = await fs.list(norm(dirPart || ".", cwd));
+    const hits = list.filter((x) => x.name.startsWith(stem));
+    if (hits.length === 1) {
+      words[words.length - 1] = dirPart + hits[0].name + (hits[0].type === "dir" ? "/" : " ");
+      input.value = words.join(" ");
+    } else if (hits.length > 1) print(hits.map((x) => x.name + (x.type === "dir" ? "/" : "")).join("  "), "term-dim");
+  } catch {
+  }
+}
+function clear() {
+  while (term.firstChild !== inputLine) term.firstChild.remove();
+}
+function tokenize(s) {
+  const toks = [];
+  let cur = "", q = null, has = false;
+  const push = () => {
+    if (cur || has) toks.push(cur);
+    cur = "";
+    has = false;
+  };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === q) q = null;
+      else cur += c;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      has = true;
+      continue;
+    }
+    if (c === "\\" && i + 1 < s.length) {
+      cur += s[++i];
+      continue;
+    }
+    if (c === " " || c === "	") {
+      push();
+      continue;
+    }
+    if (c === "|") {
+      push();
+      toks.push({ op: "|" });
+      continue;
+    }
+    if (c === ">") {
+      push();
+      if (s[i + 1] === ">") {
+        toks.push({ op: ">>" });
+        i++;
+      } else toks.push({ op: ">" });
+      continue;
+    }
+    cur += c;
+  }
+  push();
+  return toks.map((t) => typeof t === "string" ? t.replace(/^~(?=\/|$)/, "/home/user") : t);
+}
+async function execLine(line) {
+  const toks = tokenize(line.trim());
+  if (!toks.length) return;
+  let redirect = null;
+  const ri = toks.findIndex((t) => t.op === ">" || t.op === ">>");
+  if (ri >= 0) {
+    if (typeof toks[ri + 1] !== "string") return print("wsh: syntax error near redirect", "term-err");
+    redirect = { append: toks[ri].op === ">>", path: norm(toks[ri + 1], cwd) };
+    toks.splice(ri, 2);
+  }
+  const stages = [[]];
+  for (const t of toks) {
+    if (t.op === "|") stages.push([]);
+    else stages[stages.length - 1].push(t);
+  }
+  let data = null;
+  for (let i = 0; i < stages.length; i++) {
+    const [cmd, ...args2] = stages[i];
+    if (!cmd) return print("wsh: syntax error near |", "term-err");
+    const fn = COMMANDS[cmd] || ((args3, stdin, ctx) => execARMCommand(cmd, args3, stdin, ctx));
+    try {
+      const out = await fn(args2, data, { piped: i < stages.length - 1 || !!redirect });
+      data = out === void 0 || out === null ? "" : String(out);
+    } catch (e) {
+      const code = e && e.status ? `${e.status} ${e.statusText}: ` : "";
+      print(`${cmd}: ${code}${e && e.message ? e.message : e}`, "term-err");
+      return;
+    }
+  }
+  if (redirect) {
+    let body = data;
+    if (redirect.append) {
+      try {
+        body = await fs.read(redirect.path) + data;
+      } catch {
+      }
+    }
+    if (body && !body.endsWith("\n")) body += "\n";
+    try {
+      await fs.write(redirect.path, body);
+    } catch (e) {
+      print(`wsh: ${redirect.path}: ${e.status || ""} ${e.message}`, "term-err");
+    }
+    return;
+  }
+  if (data) {
+    const t = data.endsWith("\n") ? data.slice(0, -1) : data;
+    for (const l of t.split("\n")) print(l);
+  }
+}
+async function execARMCommand(command, args2, stdin, ctx = {}) {
+  let path;
+  for (const candidate of command.includes("/") ? [P(command)] : [`/bin/${command}`, `/usr/bin/${command}`]) {
+    if ((await fs.stat(candidate))?.type === "file") {
+      path = candidate;
+      break;
+    }
+  }
+  if (!path) throw new Error(`${command}: command not found; try help`);
+  const bytes = new Uint8Array(await (await fs.readBlob(path)).arrayBuffer());
+  if (bytes.length < 4 || bytes[0] !== 127 || bytes[1] !== 69 || bytes[2] !== 76 || bytes[3] !== 70) throw new Error(`${path}: not an ARM Linux ELF executable`);
+  const process = await proc.spawn({ name: command.split("/").pop(), entry: `arm:${path}`, headless: true, architecture: "armv4t" });
+  const controller = armController = new AbortController();
+  const off = sdk_default.on((message) => {
+    if (message.type === "signal" && message.machine === sdk_default.machine && message.pid === process.pid) controller.abort();
+  });
+  let output = "";
+  const out = new TextDecoder(), err = new TextDecoder();
+  let outLine = null, errLine = null;
+  const stream = (text, stderr = false) => {
+    for (const [i, part] of text.split("\n").entries()) {
+      let line = stderr ? errLine : outLine;
+      if (!line) {
+        line = print("", stderr ? "term-err" : "");
+        if (stderr) errLine = line;
+        else outLine = line;
+      }
+      if (i) {
+        line = print("", stderr ? "term-err" : "");
+        if (stderr) errLine = line;
+        else outLine = line;
+      }
+      line.textContent += part;
+    }
+  };
+  try {
+    const result = await runARM(bytes, {
+      fs,
+      cwd,
+      path,
+      args: args2,
+      stdin: stdin || "",
+      pid: process.pid,
+      signal: controller.signal,
+      stdout: (bytes2) => {
+        const text = out.decode(bytes2, { stream: true });
+        if (ctx.piped) output += text;
+        else stream(text);
+      },
+      stderr: (bytes2) => stream(err.decode(bytes2, { stream: true }), true)
+    });
+    const tail = out.decode();
+    if (ctx.piped) output += tail;
+    else if (tail) stream(tail);
+    const errTail = err.decode();
+    if (errTail) stream(errTail, true);
+    globalThis.lastExitCode = result.exitCode;
+    if (result.exitCode) print(`${command}: exited with status ${result.exitCode}`, "term-dim");
+    if (result.unsupportedSyscalls.length) print(`ARM: unsupported Linux syscalls: ${result.unsupportedSyscalls.join(", ")} (returned ENOSYS)`, "term-dim");
+    return ctx.piped ? output : "";
+  } finally {
+    off();
+    armController = null;
+    await proc.kill(process.pid).catch(() => {
+    });
+  }
+}
+var flags = (args2) => {
+  const f = /* @__PURE__ */ new Set();
+  const rest = [];
+  for (const a of args2) {
+    if (/^-[a-zA-Z]+$/.test(a)) for (const c of a.slice(1)) f.add(c);
+    else rest.push(a);
+  }
+  return [f, rest];
+};
+var P = (p) => norm(p, cwd);
+var pad = (s, n) => String(s).padEnd(n);
+var lpad = (s, n) => String(s).padStart(n);
+async function readInputs(files, stdin) {
+  if (!files.length) return stdin || "";
+  let out = "";
+  for (const f of files) out += await fs.read(P(f));
+  return out;
+}
+async function findApp(name) {
+  const list = await fs.list("/apps");
+  const target = name.toLowerCase().replace(/\.wapp$/, "");
+  for (const e of list) {
+    if (!e.name.endsWith(".wapp")) continue;
+    const slugName = e.name.slice(0, -5);
+    if (slugName === target) return `/apps/${e.name}`;
+    try {
+      const w = await fs.readJson(`/apps/${e.name}`);
+      if (w.name.toLowerCase() === target) return `/apps/${e.name}`;
+    } catch {
+    }
+  }
+  return null;
+}
+var HELP = `WOrS web shell (wsh). Every command below is implemented as HTTP requests to the kernel.
+
+Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [file]
+           touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a> <b>   cp <a> <b>
+           grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
+           find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
+Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
+ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
+           Static ARM Linux ELF, soft-float. Pipes, redirects and Ctrl+C work.
+Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
+           install <url> [name]   uninstall <app>
+System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
+           sudo <cmd>   http on|off   panic   reboot   shutdown   history   clear   exit
+Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b ref]   gh status
+           gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
+           code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
+
+Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
+var COMMANDS = {
+  help: () => HELP,
+  arm: ([path, ...args2], stdin, ctx) => {
+    if (!path) throw new Error("usage: arm <ELF path> [args...]");
+    return execARMCommand(P(path), args2, stdin, ctx);
+  },
+  man: ([page]) => page ? `No manual entry for ${page}. It's a web app: try clicking things until it works.` : "What manual page do you want?",
+  async ls(args2, stdin, ctx) {
+    const [f, paths] = flags(args2);
+    const targets = paths.length ? paths : ["."];
+    const out = [];
+    for (const t of targets) {
+      const p = P(t);
+      const st = await fs.stat(p);
+      if (!st) throw Object.assign(new Error(`cannot access '${t}': No such file or directory`), { status: 404, statusText: "Not Found" });
+      let entries = st.type === "dir" ? await fs.list(p) : [{ name: t, type: "file", size: st.size, mtime: Date.parse(st.mtime) }];
+      if (!f.has("a")) entries = entries.filter((e) => !e.name.startsWith("."));
+      if (targets.length > 1) out.push(`${t}:`);
+      if (f.has("l")) {
+        for (const e of entries) {
+          const date = new Date(e.mtime || 0);
+          const ds = date.toLocaleDateString([], { month: "short", day: "2-digit" }) + " " + date.toTimeString().slice(0, 5);
+          out.push(`${e.type === "dir" ? "drwxr-xr-x" : "-rw-r--r--"}  user  ${lpad(e.type === "dir" ? "-" : sdk_default.fmtBytes(e.size), 8)}  ${pad(ds, 13)} ${e.name}${e.type === "dir" ? "/" : ""}`);
+        }
+      } else if (ctx.piped) {
+        out.push(...entries.map((e) => e.name));
+      } else {
+        const names = entries.map((e) => e.name + (e.type === "dir" ? "/" : ""));
+        if (names.length) out.push(names.join("   "));
+      }
+    }
+    return out.join("\n");
+  },
+  async cd([dir = "/home/user"]) {
+    const p = P(dir);
+    const st = await fs.stat(p);
+    if (!st) throw Object.assign(new Error(`${dir}: No such file or directory`), { status: 404, statusText: "Not Found" });
+    if (st.type !== "dir") throw new Error(`${dir}: Not a directory`);
+    cwd = p;
+    sdk_default.setTitle(`Terminal: ${tilde(cwd)}`).catch(() => {
+    });
+  },
+  pwd: () => cwd,
+  echo: (args2) => args2.join(" "),
+  cat: async (args2, stdin) => readInputs(args2, stdin),
+  async head(args2, stdin) {
+    let n = 10;
+    const files = [];
+    for (let i = 0; i < args2.length; i++) {
+      if (args2[i] === "-n") n = parseInt(args2[++i], 10);
+      else if (/^-?\d+$/.test(args2[i])) n = Math.abs(parseInt(args2[i], 10));
+      else files.push(args2[i]);
+    }
+    return (await readInputs(files, stdin)).split("\n").slice(0, n).join("\n");
+  },
+  async tail(args2, stdin) {
+    let n = 10;
+    const files = [];
+    for (let i = 0; i < args2.length; i++) {
+      if (args2[i] === "-n") n = parseInt(args2[++i], 10);
+      else if (/^-?\d+$/.test(args2[i])) n = Math.abs(parseInt(args2[i], 10));
+      else files.push(args2[i]);
+    }
+    const lines = (await readInputs(files, stdin)).replace(/\n$/, "").split("\n");
+    return lines.slice(-n).join("\n");
+  },
+  async grep(args2, stdin) {
+    const [f, rest] = flags(args2);
+    const [pattern, ...files] = rest;
+    if (!pattern) throw new Error("usage: grep [-iv] <pattern> [file..]");
+    const re = new RegExp(pattern, f.has("i") ? "i" : "");
+    return (await readInputs(files, stdin)).split("\n").filter((l) => re.test(l) !== f.has("v")).join("\n");
+  },
+  async wc(args2, stdin) {
+    const [f, files] = flags(args2);
+    const t = await readInputs(files, stdin);
+    const lines = t ? t.replace(/\n$/, "").split("\n").length : 0;
+    if (f.has("l")) return String(lines);
+    return `${lpad(lines, 6)} ${lpad(t.split(/\s+/).filter(Boolean).length, 6)} ${lpad(new Blob([t]).size, 7)}`;
+  },
+  async sort(args2, stdin) {
+    const [f, files] = flags(args2);
+    const lines = (await readInputs(files, stdin)).replace(/\n$/, "").split("\n").sort();
+    return (f.has("r") ? lines.reverse() : lines).join("\n");
+  },
+  async touch(args2) {
+    for (const a of args2) {
+      const p = P(a);
+      if (!await fs.exists(p)) await fs.write(p, "");
+    }
+  },
+  async mkdir(args2) {
+    const [f, dirs] = flags(args2);
+    for (const d of dirs) await fs.mkdir(P(d), { parents: f.has("p") });
+  },
+  async rm(args2) {
+    const [f, paths] = flags(args2);
+    if (!paths.length) throw new Error("missing operand");
+    for (const p of paths) {
+      try {
+        await fs.rm(P(p), { recursive: f.has("r") || f.has("R") });
+      } catch (e) {
+        if (!f.has("f")) throw e;
+      }
+    }
+  },
+  rmdir: async (args2) => {
+    for (const d of args2) await fs.rm(P(d));
+  },
+  async mv([a, b]) {
+    if (!a || !b) throw new Error("usage: mv <source> <dest>");
+    let dest = P(b);
+    const st = await fs.stat(dest);
+    if (st && st.type === "dir") dest = norm(dest + "/" + P(a).split("/").pop());
+    await fs.move(P(a), dest);
+  },
+  async cp(args2) {
+    const [, [a, b]] = flags(args2);
+    if (!a || !b) throw new Error("usage: cp <source> <dest>");
+    let dest = P(b);
+    const st = await fs.stat(dest);
+    if (st && st.type === "dir") dest = norm(dest + "/" + P(a).split("/").pop());
+    await fs.copy(P(a), dest);
+  },
+  async edit([file]) {
+    if (!file) throw new Error("usage: edit <file>");
+    const p = P(file);
+    if (!await fs.exists(p)) await fs.write(p, "");
+    await sdk_default.run("notepad", { path: p });
+    return `Opened ${p} in Notepad.`;
+  },
+  nano: (a) => COMMANDS.edit(a),
+  async vim(a) {
+    print("vim: this is a web app, so you get Notepad. On the bright side, you can exit it.", "term-dim");
+    return COMMANDS.edit(a);
+  },
+  async ps() {
+    const list = await proc.list();
+    const rows = [`${lpad("PID", 5)} ${lpad("PPID", 5)} STAT ${lpad("PRI", 4)} ${lpad("MEM", 8)}  NAME`];
+    for (const p of list) rows.push(`${lpad(p.pid, 5)} ${lpad(p.ppid, 5)} ${pad(p.state, 4)} ${lpad(p.priority || 0, 4)} ${lpad((p.mem || 0) + " MB", 8)}  ${p.title || p.name}${p.bundled ? "  [bundled WOrS]" : ""}`);
+    return rows.join("\n");
+  },
+  async kill(args2) {
+    let signal = "TERM";
+    const pids = [];
+    for (const a of args2) {
+      if (/^-/.test(a)) signal = a.slice(1) === "9" ? "KILL" : a.slice(1).replace(/^SIG/i, "");
+      else pids.push(a);
+    }
+    if (!pids.length) throw new Error("usage: kill [-SIGNAL] <pid..>");
+    const out = [];
+    for (const p of pids) {
+      const r = await proc.kill(p, signal);
+      out.push(`killed ${r.killed.join(", ")} with ${r.signal}`);
+    }
+    return out.join("\n");
+  },
+  async open([target]) {
+    if (!target) throw new Error("usage: open <app|path|url>");
+    const app = await findApp(target);
+    if (app) {
+      const p2 = await sdk_default.launch(app);
+      return `Started ${p2.name} (pid ${p2.pid}).`;
+    }
+    const p = await sdk_default.open(/^https?:/.test(target) ? target : P(target));
+    return `Opened with ${p.name} (pid ${p.pid}).`;
+  },
+  run: (a) => COMMANDS.open(a),
+  "xdg-open": (a) => COMMANDS.open(a),
+  async top() {
+    await sdk_default.run("taskmgr");
+    return "Opened Task Manager.";
+  },
+  async apps() {
+    const list = await fs.list("/apps");
+    const out = [];
+    for (const e of list) {
+      if (!e.name.endsWith(".wapp")) continue;
+      try {
+        const w = await fs.readJson(`/apps/${e.name}`);
+        out.push(`${pad(w.icon + " " + w.name, 22)} ${pad(w.size || "", 12)} ${w.bundled ? "bundles its own WOrS" : "uses the shared kernel"}`);
+      } catch {
+      }
+    }
+    return out.join("\n");
+  },
+  async curl(args2) {
+    let method = "GET", data, include = false, url;
+    const headers = {};
+    for (let i = 0; i < args2.length; i++) {
+      const a = args2[i];
+      if (a === "-X") method = args2[++i].toUpperCase();
+      else if (a === "-d" || a === "--data") {
+        data = args2[++i];
+        if (method === "GET") method = "POST";
+      } else if (a === "-H") {
+        const [k, ...v] = args2[++i].split(":");
+        headers[k.trim()] = v.join(":").trim();
+      } else if (a === "-i" || a === "-v") include = true;
+      else if (a === "-I") {
+        include = true;
+        method = "HEAD";
+      } else url = a;
+    }
+    if (!url) throw new Error('usage: curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/...>');
+    const target = /^https?:\/\//.test(url) ? url : url.replace(/^\//, "");
+    const r = await req(method, target, { body: data, headers });
+    let out = "";
+    if (include) {
+      out += `HTTP/1.1 ${r.status} ${r.statusText}
+`;
+      if (r.headers) r.headers.forEach((v, k) => {
+        out += `${k}: ${v}
+`;
+      });
+      out += "\n";
+    }
+    if (r.status === 0) throw new Error("could not connect (the site probably blocks cross-origin requests; the web is like that)");
+    const ct = r.headers && r.headers.get("content-type") || "";
+    if (/text|json|javascript|xml|svg/.test(ct) || !ct) out += await r.text();
+    else out += `[${sdk_default.fmtBytes(r.blob.size)} of ${ct}]`;
+    return out;
+  },
+  async wget([url, file]) {
+    if (!url) throw new Error("usage: wget <url> [file]");
+    const r = await req("GET", url);
+    if (!r.ok) throw Object.assign(new Error(`server said ${r.status} ${r.statusText}`), { status: r.status, statusText: r.statusText });
+    const name = file || decodeURIComponent(new URL(url, location.href).pathname.split("/").pop() || "index.html");
+    await fs.write(P(name), r.blob);
+    return `Saved ${sdk_default.fmtBytes(r.blob.size)} to ${P(name)}`;
+  },
+  async ping([host2]) {
+    if (!host2) throw new Error("usage: ping <host>");
+    const url = /^https?:/.test(host2) ? host2 : `https://${host2}/`;
+    const out = [`PING ${host2} via HTTPS (because ICMP is not a web API)`];
+    for (let i = 0; i < 4; i++) {
+      const t0 = performance.now();
+      try {
+        await fetch(url, { mode: "no-cors", cache: "no-store" });
+        out.push(`response from ${host2}: seq=${i} time=${(performance.now() - t0).toFixed(1)} ms`);
+      } catch {
+        out.push(`request to ${host2} failed: seq=${i}`);
+      }
+    }
+    return out.join("\n");
+  },
+  async install([url, ...nameParts]) {
+    if (!url) throw new Error("usage: install <url> [name]");
+    let name = nameParts.join(" ");
+    if (!name) {
+      try {
+        name = new URL(url).hostname.replace(/^www\./, "");
+      } catch {
+        throw new Error("not a URL");
+      }
+    }
+    const bundled = (await fs.read("/etc/kernel.css")).match(/--wapp-mode:\s*shared/) ? false : true;
+    const p = await sdk_default.installUrl(name, url, { bundled });
+    return `Installed ${name} -> ${p}${bundled ? " (2.4 GB, includes a complimentary copy of WOrS)" : ""}`;
+  },
+  async uninstall([name]) {
+    if (!name) throw new Error("usage: uninstall <app>");
+    const app = await findApp(name);
+    if (!app) throw Object.assign(new Error(`${name}: no such app`), { status: 404, statusText: "Not Found" });
+    const w = await fs.readJson(app);
+    if (w.system) throw Object.assign(new Error(`${w.name} is a system app. It's load-bearing.`), { status: 403, statusText: "Forbidden" });
+    await fs.rm(app);
+    if (w.entry && w.entry.startsWith("fs:/apps/")) {
+      const dir = "/apps/" + w.entry.slice(9).split("/")[0];
+      await fs.rm(dir, { recursive: true }).catch(() => {
+      });
+    }
+    return `Uninstalled ${w.name}.`;
+  },
+  async uname(args2) {
+    const t = await (await req("GET", "sys/uname")).text();
+    return args2.includes("-a") ? t.trim() : "WOrS";
+  },
+  async date() {
+    const j = await (await req("GET", "sys/time")).json();
+    return new Date(j.now).toString();
+  },
+  async uptime() {
+    const list = await proc.list();
+    const init = list.find((p) => p.pid === 1);
+    const s = Math.floor((Date.now() - (init ? init.started : Date.now())) / 1e3);
+    return `up ${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m ${s % 60}s, ${list.length} processes, load average: it's a browser tab`;
+  },
+  async free() {
+    const j = await (await req("GET", "sys/meminfo")).json();
+    return [
+      `${pad("", 8)}${lpad("total", 22)}${lpad("used", 12)}`,
+      `${pad("Mem:", 8)}${lpad("whatever the tab gets", 22)}${lpad(j.ram.reportedMB + " MB", 12)}`,
+      `${pad("Swap:", 8)}${lpad("4 KB (cookies)", 22)}${lpad("0 B", 12)}`,
+      `${pad("Disk:", 8)}${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 22)}${lpad(sdk_default.fmtBytes(j.storage.usedBytes), 12)}`,
+      `Kernels running: ${j.kernels.running} (${j.kernels.bundled} of them bundled inside apps)`
+    ].join("\n");
+  },
+  async df() {
+    const j = await (await req("GET", "sys/meminfo")).json();
+    return `Filesystem      Size      Used  Mounted on
+IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_default.fmtBytes(j.storage.usedBytes), 9)}  /`;
+  },
+  dmesg: async () => (await req("GET", "sys/dmesg")).text(),
+  whoami: () => "user (authenticated via OAuth 2.0, to your own computer)",
+  hostname: () => host,
+  async neofetch() {
+    const [meminfo, list, apps] = await Promise.all([
+      req("GET", "sys/meminfo").then((r) => r.json()),
+      proc.list(),
+      fs.list("/apps")
+    ]);
+    const init = list.find((p) => p.pid === 1);
+    const up = Math.floor((Date.now() - (init ? init.started : Date.now())) / 6e4);
+    const logo = [
+      "\u2588\u2588\u2557    \u2588\u2588\u2557",
+      "\u2588\u2588\u2551    \u2588\u2588\u2551",
+      "\u2588\u2588\u2551 \u2588\u2557 \u2588\u2588\u2551",
+      "\u2588\u2588\u2551\u2588\u2588\u2588\u2557\u2588\u2588\u2551",
+      "\u255A\u2588\u2588\u2588\u2554\u2588\u2588\u2588\u2554\u255D",
+      " \u255A\u2550\u2550\u255D\u255A\u2550\u2550\u255D ",
+      "  O r S   ",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ];
+    const info = [
+      `user@${host}`,
+      "-".repeat(`user@${host}`.length),
+      `OS: WOrS ${VERSION} (Web OpeRating System)`,
+      "Kernel: sw.js (a service worker)",
+      `Uptime: ${up} min`,
+      `Packages: ${apps.filter((a) => a.name.endsWith(".wapp")).length} (.wapp)`,
+      "Shell: wsh (web shell)",
+      `Resolution: ${screen.width}x${screen.height}`,
+      "Theme: /etc/user.css",
+      `CPU: ${navigator.hardwareConcurrency || "?"} cores (borrowed from the browser)`,
+      `Memory: ${meminfo.ram.reportedMB} MB (reported) / whatever the tab gets`,
+      `Disk: ${sdk_default.fmtBytes(meminfo.storage.usedBytes)} / ${sdk_default.fmtBytes(meminfo.storage.quotaBytes)} (IndexedDB)`
+    ];
+    return info.map((l, i) => `${pad(logo[i] || "", 13)}${l}`).join("\n");
+  },
+  async sudo(args2) {
+    if (!args2.length) throw new Error("usage: sudo <command>");
+    print("[sudo] password for user: (skipped: you already signed in with OAuth)", "term-dim");
+    sdk_default.sudo(true);
+    try {
+      const [cmd, ...rest] = args2;
+      const fn = COMMANDS[cmd];
+      if (!fn) throw Object.assign(new Error(`${cmd}: command not found`), { status: 404, statusText: "Not Found" });
+      return await fn(rest, null, { piped: false });
+    } finally {
+      sdk_default.sudo(false);
+    }
+  },
+  http([mode]) {
+    if (mode === "on" || mode === "off") {
+      showHttp = mode === "on";
+      localStorage.setItem("wors-term-http", mode);
+    }
+    return `HTTP tracing is ${showHttp ? "on: every syscall this shell makes is printed" : "off"}.`;
+  },
+  async panic() {
+    await req("POST", "sys/panic", { body: { reason: "User typed `panic` into a terminal. They knew what they were doing." } });
+  },
+  // The parent is this machine's window manager (window.top might be a WOrS running a dev machine).
+  reboot() {
+    window.parent.location.reload();
+  },
+  shutdown() {
+    if (window.parent && window.parent.wors && window.parent.wors.shutdown) window.parent.wors.shutdown();
+    else return "Use the start menu to shut down.";
+  },
+  history: () => hist.map((h, i) => `${lpad(i + 1, 4)}  ${h}`).join("\n"),
+  clear() {
+    clear();
+  },
+  async exit() {
+    await sdk_default.exit();
+  },
+  async notify(args2) {
+    if (!args2.length) throw new Error("usage: notify <title> [body]");
+    await sdk_default.notify(args2[0], args2.slice(1).join(" "));
+  },
+  async trash(args2) {
+    if (!args2.length) throw new Error("usage: trash <path..>");
+    for (const a of args2) await sdk_default.trash(P(a));
+  },
+  async zip([out, ...paths]) {
+    if (!out || !paths.length) throw new Error("usage: zip <out.zip> <path..>");
+    const files = [];
+    for (const p of paths) {
+      const abs = P(p);
+      const st = await fs.stat(abs);
+      if (!st) throw Object.assign(new Error(`${p}: No such file or directory`), { status: 404, statusText: "Not Found" });
+      const root = abs.slice(0, abs.lastIndexOf("/"));
+      const list = st.type === "dir" ? await sdk_default.walk(abs) : [{ path: abs }];
+      for (const f of list) files.push({ name: f.path.slice(root.length + 1), blob: await fs.readBlob(f.path) });
+    }
+    const blob = await sdk_default.zip(files);
+    await fs.write(P(out), blob);
+    return `${P(out)}: ${files.length} files, ${sdk_default.fmtBytes(blob.size)}`;
+  },
+  async unzip([file, dest]) {
+    if (!file) throw new Error("usage: unzip <file.zip> [dest]");
+    const target = P(dest || ".");
+    const entries = await sdk_default.unzip(await fs.readBlob(P(file)));
+    for (const e of entries) await fs.write(`${target}/${e.name}`, e.blob, { parents: true });
+    return `Extracted ${entries.length} files to ${target}`;
+  },
+  async find([dir = ".", ...rest]) {
+    const nameIdx = rest.indexOf("-name");
+    const pat = nameIdx >= 0 ? rest[nameIdx + 1] : null;
+    const re = pat ? new RegExp("^" + pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i") : null;
+    const list = await sdk_default.walk(P(dir), { includeDirs: true });
+    return list.filter((f) => !re || re.test(f.path.split("/").pop())).map((f) => f.path).join("\n");
+  },
+  async store() {
+    await sdk_default.run("store");
+    return "Opened App Store.";
+  },
+  /* ---- developing WOrS in WOrS (docs/self-hosting.md) ---- */
+  async gh(args2) {
+    const [cmd, sub, ...rest] = args2;
+    const opt = (names, list = rest) => {
+      const i = list.findIndex((a) => names.includes(a));
+      if (i < 0) return void 0;
+      const v = list[i + 1];
+      list.splice(i, 2);
+      return v;
+    };
+    const bool = (name, list = rest) => {
+      const i = list.indexOf(name);
+      if (i >= 0) list.splice(i, 1);
+      return i >= 0;
+    };
+    const progress = (m) => print(m, "term-dim");
+    if (cmd === "auth") {
+      if (sub === "login") {
+        print("Paste a GitHub token. A classic token with the public_repo scope works; so does a fine-grained one with", "term-dim");
+        print("Contents and Pull requests (read and write). Make one at https://github.com/settings/tokens", "term-dim");
+        const t = await ask("? Token: ", { secret: true });
+        if (!t || !t.trim()) throw Object.assign(new Error("no token given"), { status: 400, statusText: "Bad Request" });
+        const { data, headers } = await api("GET", "/user", void 0, { tok: t.trim() });
+        await setToken(t);
+        const scopes = headers.get("x-oauth-scopes");
+        return `Logged in to github.com as ${data.login}${scopes ? ` (scopes: ${scopes})` : ""}.
+The token is in ${TOKEN_FILE}. It leaves WOrS only as an Authorization header to api.github.com.`;
+      }
+      if (sub === "logout") {
+        await clearToken();
+        return `Logged out. Deleted ${TOKEN_FILE}.`;
+      }
+      if (sub === "status" || !sub) {
+        if (!await token()) return "Not logged in. Run `gh auth login`. (Cloning public repositories works without it.)";
+        const { data, headers } = await api("GET", "/user");
+        return `Logged in to github.com as ${data.login}. Token: ${TOKEN_FILE}${headers.get("x-oauth-scopes") ? ` (scopes: ${headers.get("x-oauth-scopes")})` : ""}`;
+      }
+    }
+    if (cmd === "repo" && sub === "clone") {
+      const ref = opt(["-b", "--branch"]);
+      const [repo, dir] = rest;
+      const target = dir ? P(dir) : repo ? P(`/home/user/src/${parseRepo(repo).split("/")[1]}`) : DEFAULT_DIR;
+      const r = await clone(repo || DEFAULT_REPO, target, { ref, onProgress: progress });
+      return `Cloned ${r.repo}@${r.base} (${r.commit.slice(0, 7)}) into ${r.dir}.
+Next: cd ${tilde(r.dir)}, \`code .\` to edit, \`hack\` to boot it, \`gh pr create\` to send it back.`;
+    }
+    if (cmd === "status") {
+      const { root, meta, changes } = await status(cwd);
+      const head = `On ${meta.branch ? `branch ${meta.branch} (${meta.pushRepo})` : `${meta.repo}@${meta.base}`}, at ${meta.commit.slice(0, 7)}${meta.pr ? `, PR #${meta.pr.number}` : ""}. Clone: ${tilde(root)}`;
+      if (!changes.length) return head + "\nNothing changed. 304 Not Modified.";
+      return [head, ...changes.map((c) => `  ${c.status}  ${c.path}`)].join("\n");
+    }
+    if (cmd === "diff") {
+      const d = await diff(cwd, [sub, ...rest].filter(Boolean));
+      return d || "No changes.";
+    }
+    if (cmd === "pr" && sub === "create") {
+      const title = opt(["-t", "--title"]);
+      const body = opt(["-b", "--body"]) || "";
+      const branch = opt(["--branch", "-H", "--head"]);
+      const draft = bool("--draft") || bool("-d");
+      const r = await pullRequest(cwd, { title, body, branch, draft, onProgress: progress });
+      if (!r.pushed) return `Nothing new to push. Pull request: ${r.pr.url}`;
+      return r.created ? `Opened pull request #${r.pr.number}: ${r.pr.url}` : `Pushed ${r.commit.slice(0, 7)} to ${r.branch}, which updates #${r.pr.number}: ${r.pr.url}`;
+    }
+    if (cmd === "pr" && (sub === "view" || sub === "status")) {
+      const root = await findRoot(cwd);
+      const meta = root && await readMeta(root);
+      if (!meta || !meta.pr) return 'No pull request yet for this clone. Make one: gh pr create -t "what it does"';
+      if (bool("--web") || bool("-w")) {
+        await sdk_default.run("browser", { url: meta.pr.url });
+        return `Opened ${meta.pr.url}`;
+      }
+      return `#${meta.pr.number} ${meta.pr.url}  (branch ${meta.branch} on ${meta.pushRepo})`;
+    }
+    return "usage: gh auth login|status|logout\n       gh repo clone [owner/repo] [dir] [-b ref]\n       gh status | gh diff [path..]\n       gh pr create -t <title> [-b <body>] [--branch name] [--draft] | gh pr view [--web]";
+  },
+  git() {
+    throw Object.assign(new Error("Git's wire protocol has no CORS headers, so browsers can't speak it to GitHub. Use `gh`, which speaks HTTP: gh repo clone, gh status, gh diff, gh pr create."), { status: 501, statusText: "Not Implemented" });
+  },
+  async code([target]) {
+    const p = P(target || ".");
+    await sdk_default.run("code", { path: p });
+    return `Opened ${p} in Code.`;
+  },
+  async hack(args2) {
+    const [sub, ...rest] = args2;
+    const must2 = async (r) => {
+      if (r.ok) return r;
+      let msg = r.statusText;
+      try {
+        msg = (await r.json()).error || msg;
+      } catch {
+      }
+      throw Object.assign(new Error(msg), { status: r.status, statusText: r.statusText });
+    };
+    if (sub === "ls") {
+      const list = await (await must2(await req("GET", "sys/hack"))).json();
+      if (!list.length) return "No dev machines. `hack` boots one from ~/src/wors.";
+      return list.map((d) => `${pad(d.name, 16)} ${pad(tilde(d.src), 28)} ${d.url}`).join("\n");
+    }
+    if (sub === "rm") {
+      if (!rest[0]) throw new Error("usage: hack rm <name>");
+      await must2(await req("DELETE", `sys/hack/${encodeURIComponent(rest[0])}`));
+      return `Deleted dev machine ${rest[0]} (and its disk). The source folder is untouched.`;
+    }
+    const bundles = args2.includes("--bundles");
+    const target = args2.find((a) => !a.startsWith("--"));
+    const dir = target ? P(target) : await findRoot(cwd) || DEFAULT_DIR;
+    const name = dir.split("/").pop().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "dev";
+    const info = await (await must2(await req("POST", `sys/hack/${name}`, { body: { src: dir, mode: bundles ? "bundles" : "source" } }))).json();
+    for (const p2 of await proc.list()) if (p2.entry === info.url) await proc.kill(p2.pid).catch(() => {
+    });
+    const p = await proc.spawn({ name: `WOrS (${name})`, title: `WOrS, booted from ${tilde(dir)}`, icon: "\u{1F9EA}", entry: info.url });
+    return `Booted ${tilde(dir)} as dev machine '${name}' (pid ${p.pid}).
+Its kernel runs inside this one, and its apps run ${bundles ? "their built bundles, in QuickJS" : "straight from source (no build step)"}. Its disk is separate from yours.
+Edit, then reload it (or run \`hack\` again).`;
+  }
+};
+(async () => {
+  renderPrompt();
+  try {
+    host = (await fs.read("/etc/hostname")).trim() || "wors";
+  } catch {
+  }
+  try {
+    const motd = await fs.read("/etc/motd");
+    for (const l of motd.replace(/\n$/, "").split("\n")) print(l, "term-dim");
+  } catch {
+  }
+  print("");
+  renderPrompt();
+  input.focus();
+  if (sdk_default.args.run) {
+    input.value = sdk_default.args.run;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  }
+})();
+
+})().catch(error => console.error('WOrS application failed', error));

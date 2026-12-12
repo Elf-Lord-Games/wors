@@ -6,7 +6,7 @@
  * worker), and errors are HTTP status codes.
  */
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 export const base = new URL('../', import.meta.url).href;
 const qs = new URLSearchParams(location.search);
 export const machine = ((qs.get('m') || 'main').toLowerCase().replace(/[^a-z0-9-]/g, '')) || 'main';
@@ -171,6 +171,7 @@ export const MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|
 /** Which apps can open a path, best first. */
 export function handlersFor(p) {
   const list = [];
+  if (/\.(elf|arm)$/i.test(p)) list.push(['ARM Linux executable', () => run('terminal', { run: 'arm ' + shellPath(p) })]);
   if (/\.wapp$/i.test(p)) list.push(['Launch', () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(['Photos', () => run('photos', { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(['Media Player', () => run('media', { path: p })]);
@@ -185,12 +186,17 @@ export function handlersFor(p) {
 }
 
 /** Open a path or URL with whatever makes sense. */
+const shellPath = path => path.replace(/([\s\\'"|>])/g, '\\$1');
 export async function open(target) {
   if (/^https?:\/\//i.test(target)) return run('browser', { url: target });
   const p = norm(target);
   const st = await fs.stat(p);
   if (!st) throw new Error(`404: ${p}: no such file or directory`);
   if (st.type === 'dir') return run('files', { path: p });
+  if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
+    const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
+    if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run('terminal', { run: 'arm ' + shellPath(p) });
+  }
   return handlersFor(p)[0][1]();
 }
 
