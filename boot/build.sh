@@ -106,6 +106,22 @@ POL
 EOF
 chmod +x config/hooks/live/0100-wors.hook.chroot
 
+# Don't sit at the boot menu: boot WOrS after 1 second (BIOS and UEFI).
+cat > config/hooks/live/0200-boot-timeout.hook.binary <<'EOF'
+#!/bin/sh
+for f in $(find . -path '*isolinux*' -name '*.cfg'); do
+  sed -i -e 's/^\([[:space:]]*\)timeout .*/\1timeout 10/I' "$f"
+done
+for f in $(find . -name 'isolinux.cfg' -path '*isolinux*'); do
+  grep -qi '^timeout' "$f" || sed -i '1i timeout 10' "$f"
+done
+for f in $(find . -name 'grub.cfg' -path '*boot/grub*'); do
+  if grep -q 'set timeout=' "$f"; then sed -i 's/set timeout=.*/set timeout=1/' "$f"; else sed -i '1i set timeout=1' "$f"; fi
+done
+echo "wors: boot menu timeouts:"; grep -ri 'timeout' $(find . -name '*.cfg' \( -path '*isolinux*' -o -path '*grub*' \)) || true
+EOF
+chmod +x config/hooks/live/0200-boot-timeout.hook.binary
+
 lb build 2>&1 | tail -n 200
 
 ISO="$(ls -1 ./*.iso | head -n 1)"
