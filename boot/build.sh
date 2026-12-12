@@ -29,7 +29,7 @@ lb config \
   --iso-application "WOrS" \
   --iso-publisher "Elf Lord Studios" \
   --iso-volume "WOrS" \
-  --bootappend-live "boot=live components quiet splash hostname=wors username=user user-fullname=WOrS loglevel=3 vt.global_cursor_default=0"
+  --bootappend-live "boot=live components quiet splash hostname=wors username=user user-fullname=WOrS loglevel=3 vt.global_cursor_default=0 console=ttyS0,115200 console=tty0"
 
 # ---------------------------------------------------------------- packages
 cat > config/package-lists/wors.list.chroot <<'EOF'
@@ -81,6 +81,10 @@ if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
 fi
 EOF
 
+# Boot diagnostics, written only to the serial port (CI reads it; you never see it).
+install -D -m 0755 "$SRC/boot/host/wors-diag" config/includes.chroot/usr/local/bin/wors-diag
+install -D -m 0644 "$SRC/boot/host/wors-diag.service" config/includes.chroot/etc/systemd/system/wors-diag.service
+
 # A quiet console: the only boot messages you should see are WOrS's own.
 install -d config/includes.chroot/etc/sysctl.d
 echo 'kernel.printk = 3 3 3 3' > config/includes.chroot/etc/sysctl.d/20-quiet.conf
@@ -90,6 +94,7 @@ cat > config/hooks/live/0100-wors.hook.chroot <<'EOF'
 #!/bin/sh
 set -e
 systemctl enable wors-host.service
+systemctl enable wors-diag.service
 systemctl enable NetworkManager.service || true
 # Chromium policy: no first-run nags, no default-browser prompts.
 mkdir -p /etc/chromium/policies/managed

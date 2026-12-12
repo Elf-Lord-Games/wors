@@ -14,6 +14,8 @@ export XDG_SESSION_TYPE=wayland
 export WLR_RENDERER_ALLOW_SOFTWARE=1
 export WLR_NO_HARDWARE_CURSORS=1
 
+exec >/tmp/wors-session.log 2>&1
+set -x
 exec cage -s -- chromium \
   --kiosk \
   --ozone-platform=wayland \

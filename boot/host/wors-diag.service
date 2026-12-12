@@ -1,0 +1,10 @@
+[Unit]
+Description=WOrS boot diagnostics (serial port only)
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 75
+ExecStart=/usr/local/bin/wors-diag
+
+[Install]
+WantedBy=multi-user.target
