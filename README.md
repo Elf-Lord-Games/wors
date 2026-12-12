@@ -1,4 +1,4 @@
-# WOrS: the Web Operating (r) System
+# WOrS: the **W**eb **O**pe**r**ating **S**ystem
 
 > You know how everything these days seems to be a web app?
 > So let's take that a step further.
@@ -117,6 +117,10 @@ To start fresh: Settings > Storage > Factory reset, or clear the site's data in 
 ## Honest limitations
 
 WOrS can't fake everything a browser won't allow: there's no hardware drivers of its own (the bootable image borrows Linux's), and process isolation is only as strong as an iframe. Everything else is real: the files persist, the processes are separate documents, the status codes are genuine HTTP responses, and the CSS does schedule your processes.
+
+## Contributing
+
+Pull requests welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how work happens and the house rules.
 
 ## License
 
