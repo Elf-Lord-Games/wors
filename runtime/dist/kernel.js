@@ -1,6 +1,6 @@
 (() => {
   // os/kernel.js
-  var KERNEL_VERSION = "0.3.0";
+  var KERNEL_VERSION = "0.3.1";
   var SCOPE_PATH = new URL(self.registration.scope).pathname;
   var SERVER = `WOrS-kernel/${KERNEL_VERSION}`;
   self.addEventListener("install", () => self.skipWaiting());
@@ -455,6 +455,12 @@ Things to try:
   var COPIED_FILES = [
     ["/boot/kernel.js", "os/kernel.js"],
     ["/bin/arm-hello", "examples/arm/hello.elf"],
+    ["/bin/arm-dynamic-hello", "examples/arm/dynamic-hello.elf"],
+    ["/bin/arm-pie-hello", "examples/arm/pie-hello.elf"],
+    ["/bin/arm-thumb-pie", "examples/arm/thumb-pie.elf"],
+    ["/lib/wors/ld-demo.so", "examples/arm/ld-demo.so"],
+    ["/lib/wors/libdemo.so", "examples/arm/libdemo.so"],
+    ["/home/user/ARM-demos.md", "examples/arm/README.md"],
     ["/apps/calculator/index.html", "examples/calculator/index.html"],
     ["/apps/calculator/style.css", "examples/calculator/style.css"],
     ["/apps/calculator/app.js", "examples/calculator/app.js"]

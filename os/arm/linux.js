@@ -173,6 +173,15 @@ export class Linux {
           if (ms < 0 || ms > 1000) throw error(22);
           await new Promise(resolve => setTimeout(resolve, ms)); return 0;
         }
+        case 180: { // ARM EABI aligns the 64-bit pread64 offset to r4/r5.
+          const fd = this.fd(a[0]);
+          if (fd.kind !== 'file') throw error(29);
+          if ((fd.flags & 3) === 1) throw error(9);
+          if (a[2] > 16 * 1024 * 1024 || signed(a[5]) < 0) throw error(22);
+          const offset = a[4] + a[5] * 0x100000000;
+          const bytes = fd.bytes.subarray(offset, offset + a[2]);
+          m.write(a[1], bytes); return bytes.length;
+        }
         case 183: { const bytes = new TextEncoder().encode(this.cwd + '\0'); if (bytes.length > a[1]) throw error(34); m.write(a[0], bytes); return bytes.length; }
         case 191: if (a[0] > 15) throw error(22); m.store32(a[1], a[0] === 3 ? 1024 * 1024 : 0x7fffffff); m.store32(a[1] + 4, 0x7fffffff); return 0;
         case 192: {
