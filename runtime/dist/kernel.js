@@ -403,7 +403,7 @@
      .process[data-name="Terminal"] { z-index: 10; }
 */
 `;
-  var MOTD = `Welcome to WOrS ${KERNEL_VERSION}, the Web Operating (r) System.
+  var MOTD = `Welcome to WOrS ${KERNEL_VERSION}, the Web Operating System (the r is in OpeRating).
 
   * Every syscall is an HTTP request. Run \`http on\` to watch them.
   * Every error is an HTTP status code. 404 means file not found. Literally.

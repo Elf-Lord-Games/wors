@@ -212,7 +212,7 @@ $('reset').onclick = async () => {
 
 /* ----------------------------------------------------------------- about */
 
-$('aboutText').innerHTML = `WOrS ${VERSION}, the Web Operating (r) System, by Elf Lord Studios.<br><br>
+$('aboutText').innerHTML = `WOrS ${VERSION}, the <b>W</b>eb <b>O</b>pe<b>r</b>ating <b>S</b>ystem, by Elf Lord Studios.<br><br>
 Kernel: <code>os/kernel.js</code>, running in QuickJS/WebAssembly through a service worker. Machine: <code>${W.esc(W.machine)}</code>.<br>
 Executable support: ARMv4T Linux static ELF (ARM and Thumb, soft-float).<br>
 Everything is a web app. We took that literally.`;

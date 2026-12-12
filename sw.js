@@ -1,3 +1,3 @@
 // Browser host for the QuickJS/WASM kernel. Generated assets are local.
-// Kernel SHA-256: e626aca350f0b90866e8053198564ed559f04b13a70ed4cbf653eaa91073ea96
+// Kernel SHA-256: fed52ba00b254b097df97c07f3ff32dc3e42c9db7892b2382049dfd206b164f1
 importScripts("runtime/dist/worker.js");

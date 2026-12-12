@@ -1,0 +1,16 @@
+#!/bin/sh
+# Boot diagnostics for CI. Writes only to the serial port, which nobody sees
+# on a real machine; the QEMU boot test saves it as serial.log.
+{
+  echo "=== wors-diag $(date) ==="
+  systemctl --no-pager --failed
+  systemctl --no-pager status wors-host getty@tty1 2>&1 | head -40
+  loginctl --no-pager list-sessions
+  ps -eo pid,user,tty,args --sort=pid | grep -v '\[' | tail -40
+  ls -la /home/user /run/user 2>&1
+  echo "--- warnings"
+  journalctl -b --no-pager -p warning | tail -60
+  echo "--- session log"
+  tail -n 80 /tmp/wors-session.log 2>&1
+  echo "=== /wors-diag ==="
+} > /dev/ttyS0 2>&1

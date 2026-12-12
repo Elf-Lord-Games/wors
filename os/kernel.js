@@ -396,7 +396,7 @@ const KERNEL_CSS = `/*
 */
 `;
 
-const MOTD = `Welcome to WOrS ${KERNEL_VERSION}, the Web Operating (r) System.
+const MOTD = `Welcome to WOrS ${KERNEL_VERSION}, the Web Operating System (the r is in OpeRating).
 
   * Every syscall is an HTTP request. Run \`http on\` to watch them.
   * Every error is an HTTP status code. 404 means file not found. Literally.

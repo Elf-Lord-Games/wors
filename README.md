@@ -1,4 +1,4 @@
-# WOrS: the Web Operating (r) System
+# WOrS: the **W**eb **O**pe**r**ating **S**ystem
 
 > You know how everything these days seems to be a web app?
 > So let's take that a step further.
@@ -213,6 +213,10 @@ of each VM, so long sessions can grow memory usage; reloading releases the page
 VMs, and a suspended service worker recreates its kernel VM on the next request.
 Browser rendering and I/O remain host operations. WOrS does not ship an entire
 browser inside WebAssembly.
+
+## Contributing
+
+Pull requests welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how work happens and the house rules.
 
 ## License
 
