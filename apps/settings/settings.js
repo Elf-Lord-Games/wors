@@ -246,9 +246,13 @@ async function checkForUpdates() {
     $('installUpdate').hidden = !u.available || !u.canInstall;
     $('installUpdate').textContent = `Install ${u.latest.tag}`;
     if (u.available && u.latest.notes) { $('updateNotes').hidden = false; $('updateNotes').textContent = u.latest.notes; }
+    let electron = false;
+    try { electron = top.document.body.classList.contains('wors-electron'); } catch { /* not ours */ }
     $('updateHostNote').textContent = u.host === 'browser'
       ? 'This is WOrS Lite: it runs whatever the website serves, so "installing" just fetches the newest kernel from it.'
-      : 'On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off.';
+      : electron
+        ? 'In the desktop app, updates are downloaded into the app data folder and used from the next reboot. This updates WOrS, not the Electron app around it.'
+        : 'On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off.';
   } catch (e) {
     $('updateInfo').textContent = `Couldn't check: ${e.message}`;
   }

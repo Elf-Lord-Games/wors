@@ -18,7 +18,7 @@ for (const name of [
 for (const name of [
   'fetch', 'getComputedStyle', 'getSelection', 'alert', 'confirm', 'prompt', 'open',
   'addEventListener', 'removeEventListener', 'dispatchEvent', 'requestAnimationFrame',
-  'cancelAnimationFrame', 'atob', 'btoa', 'matchMedia',
+  'cancelAnimationFrame', 'atob', 'btoa', 'matchMedia', 'postMessage',
 ]) bindings[name] = window[name].bind(window);
 bindings.setTimeout = (fn, ms, ...args) => {
   if (typeof fn !== 'function') throw new TypeError('WOrS timers require a function');

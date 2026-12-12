@@ -18,7 +18,8 @@ async function bootToDesktop(page) {
   await page.keyboard.press('Space');
   await page.getByRole('button', { name: /sign in/i }).click();
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
-  await expect(page.locator('#wors-desktop')).toBeVisible();
+  // First boot seeds the filesystem, which can take a while on a slow CI machine.
+  await expect(page.locator('#wors-desktop')).toBeVisible({ timeout: 30000 });
 }
 
 const call = (page, method, headers = {}) => page.evaluate(async ([method, headers]) => {

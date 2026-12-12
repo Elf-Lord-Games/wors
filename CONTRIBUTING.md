@@ -13,6 +13,24 @@ Thanks for helping make the **W**eb **O**pe**r**ating **S**ystem worse. Better. 
 
 ## Running it
 
+There are two editions, built from the same files: **WOrS**, the Electron desktop app in [`desktop/`](desktop), and **WOrS Lite**, the plain browser version that GitHub Pages serves. A change to WOrS itself works in both. Check it in both when it touches the Browser, networking, or power.
+
+### WOrS (desktop app)
+
+Install Node.js 22+, then:
+
+```sh
+cd desktop
+npm install
+npm run dev
+```
+
+`npm run dev` serves your working tree, opens DevTools, and rebuilds the bundles whenever you save a file under `os/`, `apps/`, `runtime/` or `examples/` (run `npm ci` in the repo root once, for esbuild). Press Ctrl+Shift+R to reload WOrS and see the change. F12 or Ctrl+Shift+I toggles DevTools. `npm start` is the same without the extras.
+
+Keep the Electron side thin. `desktop/` only does what a web page can't: serve WOrS, answer `_host/*`, unblock frames and CORS, and the privileged half of the WOrS Unchained protocol. New features go in WOrS, where WOrS Lite gets them too. PRs that touch `desktop/` also build the app for Windows, Linux and macOS (**Desktop app (Electron)** workflow); the builds are under the run's artifacts.
+
+### WOrS Lite (browser)
+
 Generated bundles and the QuickJS WASM engine are checked in, so the folder can be served directly over localhost (service workers need `localhost` or HTTPS):
 
 ```sh
@@ -29,7 +47,7 @@ The kernel source is `os/kernel.js`; `sw.js` is its generated service-worker hos
 
 WOrS is a joke that has to actually work. A change should keep both halves true:
 
-- **Everything is a web app**, including the OS. New features go in the web layer: the kernel (`os/kernel.js`), the window manager (`os/wm.js`), or an app in `apps/`. WOrS code runs inside QuickJS/WebAssembly, with browser APIs supplied by `runtime/`. The only native host code is `boot/host/wors-host.py`, and it should stay tiny.
+- **Everything is a web app**, including the OS. New features go in the web layer: the kernel (`os/kernel.js`), the window manager (`os/wm.js`), or an app in `apps/`. WOrS code runs inside QuickJS/WebAssembly, with browser APIs supplied by `runtime/`. The only host code is `boot/host/wors-host.py` on bare metal and `desktop/` in Electron, and both should stay tiny.
 - **Every error is an HTTP status code.** Syscalls are HTTP requests to `fs/`, `sys/` and `dev/`. Pick the funniest status code that is still correct.
 - **Everything visible is CSS-themeable** through `/etc/user.css`. Use the `--wors-*` variables and `wors-` class names in `os/theme.css`, not hard-coded colors.
 - **All paths are relative.** WOrS is hosted at a subpath (`/wors/`), so never use a leading `/` for files in the repo.
