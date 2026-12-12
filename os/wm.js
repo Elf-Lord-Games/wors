@@ -104,7 +104,15 @@ async function boot() {
     await line('FATAL: this browser has no service workers, so WOrS has no kernel. Try a newer browser, or a non-private window.', 'wors-boot-error');
     return;
   }
-  await step('Loading kernel /sw.js (service worker)', async () => {
+  // A dev machine (hack/<name>/, see docs/self-hosting.md): our sw.js lives in
+  // IndexedDB, and browsers only fetch service workers from the network, so
+  // the kernel that is already running runs it for us.
+  const hostedBy = NESTED && navigator.serviceWorker.controller
+    ? await fetch(base + 'sys/', { cache: 'no-store' }).then((r) => r.headers.get('X-WOrS-Hosted-By'), () => null)
+    : null;
+  if (hostedBy) {
+    await step(`Loading kernel ${new URL(base).pathname}sw.js from IndexedDB, hosted by ${hostedBy}`, async () => {});
+  } else await step('Loading kernel /sw.js (service worker)', async () => {
     const reg = await navigator.serviceWorker.register(base + 'sw.js', { scope: base });
     reg.update().catch(() => {});
     await navigator.serviceWorker.ready;
@@ -323,7 +331,7 @@ async function refreshApps() {
     if (e.type !== 'file' || !e.name.endsWith('.wapp')) continue;
     try { loaded.push({ path: `/apps/${e.name}`, ...(await fs.readJson(`/apps/${e.name}`)) }); } catch { /* broken wapp, skip */ }
   }
-  const order = ['Files', 'Terminal', 'Browser', 'App Store', 'Notepad', 'Photos', 'Media Player', 'Task Manager', 'Settings'];
+  const order = ['Files', 'Terminal', 'Browser', 'App Store', 'Notepad', 'Code', 'Photos', 'Media Player', 'Task Manager', 'Settings'];
   loaded.sort((a, b) => {
     const ia = order.indexOf(a.name), ib = order.indexOf(b.name);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.name.localeCompare(b.name);

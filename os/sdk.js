@@ -149,6 +149,7 @@ const SYSTEM = {
   terminal: { name: 'Terminal', icon: '🖥️', entry: 'apps/terminal/index.html' },
   files: { name: 'Files', icon: '📁', entry: 'apps/files/index.html' },
   notepad: { name: 'Notepad', icon: '📝', entry: 'apps/notepad/index.html' },
+  code: { name: 'Code', icon: '🧑‍💻', entry: 'apps/code/index.html' },
   browser: { name: 'Browser', icon: '🌐', entry: 'apps/browser/index.html' },
   taskmgr: { name: 'Task Manager', icon: '📊', entry: 'apps/taskmgr/index.html' },
   settings: { name: 'Settings', icon: '⚙️', entry: 'apps/settings/index.html' },
@@ -164,6 +165,7 @@ export function run(app, a = {}) {
 }
 
 export const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+export const CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
 export const MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 
 /** Which apps can open a path, best first. */
@@ -174,9 +176,11 @@ export function handlersFor(p) {
   if (MEDIA_EXT.test(p)) list.push(['Media Player', () => run('media', { path: p })]);
   if (/\.zip$/i.test(p)) list.push(['Files (extract)', () => run('files', { path: p.slice(0, p.lastIndexOf('/')) || '/', extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(['Browser', () => run('browser', { url: fs.url(p) })]);
+  if (CODE_EXT.test(p)) list.push(['Code', () => run('code', { path: p })]);
   if (TEXT_EXT.test(p) || !list.length) list.push(['Notepad', () => run('notepad', { path: p })]);
   if (!list.some(([n]) => n === 'Browser')) list.push(['Browser', () => run('browser', { url: fs.url(p) })]);
   if (!list.some(([n]) => n === 'Notepad')) list.push(['Notepad', () => run('notepad', { path: p })]);
+  if (TEXT_EXT.test(p) && !list.some(([n]) => n === 'Code')) list.push(['Code', () => run('code', { path: p })]);
   return list;
 }
 
@@ -453,7 +457,7 @@ export async function installUrl(appName, url, { icon = '🌍', bundled = true }
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
-  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT,
+  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT,
 };
 globalThis.WOrS = WOrS;
 export default WOrS;

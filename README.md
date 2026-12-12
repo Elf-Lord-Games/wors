@@ -39,9 +39,10 @@ Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To mak
 
 ## What's in the box
 
-- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
+- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
 - **Files**: places sidebar, thumbnails, Open with, Trash (with restore), zip and unzip, upload or drag and drop, download, and install apps.
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
+- **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `hack` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
 - **Photos** and **Media Player**: view images (zoom, rotate, set as wallpaper) and play audio and video, with seeking, served out of the filesystem by the kernel with real `206 Partial Content` responses.
 - **App Store**: see above.
 - **Browser**: an iframe with an address bar and bookmarks. Sites that refuse to be embedded (Google, GitHub, most big sites) get a WOrS error page with a button to open them in a real tab. Searches go to [Marginalia](https://search.marginalia.nu/), which does allow it; change it with `--browser-search` in `/etc/kernel.css`. YouTube links play through the embeddable player.
@@ -97,6 +98,9 @@ POST   sys/notify                show a notification {title, body}
 POST   sys/panic                 exactly what it sounds like
 POST   sys/reset                 factory reset (needs sudo)
 POST   sys/oauth/token           exchange an authorization code for a token
+GET    sys/hack                  list dev machines (WOrS booted from a source folder)
+POST   sys/hack/<name>           make one {src: "/home/user/src/wors"}; it runs at hack/<name>/
+DELETE sys/hack/<name>           delete it, and its disk
 
 GET    dev/null | dev/zero | dev/random | dev/urandom
 ```

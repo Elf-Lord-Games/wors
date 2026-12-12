@@ -1,6 +1,7 @@
 /* wsh: the WOrS web shell. Every command is a pile of fetch() calls. */
 
 import W, { fs, proc, req, norm, VERSION } from '../../os/sdk.js';
+import * as gh from '../../os/gh.js';
 
 W.applyTheme('terminal');
 
@@ -58,7 +59,32 @@ function renderPrompt() {
 
 term.addEventListener('mouseup', () => { if (!getSelection().toString()) input.focus(); });
 
+/** Ask the user for a line of input mid-command. Secret answers are not echoed or kept in history. */
+let asking = null;
+function ask(label, { secret = false } = {}) {
+  return new Promise((resolve) => {
+    asking = { resolve, secret, label };
+    promptEl.textContent = label;
+    input.type = secret ? 'password' : 'text';
+    inputLine.style.visibility = '';
+    input.focus();
+  });
+}
+function answer(value) {
+  const a = asking;
+  asking = null;
+  input.value = '';
+  input.type = 'text';
+  inputLine.style.visibility = 'hidden';
+  print(a.label + (value === null ? '^C' : a.secret ? '(hidden)' : value));
+  a.resolve(value);
+}
+
 input.addEventListener('keydown', async (e) => {
+  if (asking) {
+    if (e.key === 'Enter') { e.preventDefault(); answer(input.value); } else if (e.key === 'c' && e.ctrlKey) { e.preventDefault(); answer(null); }
+    return;
+  }
   if (e.key === 'Enter') {
     const line = input.value;
     input.value = '';
@@ -232,6 +258,9 @@ Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
            sudo <cmd>   http on|off   panic   reboot   shutdown   history   clear   exit
+Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b ref]   gh status
+           gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
+           code [path]   hack [dir] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
 
 Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
 
@@ -534,7 +563,8 @@ const COMMANDS = {
     return `HTTP tracing is ${showHttp ? 'on: every syscall this shell makes is printed' : 'off'}.`;
   },
   async panic() { await req('POST', 'sys/panic', { body: { reason: 'User typed `panic` into a terminal. They knew what they were doing.' } }); },
-  reboot() { window.top.location.reload(); },
+  // The parent is this machine's window manager (window.top might be a WOrS running a dev machine).
+  reboot() { window.parent.location.reload(); },
   shutdown() { if (window.parent && window.parent.wors && window.parent.wors.shutdown) window.parent.wors.shutdown(); else return 'Use the start menu to shut down.'; },
   history: () => hist.map((h, i) => `${lpad(i + 1, 4)}  ${h}`).join('\n'),
   clear() { clear(); },
@@ -577,6 +607,107 @@ const COMMANDS = {
     return list.filter((f) => !re || re.test(f.path.split('/').pop())).map((f) => f.path).join('\n');
   },
   async store() { await W.run('store'); return 'Opened App Store.'; },
+
+  /* ---- developing WOrS in WOrS (docs/self-hosting.md) ---- */
+
+  async gh(args) {
+    const [cmd, sub, ...rest] = args;
+    const opt = (names, list = rest) => {
+      const i = list.findIndex((a) => names.includes(a));
+      if (i < 0) return undefined;
+      const v = list[i + 1];
+      list.splice(i, 2);
+      return v;
+    };
+    const bool = (name, list = rest) => { const i = list.indexOf(name); if (i >= 0) list.splice(i, 1); return i >= 0; };
+    const progress = (m) => print(m, 'term-dim');
+
+    if (cmd === 'auth') {
+      if (sub === 'login') {
+        print('Paste a GitHub token. A classic token with the public_repo scope works; so does a fine-grained one with', 'term-dim');
+        print('Contents and Pull requests (read and write). Make one at https://github.com/settings/tokens', 'term-dim');
+        const t = await ask('? Token: ', { secret: true });
+        if (!t || !t.trim()) throw Object.assign(new Error('no token given'), { status: 400, statusText: 'Bad Request' });
+        const { data, headers } = await gh.api('GET', '/user', undefined, { tok: t.trim() });
+        await gh.setToken(t);
+        const scopes = headers.get('x-oauth-scopes');
+        return `Logged in to github.com as ${data.login}${scopes ? ` (scopes: ${scopes})` : ''}.\nThe token is in ${gh.TOKEN_FILE}. It leaves WOrS only as an Authorization header to api.github.com.`;
+      }
+      if (sub === 'logout') { await gh.clearToken(); return `Logged out. Deleted ${gh.TOKEN_FILE}.`; }
+      if (sub === 'status' || !sub) {
+        if (!(await gh.token())) return 'Not logged in. Run `gh auth login`. (Cloning public repositories works without it.)';
+        const { data, headers } = await gh.api('GET', '/user');
+        return `Logged in to github.com as ${data.login}. Token: ${gh.TOKEN_FILE}${headers.get('x-oauth-scopes') ? ` (scopes: ${headers.get('x-oauth-scopes')})` : ''}`;
+      }
+    }
+    if (cmd === 'repo' && sub === 'clone') {
+      const ref = opt(['-b', '--branch']);
+      const [repo, dir] = rest;
+      const target = dir ? P(dir) : repo ? P(`/home/user/src/${gh.parseRepo(repo).split('/')[1]}`) : gh.DEFAULT_DIR;
+      const r = await gh.clone(repo || gh.DEFAULT_REPO, target, { ref, onProgress: progress });
+      return `Cloned ${r.repo}@${r.base} (${r.commit.slice(0, 7)}) into ${r.dir}.\nNext: cd ${tilde(r.dir)}, \`code .\` to edit, \`hack\` to boot it, \`gh pr create\` to send it back.`;
+    }
+    if (cmd === 'status') {
+      const { root, meta, changes } = await gh.status(cwd);
+      const head = `On ${meta.branch ? `branch ${meta.branch} (${meta.pushRepo})` : `${meta.repo}@${meta.base}`}, at ${meta.commit.slice(0, 7)}${meta.pr ? `, PR #${meta.pr.number}` : ''}. Clone: ${tilde(root)}`;
+      if (!changes.length) return head + '\nNothing changed. 304 Not Modified.';
+      return [head, ...changes.map((c) => `  ${c.status}  ${c.path}`)].join('\n');
+    }
+    if (cmd === 'diff') {
+      const d = await gh.diff(cwd, [sub, ...rest].filter(Boolean));
+      return d || 'No changes.';
+    }
+    if (cmd === 'pr' && sub === 'create') {
+      const title = opt(['-t', '--title']);
+      const body = opt(['-b', '--body']) || '';
+      const branch = opt(['--branch', '-H', '--head']);
+      const draft = bool('--draft') || bool('-d');
+      const r = await gh.pullRequest(cwd, { title, body, branch, draft, onProgress: progress });
+      if (!r.pushed) return `Nothing new to push. Pull request: ${r.pr.url}`;
+      return r.created ? `Opened pull request #${r.pr.number}: ${r.pr.url}` : `Pushed ${r.commit.slice(0, 7)} to ${r.branch}, which updates #${r.pr.number}: ${r.pr.url}`;
+    }
+    if (cmd === 'pr' && (sub === 'view' || sub === 'status')) {
+      const root = await gh.findRoot(cwd);
+      const meta = root && await gh.readMeta(root);
+      if (!meta || !meta.pr) return 'No pull request yet for this clone. Make one: gh pr create -t "what it does"';
+      if (bool('--web') || bool('-w')) { await W.run('browser', { url: meta.pr.url }); return `Opened ${meta.pr.url}`; }
+      return `#${meta.pr.number} ${meta.pr.url}  (branch ${meta.branch} on ${meta.pushRepo})`;
+    }
+    return 'usage: gh auth login|status|logout\n       gh repo clone [owner/repo] [dir] [-b ref]\n       gh status | gh diff [path..]\n       gh pr create -t <title> [-b <body>] [--branch name] [--draft] | gh pr view [--web]';
+  },
+  git() {
+    throw Object.assign(new Error("Git's wire protocol has no CORS headers, so browsers can't speak it to GitHub. Use `gh`, which speaks HTTP: gh repo clone, gh status, gh diff, gh pr create."), { status: 501, statusText: 'Not Implemented' });
+  },
+  async code([target]) {
+    const p = P(target || '.');
+    await W.run('code', { path: p });
+    return `Opened ${p} in Code.`;
+  },
+  async hack(args) {
+    const [sub, ...rest] = args;
+    const must = async (r) => {
+      if (r.ok) return r;
+      let msg = r.statusText;
+      try { msg = (await r.json()).error || msg; } catch { /* not json */ }
+      throw Object.assign(new Error(msg), { status: r.status, statusText: r.statusText });
+    };
+    if (sub === 'ls') {
+      const list = await (await must(await req('GET', 'sys/hack'))).json();
+      if (!list.length) return 'No dev machines. `hack` boots one from ~/src/wors.';
+      return list.map((d) => `${pad(d.name, 16)} ${pad(tilde(d.src), 28)} ${d.url}`).join('\n');
+    }
+    if (sub === 'rm') {
+      if (!rest[0]) throw new Error('usage: hack rm <name>');
+      await must(await req('DELETE', `sys/hack/${encodeURIComponent(rest[0])}`));
+      return `Deleted dev machine ${rest[0]} (and its disk). The source folder is untouched.`;
+    }
+    const dir = sub ? P(sub) : (await gh.findRoot(cwd)) || gh.DEFAULT_DIR;
+    const name = dir.split('/').pop().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'dev';
+    const info = await (await must(await req('POST', `sys/hack/${name}`, { body: { src: dir } }))).json();
+    for (const p of await proc.list()) if (p.entry === info.url) await proc.kill(p.pid).catch(() => {});
+    const p = await proc.spawn({ name: `WOrS (${name})`, title: `WOrS, booted from ${tilde(dir)}`, icon: '🧪', entry: info.url });
+    return `Booted ${tilde(dir)} as dev machine '${name}' (pid ${p.pid}).\nIts kernel is ${tilde(dir)}/sw.js, run by this one. Its disk is separate from yours.\nEdit, then run \`hack\` again to reboot it.`;
+  },
 };
 
 /* ------------------------------------------------------------------ start */

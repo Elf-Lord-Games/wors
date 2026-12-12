@@ -18,9 +18,11 @@
  *   sys/<call>           kernel syscalls      boot, proc, time, uname, meminfo, dmesg, ...
  *   dev/<device>         devices              null, zero, random, urandom
  *   vm/<machine>/...     the same, for another machine (every bundled app gets one)
+ *   hack/<name>/...      a dev machine: a copy of WOrS's source in the filesystem, booted
+ *                        with its own (edited) kernel. See docs/self-hosting.md.
  */
 
-const KERNEL_VERSION = '0.2.0';
+const KERNEL_VERSION = '0.3.0';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 const SERVER = `WOrS-kernel/${KERNEL_VERSION}`;
 
@@ -95,7 +97,7 @@ const STATUS_TEXT = {
   200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 416: 'Range Not Satisfiable',
   301: 'Moved Permanently', 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found',
   405: 'Method Not Allowed', 409: 'Conflict', 412: 'Precondition Failed', 418: "I'm a teapot",
-  423: 'Locked', 429: 'Too Many Requests', 500: 'Internal Server Error', 507: 'Insufficient Storage',
+  423: 'Locked', 424: 'Failed Dependency', 429: 'Too Many Requests', 500: 'Internal Server Error', 502: 'Bad Gateway', 507: 'Insufficient Storage',
 };
 
 function respond(status, body, headers = {}, machine = 'main') {
@@ -127,7 +129,9 @@ function mimeFor(path, stored) {
 
 async function broadcast(msg) {
   const cs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  for (const c of cs) c.postMessage({ wors: true, ...msg });
+  // Dev machines (hack/) have their own kernel, and hear only from it.
+  const hackScope = new URL('hack/', self.registration.scope).href;
+  for (const c of cs) if (!c.url.startsWith(hackScope)) c.postMessage({ wors: true, ...msg });
 }
 
 /* ------------------------------------------------------------ filesystem */
@@ -417,6 +421,7 @@ const SYSTEM_APPS = [
   { file: 'terminal', name: 'Terminal', icon: '🖥️', entry: 'apps/terminal/index.html', size: '41 KB' },
   { file: 'files', name: 'Files', icon: '📁', entry: 'apps/files/index.html', size: '18 KB' },
   { file: 'notepad', name: 'Notepad', icon: '📝', entry: 'apps/notepad/index.html', size: '6 KB' },
+  { file: 'code', name: 'Code', icon: '🧑‍💻', entry: 'apps/code/index.html', size: '48 KB' },
   { file: 'browser', name: 'Browser', icon: '🌐', entry: 'apps/browser/index.html', size: '9 KB' },
   { file: 'taskmgr', name: 'Task Manager', icon: '📊', entry: 'apps/taskmgr/index.html', size: '8 KB' },
   { file: 'settings', name: 'Settings', icon: '⚙️', entry: 'apps/settings/index.html', size: '14 KB' },
@@ -530,7 +535,7 @@ async function handleSys(req, url, m, path) {
       return json(200, {
         kernel: KERNEL_VERSION,
         machine: m,
-        syscalls: ['boot', 'proc', 'time', 'uname', 'meminfo', 'dmesg', 'machines', 'notify', 'panic', 'reset', 'oauth/token'],
+        syscalls: ['boot', 'proc', 'time', 'uname', 'meminfo', 'dmesg', 'machines', 'hack', 'notify', 'panic', 'reset', 'oauth/token'],
         note: 'Every syscall is an HTTP request. You are looking at the syscall table. As JSON.',
       }, m);
     }
@@ -633,6 +638,8 @@ async function handleSys(req, url, m, path) {
       return err(405, 'GET /sys/machines', m);
     }
 
+    case 'hack': return handleHackSys(req, method, seg[1], m);
+
     case 'notify': {
       if (method !== 'POST') return err(405, 'POST /sys/notify {title, body}', m);
       const b = await readJson(req);
@@ -698,11 +705,191 @@ function handleDev(req, m, path) {
   }
 }
 
+/* ---------------------------------------------------------- dev machines */
+
+/*
+ * A dev machine is WOrS booted from a copy of its own source that lives in the
+ * filesystem (say ~/src/wors, from `gh repo clone`). Browsers fetch service
+ * worker scripts from the network, never through a service worker, so the
+ * copy can't register its own sw.js. Instead this kernel runs it: the copy's
+ * sw.js is evaluated in here with a borrowed `self` (its own scope, its own
+ * IndexedDB database, only its own windows as clients), and every request
+ * under hack/<name>/ goes to it first. Whatever it doesn't answer is served
+ * from the source folder. Edit ~/src/wors/sw.js and the next request boots
+ * the new kernel. Break it and you get 502 Bad Gateway, which is fair.
+ */
+
+const hackKernels = new Map(); // name -> { stamp, promise }
+const HACK_NAME = /^[a-z0-9-]{1,40}$/;
+const hackScope = (name) => new URL(`hack/${name}/`, self.registration.scope).href;
+
+async function hackInfo(name) {
+  const reg = await idbGet('meta', `hack:${name}`);
+  return reg && { ...reg, url: hackScope(name) };
+}
+
+async function handleHackSys(req, method, name, m) {
+  if (!name) {
+    if (method !== 'GET') return err(405, 'GET /sys/hack lists dev machines. POST /sys/hack/<name> {"src": "/home/user/src/wors"} makes one.', m);
+    const keys = (await idbKeys('meta')).filter((k) => k.startsWith('hack:'));
+    return json(200, await Promise.all(keys.map((k) => hackInfo(k.slice(5)))), m);
+  }
+  if (!HACK_NAME.test(name)) return err(400, 'Dev machine names are lowercase letters, digits and dashes.', m);
+  if (method === 'GET') {
+    const info = await hackInfo(name);
+    return info ? json(200, info, m) : err(404, `No dev machine called '${name}'.`, m);
+  }
+  if (method === 'POST' || method === 'PUT') {
+    const b = await readJson(req);
+    const src = norm(b.src || '/home/user/src/wors');
+    for (const f of ['index.html', 'sw.js']) {
+      const n = await idbGet('files', fkey(m, join(src, f)));
+      if (!n || n.type !== 'file') return err(424, `${join(src, f)} not found. A dev machine boots from a copy of WOrS (try \`gh repo clone\`).`, m);
+    }
+    const existed = await idbGet('meta', `hack:${name}`);
+    await idbPut('meta', `hack:${name}`, { name, machine: m, src, created: (existed && existed.created) || Date.now() });
+    dropHackKernel(name);
+    klog(`dev machine ${name}: mounted ${src} at hack/${name}/`);
+    return json(existed ? 200 : 201, await hackInfo(name), m);
+  }
+  if (method === 'DELETE') {
+    if (!(await idbGet('meta', `hack:${name}`))) return err(404, `No dev machine called '${name}'.`, m);
+    dropHackKernel(name);
+    await idbDel('meta', `hack:${name}`);
+    indexedDB.deleteDatabase(`hack-${name}:wors`);
+    klog(`dev machine ${name}: deleted`);
+    return respond(204, null, {}, m);
+  }
+  return err(405, 'GET, POST or DELETE /sys/hack/<name>', m);
+}
+
+function dropHackKernel(name) {
+  const old = hackKernels.get(name);
+  hackKernels.delete(name);
+  if (old) old.promise.then((k) => k.shutdown(), () => {});
+}
+
+async function hackKernel(name, reg) {
+  const kpath = join(reg.src, 'sw.js');
+  const node = await idbGet('files', fkey(reg.machine, kpath));
+  if (!node || node.type !== 'file') throw new Error(`${kpath} not found. A dev machine needs a kernel.`);
+  const stamp = `${reg.machine}|${reg.src}|${node.mtime}|${node.size}`;
+  const cur = hackKernels.get(name);
+  if (cur && cur.stamp === stamp) return cur.promise;
+  if (cur) dropHackKernel(name);
+  const promise = node.data.text().then((code) => bootHackKernel(name, reg, code));
+  hackKernels.set(name, { stamp, promise });
+  promise.catch(() => {
+    const now = hackKernels.get(name);
+    if (now && now.promise === promise) hackKernels.delete(name);
+  });
+  return promise;
+}
+
+function bootHackKernel(name, reg, code) {
+  const scope = hackScope(name);
+  const k = { name, reg, scope, scopePath: new URL(scope).pathname, listeners: {}, conns: [] };
+  const registration = { scope, active: null, update: async () => {}, unregister: async () => false };
+  const clients = {
+    matchAll: async (o) => (await self.clients.matchAll(o)).filter((c) => c.url.startsWith(scope)),
+    get: async (id) => { const c = await self.clients.get(id); return c && c.url.startsWith(scope) ? c : undefined; },
+    claim: async () => {},
+    openWindow: async () => null,
+  };
+  const addEventListener = (type, fn) => { (k.listeners[type] = k.listeners[type] || []).push(fn); };
+  const idb = {
+    open(dbName, version) {
+      const full = `hack-${name}:${dbName}`;
+      const r = version === undefined ? indexedDB.open(full) : indexedDB.open(full, version);
+      r.addEventListener('success', () => k.conns.push(r.result));
+      return r;
+    },
+    deleteDatabase: (dbName) => indexedDB.deleteDatabase(`hack-${name}:${dbName}`),
+    cmp: (a, b) => indexedDB.cmp(a, b),
+  };
+  const kfetch = (input, init) => {
+    const u = new URL(input instanceof Request ? input.url : String(input), scope);
+    return u.href.startsWith(scope) ? serveHackFile(k, u, input instanceof Request ? input : null) : fetch(input, init);
+  };
+  const own = {
+    registration, clients, addEventListener, removeEventListener: () => {}, skipWaiting: async () => {}, indexedDB: idb, fetch: kfetch,
+  };
+  const fakeSelf = new Proxy(self, {
+    get(t, key) {
+      if (key in own) return own[key];
+      const v = Reflect.get(t, key);
+      return typeof v === 'function' && !/^[A-Z]/.test(String(key)) ? v.bind(t) : v;
+    },
+  });
+  own.self = fakeSelf;
+  own.globalThis = fakeSelf;
+  const names = Object.keys(own);
+  const bootKernel = new Function(...names, `${code}\n//# sourceURL=${scope}sw.js`);
+  bootKernel(...names.map((n) => own[n]));
+  k.shutdown = () => { for (const c of k.conns) { try { c.close(); } catch { /* already closed */ } } };
+  klog(`dev machine ${name}: booted ${join(reg.src, 'sw.js')}`);
+  return k;
+}
+
+async function serveHackFile(k, u, request) {
+  let rel = u.pathname.slice(k.scopePath.length);
+  try { rel = decodeURIComponent(rel); } catch { /* keep raw */ }
+  const src = k.reg.src;
+  const m = k.reg.machine;
+  const path = norm(src + '/' + rel);
+  if (path !== src && !path.startsWith(src + '/')) return err(403, 'Nice try. A dev machine can only see its own source folder.', m);
+  let p = path;
+  let n = await idbGet('files', fkey(m, p));
+  if (n && n.type === 'dir') {
+    if (!u.pathname.endsWith('/')) { const r = new URL(u); r.pathname += '/'; return Response.redirect(r.href, 301); }
+    p = join(path, 'index.html');
+    n = await idbGet('files', fkey(m, p));
+  }
+  if (!n || n.type !== 'file') return err(404, `ENOENT: '${p}' is not in this dev machine's source`, m);
+  return serveFile(m, p, n, (request && request.method) || 'GET', request);
+}
+
+async function handleHack(event, url, name, rest) {
+  const reg = await idbGet('meta', `hack:${name}`);
+  if (!reg) return err(404, `No dev machine called '${name}'. Run \`hack\` in Terminal, or POST sys/hack/${name} {"src": "/home/user/src/wors"}.`);
+  if (!rest) { const r = new URL(url); r.pathname += '/'; return Response.redirect(r.href, 301); }
+  let k;
+  try {
+    k = await hackKernel(name, reg);
+  } catch (e) {
+    klog(`dev machine ${name}: kernel failed to boot: ${e && e.stack ? e.stack : e}`);
+    return err(502, `the dev kernel ${join(reg.src, 'sw.js')} failed to boot: ${e && e.message ? e.message : e}`);
+  }
+  let answer = null;
+  const ev = {
+    request: event.request,
+    clientId: event.clientId,
+    resultingClientId: event.resultingClientId,
+    respondWith(p) { answer = Promise.resolve(p); },
+    waitUntil(p) { event.waitUntil(Promise.resolve(p).catch(() => {})); },
+  };
+  let res;
+  try {
+    for (const fn of k.listeners.fetch || []) fn(ev);
+    res = answer ? await answer : await serveHackFile(k, url, event.request);
+  } catch (e) {
+    klog(`dev machine ${name}: kernel oops: ${e && e.stack ? e.stack : e}`);
+    return err(502, `the dev kernel crashed: ${e && e.message ? e.message : e}`);
+  }
+  try { res.headers.set('X-WOrS-Hosted-By', SERVER); } catch { /* redirects have immutable headers */ }
+  return res;
+}
+
 /* ------------------------------------------------------------------ router */
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== location.origin || !url.pathname.startsWith(SCOPE_PATH)) return;
+  const hm = url.pathname.slice(SCOPE_PATH.length).match(/^hack\/([a-z0-9-]+)(\/.*)?$/);
+  if (hm) {
+    event.respondWith(handleHack(event, url, hm[1], hm[2]).catch((e) => err(500, `Kernel oops: ${e && e.message ? e.message : e}`)));
+    return;
+  }
   const mm = url.pathname.slice(SCOPE_PATH.length).match(/^(?:vm\/([a-z0-9-]+)\/)?(fs|sys|dev)(\/.*)?$/);
   if (!mm) {
     // Not a syscall: the OS's own files. Always revalidate them, so an update
