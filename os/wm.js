@@ -415,7 +415,7 @@ function renderIcons() {
         ...(e.type === 'file' ? W.handlersFor(p).map(([n, fn]) => ({ label: `Open with ${n}`, icon: '↪️', action: fn })) : []),
         ...(e.type === 'file' && W.IMAGE_EXT.test(p) ? [{ label: 'Set as wallpaper', icon: '🖼️', action: () => setWallpaper(p) }] : []),
         '-',
-        { label: 'Rename…', icon: '✏️', action: async () => { const n = prompt('New name:', e.name); if (n && n !== e.name) await fs.move(p, `${DESKTOP_DIR}/${n}`).catch((err) => toast(err.message, 'wors-toast-error')); } },
+        { label: 'Rename…', icon: '✏️', action: async () => { const n = await W.ask('New name:', e.name); if (n && n !== e.name) await fs.move(p, `${DESKTOP_DIR}/${n}`).catch((err) => toast(err.message, 'wors-toast-error')); } },
         { label: 'Move to Trash', icon: '🗑️', action: () => W.trash(p).catch((err) => toast(err.message, 'wors-toast-error')) },
       ],
     });
@@ -485,8 +485,8 @@ function desktopMenu(x, y) {
     { label: 'Open Terminal', icon: '🖥️', action: () => W.run('terminal', { cwd: DESKTOP_DIR }) },
     { label: 'Open Files', icon: '📁', action: () => W.run('files', { path: DESKTOP_DIR }) },
     '-',
-    { label: 'New folder', icon: '📁', action: async () => { const n = prompt('Folder name:', 'New folder'); if (n) await fs.mkdir(`${DESKTOP_DIR}/${n}`, { parents: true }); } },
-    { label: 'New text file', icon: '📝', action: async () => { const n = prompt('File name:', 'note.txt'); if (n) { await fs.write(`${DESKTOP_DIR}/${n}`, '', { parents: true }); W.run('notepad', { path: `${DESKTOP_DIR}/${n}` }); } } },
+    { label: 'New folder', icon: '📁', action: async () => { const n = await W.ask('Folder name:', 'New folder'); if (n) await fs.mkdir(`${DESKTOP_DIR}/${n}`, { parents: true }); } },
+    { label: 'New text file', icon: '📝', action: async () => { const n = await W.ask('File name:', 'note.txt'); if (n) { await fs.write(`${DESKTOP_DIR}/${n}`, '', { parents: true }); W.run('notepad', { path: `${DESKTOP_DIR}/${n}` }); } } },
     '-',
     { label: 'Get more apps', icon: '🛍️', action: () => W.run('store') },
     { label: 'Change wallpaper…', icon: '🖼️', action: () => W.run('settings', { tab: 'appearance' }) },
@@ -527,8 +527,8 @@ function toggleMenu() {
   const search = h('input', { class: 'wors-menu-search', type: 'search', placeholder: 'Search apps, files, the web…', 'aria-label': 'Search', spellcheck: 'false' });
   const results = h('div', { class: 'wors-menu-apps' });
   const footer = h('div', { class: 'wors-menu-footer' },
-    item('Run…', '▶️', () => {
-      const t = prompt('Open a path, an app name, or a URL:', '/home/user');
+    item('Run…', '▶️', async () => {
+      const t = await W.ask('Open a path, an app name, or a URL:', '/home/user');
       if (!t) return;
       const a = apps.find((x) => x.name.toLowerCase() === t.toLowerCase());
       if (a) return launchApp(a);

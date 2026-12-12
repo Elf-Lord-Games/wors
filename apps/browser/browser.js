@@ -620,7 +620,7 @@ async function renderPage(t) {
     list.forEach((b, i) => {
       out.append(row('', b.title || b.url, b.url, openFromPage(b.url), [
         ['↑', () => { if (i > 0) { const l = list.slice(); [l[i - 1], l[i]] = [l[i], l[i - 1]]; saveBookmarks(l).then(() => renderPage(t)); } }],
-        ['Rename', () => { const n = prompt('Bookmark name:', b.title); if (n != null) saveBookmarks(list.map((x) => (x === b ? { ...x, title: n } : x))).then(() => renderPage(t)); }],
+        ['Rename', async () => { const n = await W.ask('Bookmark name:', b.title); if (n != null) saveBookmarks(list.map((x) => (x === b ? { ...x, title: n } : x))).then(() => renderPage(t)); }],
         ['Remove', () => saveBookmarks(list.filter((x) => x !== b)).then(() => renderPage(t)), 'danger'],
       ]));
     });
@@ -725,7 +725,7 @@ async function install() {
   const url = rewrite(currentUrl(t));
   if (!isWeb(url) && !isOurs(url)) { alert('Only web pages can be installed as apps.'); return; }
   if (!unchained && isBlocked(url)) { alert(`${host(url)} can't be embedded, so it can't be installed as a WOrS app. Install WOrS Unchained and it can.`); return; }
-  const name = prompt('Install this page as an app. Name:', t.title || host(url) || 'App');
+  const name = await W.ask('Install this page as an app. Name:', t.title || host(url) || 'App');
   if (!name) return;
   const bundled = !/--wapp-mode:\s*shared/.test(await fs.read('/etc/kernel.css').catch(() => ''));
   const p = await W.installUrl(name, url, { bundled });
