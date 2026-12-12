@@ -11,6 +11,6 @@
   echo "--- warnings"
   journalctl -b --no-pager -p warning | tail -60
   echo "--- session log"
-  tail -n 80 /tmp/wors-session.log 2>&1
+  tail -n 150 /tmp/wors-session.log 2>&1
   echo "=== /wors-diag ==="
 } > /dev/ttyS0 2>&1
