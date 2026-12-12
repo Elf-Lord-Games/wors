@@ -6,7 +6,7 @@
  * worker), and errors are HTTP status codes.
  */
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.3.1';
 export const base = new URL('../', import.meta.url).href;
 const qs = new URLSearchParams(location.search);
 export const machine = ((qs.get('m') || 'main').toLowerCase().replace(/[^a-z0-9-]/g, '')) || 'main';
@@ -456,10 +456,31 @@ export async function installUrl(appName, url, { icon = '🌍', bundled = true }
   return `/apps/${slug}.wapp`;
 }
 
+/* ------------------------------------------------------------- updates */
+
+// GET sys/update answers 426 Upgrade Required when there's a newer release.
+export const update = {
+  async check() {
+    const r = await req('GET', 'sys/update');
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req('POST', 'sys/update', { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally { sudo(false); }
+  },
+};
+
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
-  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT,
+  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, update,
 };
 globalThis.WOrS = WOrS;
 export default WOrS;
