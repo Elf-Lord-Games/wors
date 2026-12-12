@@ -260,7 +260,7 @@ let tabSeq = 0;
 const cur = () => active;
 const token = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-function newTab(url = HOME, { activate = true } = {}) {
+function newTab(url = HOME, { activate = true, append = false } = {}) {
   const t = {
     id: ++tabSeq, hist: [], pos: -1, title: 'New tab', icon: '', loading: false, expect: false,
     page: null, error: null, token: token(), frame: null, el: null, pageEl: null,
@@ -285,11 +285,11 @@ function newTab(url = HOME, { activate = true } = {}) {
   t.el.addEventListener('mousedown', (e) => { if (e.button === 0) activateTab(t); });
   t.el.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(t); });
   t.el.querySelector('button').addEventListener('click', (e) => { e.stopPropagation(); closeTab(t); });
-  $('tabs').insertBefore(t.el, $('newtab'));
-
-  const after = active ? tabs.indexOf(active) + 1 : tabs.length;
-  tabs.splice(activate ? tabs.length : after, 0, t);
-  if (!activate && active) $('tabs').insertBefore(t.el, active.el.nextSibling);
+  // New tabs go at the end; tabs opened in the background from a page go
+  // right after it, like every other browser.
+  const at = activate || append || !active ? tabs.length : tabs.indexOf(active) + 1;
+  $('tabs').insertBefore(t.el, tabs[at] ? tabs[at].el : $('newtab'));
+  tabs.splice(at, 0, t);
   if (activate || !active) activateTab(t);
   go(t, url);
   return t;
@@ -436,6 +436,7 @@ function onReport(t, { url, title, icon }) {
 }
 
 function onFrameLoad(t) {
+  if (!t.el || !t.frame.getAttribute('src')) return; // the initial about:blank
   t.loading = false;
   let same = false;
   try {
@@ -572,6 +573,12 @@ function row(icon, title, sub, onOpen, buttons = []) {
     r.append(b);
   }
   return r;
+}
+
+/** Show an internal page in its own tab, reusing one that already shows it. */
+function openPage(p) {
+  const t = tabs.find((x) => x.page === p);
+  if (t) activateTab(t); else newTab(p);
 }
 
 const openFromPage = (url) => (e) => (e.ctrlKey || e.metaKey || e.button === 1 ? newTab(url, { activate: false }) : go(cur(), url));
@@ -733,15 +740,15 @@ function toggleMenu() {
   const item = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { m.remove(); fn(); }; m.append(b); };
   const t = cur();
   item('➕ New tab', () => newTab());
-  item('🕘 History', () => go(t, 'wors:history'));
-  item('⭐ Bookmarks', () => go(t, 'wors:bookmarks'));
-  item('⬇️ Downloads', () => go(t, 'wors:downloads'));
+  item('🕘 History', () => openPage('wors:history'));
+  item('⭐ Bookmarks', () => openPage('wors:bookmarks'));
+  item('⬇️ Downloads', () => openPage('wors:downloads'));
   m.append(document.createElement('hr'));
   item('💾 Save this page to ~/Downloads', () => { const u = currentUrl(t); if (isWeb(u) || isOurs(u)) download(u); });
   item('↗ Open in a real tab', () => openReal(currentUrl(t) || $('url').value));
   item('📦 Install this page as an app', () => install().catch((e) => alert(e.message)));
   m.append(document.createElement('hr'));
-  item(unchained ? `⛓️‍💥 Unchained (v${unchained})` : '⛓️ Get WOrS Unchained', () => go(t, 'wors:unchained'));
+  item(unchained ? `⛓️‍💥 Unchained (v${unchained})` : '⛓️ Get WOrS Unchained', () => openPage('wors:unchained'));
   document.body.append(m);
   const r = $('menu').getBoundingClientRect();
   m.style.top = `${r.bottom + 4}px`;
@@ -763,7 +770,7 @@ $('fwd').onclick = () => forward();
 $('reload').onclick = () => reload();
 $('home').onclick = () => go(cur(), HOME);
 $('newtab').onclick = () => { newTab(); $('url').focus(); };
-$('dl').onclick = () => go(cur(), 'wors:downloads');
+$('dl').onclick = () => openPage('wors:downloads');
 $('menu').onclick = () => toggleMenu();
 $('star').onclick = () => {
   const url = currentUrl();
@@ -772,7 +779,7 @@ $('star').onclick = () => {
   if (b) saveBookmarks(allBookmarks().filter((x) => x !== b));
   else saveBookmarks([...allBookmarks(), { title: cur().title || host(url) || url, url }]);
 };
-$('chain').onclick = () => go(cur(), 'wors:unchained');
+$('chain').onclick = () => openPage('wors:unchained');
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && !e.altKey && e.code === 'KeyL') { e.preventDefault(); $('url').focus(); } else if (e.key === 'F5') { e.preventDefault(); reload(); } else if (e.altKey && e.code === 'ArrowLeft' && e.shiftKey) { back(); } else if (e.altKey && e.code === 'ArrowRight' && e.shiftKey) { forward(); }
 });
@@ -813,5 +820,5 @@ function detectUnchained() {
   $('chain').title = unchained ? `WOrS Unchained ${unchained}: every site loads here` : 'Chained: big sites refuse to load in frames. Click to fix that.';
   renderBookmarks();
   const urls = Array.isArray(W.args.urls) ? W.args.urls : [W.args.url || HOME];
-  urls.forEach((u, i) => newTab(u, { activate: i === 0 }));
+  urls.forEach((u, i) => newTab(u, { activate: i === 0, append: true }));
 })();
