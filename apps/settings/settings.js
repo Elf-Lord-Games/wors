@@ -215,7 +215,7 @@ $('reset').onclick = async () => {
 
 $('aboutText').innerHTML = `WOrS ${VERSION}, the <b>W</b>eb <b>O</b>pe<b>r</b>ating <b>S</b>ystem, by Elf Lord Studios.<br><br>
 Kernel: <code>os/kernel.js</code>, running in QuickJS/WebAssembly through a service worker. Machine: <code>${W.esc(W.machine)}</code>.<br>
-Executable support: ARMv4T Linux static ELF (ARM and Thumb, soft-float).<br>
+Executable support: ARMv4T Linux ELF (static or dynamic/PIE with an installed guest linker; ARM and Thumb, soft-float).<br>
 Everything is a web app. We took that literally.`;
 $('openHome').onclick = () => W.run('browser', { url: base + 'os/home.html' });
 $('openKernel').onclick = () => W.run('notepad', { path: '/boot/kernel.js' });
