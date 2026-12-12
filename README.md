@@ -5,7 +5,20 @@
 
 WOrS is an operating system where **everything is a web app**, including the operating system. It takes the web app trend as far as it will go, and then keeps going. It's also fully usable, even though no reasonable person would want to use it.
 
-**Try it:** https://elf-lord-games.github.io/wors/
+**Try it:** https://elf-lord-games.github.io/wors/ (that's **WOrS Lite**), or get **WOrS** for Windows, Linux or macOS from the [releases](../../releases).
+
+WOrS comes in two editions:
+
+| | **WOrS** (desktop app) | **WOrS Lite** (browser) |
+|---|---|---|
+| What it is | WOrS inside Electron, so it ships its own copy of Chromium | WOrS in a browser tab |
+| Where | [`desktop/`](desktop), `npm start`, or a download from the releases | https://elf-lord-games.github.io/wors/, or any static file server |
+| The Browser | Every site loads, Google and GitHub included | Sites that refuse to be framed get an error page |
+| `fetch()` from WOrS to other sites | No CORS: git smart HTTP to GitHub works | Only sites that send CORS headers |
+| Shut down | Quits the app | "It is now safe to close your tab." |
+| Install size | About 250 MB, most of it Chromium | 0 bytes |
+
+Yes, the full edition of an OS whose running joke is that every app bundles its own copy of WOrS, Electron-style, is itself an Electron app. Every app you install in it bundles a copy of WOrS, which ships its own copy of Chromium. We regret nothing.
 
 WOrS now runs its JavaScript inside **QuickJS compiled to WebAssembly**. The
 kernel, desktop, built-in apps, and included Calculator execute in the inner
@@ -33,8 +46,8 @@ QuickJS → WebAssembly → the browser.
 | The clock | Polls `GET /sys/time` every second. Time is an API now. |
 | Swap | 4 KB of cookies. |
 | `sudo` | Adds an `X-WOrS-Sudo: please` header. |
-| Apps | **Electron-style.** Every installed app ships with its **own complete copy of WOrS**. Launching Calculator boots a whole second WOrS (with its own kernel instance, filesystem and window manager) in kiosk mode, then runs Calculator inside it. Task Manager lists the bloat. |
-| Shutting down | Closing the tab. You'll be asked "Leave site? Changes you made may not be saved." (On bare metal, it actually powers off.) |
+| Apps | **Electron-style.** Every installed app ships with its **own complete copy of WOrS**. Launching Calculator boots a whole second WOrS (with its own kernel instance, filesystem and window manager) in kiosk mode, then runs Calculator inside it. Task Manager lists the bloat. WOrS itself is also an Electron app now; see above. |
+| Shutting down | Closing the tab. You'll be asked "Leave site? Changes you made may not be saved." (On bare metal, it actually powers off. In the desktop app, it quits.) |
 
 ## Running existing web apps
 
@@ -54,7 +67,7 @@ Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To mak
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
 - **Photos** and **Media Player**: view images (zoom, rotate, set as wallpaper) and play audio and video, with seeking, served out of the filesystem by the kernel with real `206 Partial Content` responses.
 - **App Store**: see above.
-- **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs, back and forward, history, bookmarks and downloads, all kept in the WOrS filesystem (`~/.config/browser/`, `~/Downloads`). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) (change it with `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in.
+- **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs, back and forward, history, bookmarks and downloads, all kept in the WOrS filesystem (`~/.config/browser/`, `~/Downloads`). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) (change it with `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
 - **Task Manager**: processes, fake memory usage, real disk usage, and every machine (kernel) that's running, including the ones apps left behind.
 - **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), wallpaper, kernel config, storage, backup to .zip and restore, and factory reset.
 
@@ -67,6 +80,25 @@ The desktop has the things you'd expect: a start menu that searches apps and fil
 | Alt+Left / Right / Up / Down | Snap left / right, maximize, restore |
 | Alt+Q | Close the window |
 | Alt+` | Switch windows |
+
+## WOrS, the desktop app
+
+[`desktop/`](desktop) runs WOrS in Electron, without a browser's limits. It's the same WOrS, from the same files: the shell is about 600 lines of main process, server and preload, and every feature still lives in WOrS itself.
+
+```sh
+cd desktop
+npm install
+npm start          # WOrS, full window
+npm run dev        # the same, plus DevTools, and edits rebuild the bundles
+```
+
+What Electron adds:
+
+- **The Browser loads everything.** `X-Frame-Options` and CSP `frame-ancestors` are dropped for pages framed inside WOrS, so Google, GitHub and the rest load in the Browser and as installed apps. The app answers the Browser's WOrS Unchained hello, so the Browser behaves exactly as it does with the extension: the address bar follows you, downloads go to `~/Downloads` in WOrS, and load errors become status codes.
+- **No CORS for WOrS.** Requests WOrS makes to other sites get CORS headers added, preflights included. Git's smart HTTP to GitHub works from inside WOrS. Cookies are never added to a request that didn't already ask for them.
+- **A host.** The app answers `_host/info`, `_host/poweroff` and `_host/reboot`, the same endpoints [`wors-host.py`](boot/host/wors-host.py) has on bare metal, so Shut down quits the app and Reboot relaunches it. It also answers `_host/update` and `_host/rollback`, so WOrS can install a newer WOrS release into the app's user-data folder. The Electron shell itself doesn't update itself. `_host/info` says `"kind": "electron"`, which is how WOrS tells it from bare metal.
+
+WOrS is served from `http://127.0.0.1:9677` (9677 is WORS on a phone keypad). The port is part of the origin, and the origin owns your files, so don't change it unless you want a fresh disk. Details, flags and hotkeys are in [`desktop/README.md`](desktop/README.md).
 
 ## Booting it for real
 
@@ -126,7 +158,7 @@ Writing your own WOrS-aware app? Import [`os/sdk.js`](os/sdk.js) (`fs`, `proc`, 
 
 ## Running it locally
 
-The checkout includes generated runtime assets and the WASM engine, so it can
+For the desktop app, see [WOrS, the desktop app](#wors-the-desktop-app). For WOrS Lite: the checkout includes generated runtime assets and the WASM engine, so it can
 be served directly as static files without installing dependencies. Service
 workers need `localhost` or HTTPS:
 
