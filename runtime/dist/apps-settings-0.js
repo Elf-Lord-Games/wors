@@ -779,7 +779,12 @@ ${u.available ? "426 Upgrade Required: an update is available." : "200 OK: you a
       $("updateNotes").hidden = false;
       $("updateNotes").textContent = u.latest.notes;
     }
-    $("updateHostNote").textContent = u.host === "browser" ? 'This is WOrS Lite: it runs whatever the website serves, so "installing" just fetches the newest kernel from it.' : "On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off.";
+    let electron = false;
+    try {
+      electron = top.document.body.classList.contains("wors-electron");
+    } catch {
+    }
+    $("updateHostNote").textContent = u.host === "browser" ? 'This is WOrS Lite: it runs whatever the website serves, so "installing" just fetches the newest kernel from it.' : electron ? "In the desktop app, updates are downloaded into the app data folder and used from the next reboot. This updates WOrS, not the Electron app around it." : "On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off.";
   } catch (e) {
     $("updateInfo").textContent = `Couldn't check: ${e.message}`;
   }
