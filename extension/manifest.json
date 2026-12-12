@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "WOrS Unchained",
+  "short_name": "Unchained",
+  "version": "1.0.0",
+  "description": "Lets the WOrS Browser load any website, by removing X-Frame-Options and CSP from pages framed inside WOrS. Only in tabs that are running WOrS.",
+  "homepage_url": "https://github.com/Elf-Lord-Games/wors/tree/main/extension",
+  "author": "Elf Lord Studios",
+  "permissions": ["declarativeNetRequest", "webNavigation", "downloads", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://elf-lord-games.github.io/wors/*", "http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["frame.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "unchained@wors.elf-lord-games.github.io",
+      "strict_min_version": "128.0"
+    }
+  }
+}
