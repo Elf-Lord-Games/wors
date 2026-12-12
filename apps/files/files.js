@@ -118,7 +118,7 @@ async function del() {
 
 async function rename() {
   if (!selected) return;
-  const name = prompt('New name:', selected.name);
+  const name = await W.ask('New name:', selected.name);
   if (!name || name === selected.name) return;
   await fs.move(full(selected.name), full(name)).catch(fail);
   nav(cwd, false);
@@ -232,13 +232,13 @@ $('download').onclick = () => downloadSel();
 $('empty').onclick = emptyTrash;
 $('restore').onclick = async () => { if (selected) { const to = await W.restoreFromTrash(selected.name).catch(fail); if (to) $('status').textContent = `Restored to ${to}`; nav(cwd, false); } };
 $('newfolder').onclick = async () => {
-  const name = prompt('Folder name:', 'New folder');
+  const name = await W.ask('Folder name:', 'New folder');
   if (!name) return;
   await fs.mkdir(full(name)).catch(fail);
   nav(cwd, false);
 };
 $('newfile').onclick = async () => {
-  const name = prompt('File name:', 'untitled.txt');
+  const name = await W.ask('File name:', 'untitled.txt');
   if (!name) return;
   try { await fs.write(full(name), ''); await W.open(full(name)); } catch (e) { fail(e); }
   nav(cwd, false);
@@ -259,7 +259,7 @@ $('install').onclick = () => {
 };
 
 async function install(name, files) {
-  const appName = prompt('App name:', name);
+  const appName = await W.ask('App name:', name);
   if (!appName) return;
   const bundled = !/--wapp-mode:\s*shared/.test(await fs.read('/etc/kernel.css').catch(() => ''));
   $('status').textContent = `Installing ${appName} (${files.length} files)...`;

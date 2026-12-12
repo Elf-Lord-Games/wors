@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.4.1";
+var VERSION = "0.4.2";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -493,6 +493,40 @@ var update = {
     }
   }
 };
+function ask(message, value = "") {
+  return new Promise((resolve2) => {
+    if (!document.getElementById("wors-ask-style")) {
+      const style = document.createElement("style");
+      style.id = "wors-ask-style";
+      style.textContent = `
+:where(.wors-ask) { border: 1px solid rgba(255,255,255,.15); border-radius: 12px; padding: 18px; min-width: min(380px, 90vw);
+  background: #1e1f33; color: #e8e8f0; font: 14px system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+:where(.wors-ask)::backdrop { background: rgba(0,0,0,.35); }
+:where(.wors-ask-message) { display: block; white-space: pre-line; margin-bottom: 10px; }
+:where(.wors-ask-input) { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2);
+  background: #12131f; color: inherit; font: inherit; }
+:where(.wors-ask-buttons) { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+:where(.wors-ask button) { padding: 6px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: #2b2d48; color: inherit; font: inherit; cursor: pointer; }
+:where(.wors-ask .wors-ask-ok) { background: #6c5ce7; border-color: #6c5ce7; color: #fff; }`;
+      document.head.append(style);
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "wors-ask";
+    dialog.innerHTML = '<form method="dialog"><label><span class="wors-ask-message"></span><input class="wors-ask-input" spellcheck="false"></label><div class="wors-ask-buttons"><button type="button" class="wors-ask-cancel">Cancel</button><button value="ok" class="wors-ask-ok">OK</button></div></form>';
+    dialog.querySelector(".wors-ask-message").textContent = message;
+    const input = dialog.querySelector(".wors-ask-input");
+    input.value = value;
+    dialog.querySelector(".wors-ask-cancel").addEventListener("click", () => dialog.close("cancel"));
+    dialog.addEventListener("close", () => {
+      const ok = dialog.returnValue === "ok";
+      dialog.remove();
+      resolve2(ok ? input.value : null);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    input.select();
+  });
+}
 var WOrS = {
   VERSION,
   base,
@@ -533,7 +567,8 @@ var WOrS = {
   IMAGE_EXT,
   MEDIA_EXT,
   CODE_EXT,
-  update
+  update,
+  ask
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
