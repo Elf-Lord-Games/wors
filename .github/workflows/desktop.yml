@@ -44,6 +44,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Check every file main.js requires gets packaged
+        run: node scripts/check-files.js
+
       - name: Take the version from the tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
