@@ -1,0 +1,80 @@
+{
+  "name": "wors-desktop",
+  "productName": "WOrS",
+  "version": "0.3.0",
+  "description": "WOrS, the Web Operating System, bundled with its own copy of Chromium. Like every good app.",
+  "main": "main.js",
+  "private": true,
+  "license": "MIT",
+  "author": "Elf Lord Studios",
+  "homepage": "https://github.com/Elf-Lord-Games/wors",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "icon": "electron scripts/icon.js",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.elf-lord-games.wors",
+    "productName": "WOrS",
+    "copyright": "Copyright (c) Elf Lord Studios. MIT License.",
+    "artifactName": "WOrS-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "server.js",
+      "preload.js",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "..",
+        "to": "wors",
+        "filter": [
+          "index.html",
+          "sw.js",
+          "LICENSE",
+          "os/**/*",
+          "apps/**/*",
+          "runtime/**/*",
+          "examples/**/*",
+          "vendor/**/*",
+          "extension/**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "portable": {
+      "artifactName": "WOrS-${version}-win-${arch}-portable.${ext}"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "category": "System",
+      "executableName": "wors"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": null
+    }
+  }
+}

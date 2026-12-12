@@ -14,7 +14,9 @@ const KIOSK_TITLE = qs.get('title') || 'App';
 const NESTED = window.top !== window;
 const SESSION_FILE = '/var/lib/session.json';
 const DESKTOP_DIR = '/home/user/Desktop';
-let HOST = null; // set when running on bare metal (the bootable image)
+let HOST = null; // set when a host answers _host/info: bare metal (the bootable image) or Electron
+const ELECTRON = () => !!HOST && HOST.kind === 'electron';
+const hostLabel = () => (!HOST ? '' : ELECTRON() ? 'Electron' : 'bare metal');
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -95,8 +97,10 @@ async function boot() {
       const r = await fetch(base + '_host/info', { headers: { 'X-WOrS-Host': '1' }, cache: 'no-store' });
       if (r.ok && (r.headers.get('content-type') || '').includes('json')) HOST = await r.json();
     } catch { /* no host */ }
-    await line(HOST ? `Probing for bare metal: found ${HOST.name || 'a real computer'}. WOrS is your actual operating system now. Condolences.` : 'Probing for bare metal: none found. Running in a browser tab, as nature intended.');
-    if (HOST) document.body.classList.add('wors-bare-metal');
+    await line(!HOST ? 'Probing for bare metal: none found. Running in a browser tab, as nature intended.'
+      : ELECTRON() ? `Probing for bare metal: found ${HOST.name || 'Electron'} (Electron ${HOST.electron || '?'}). WOrS now ships its own copy of Chromium, like every respectable app.`
+      : `Probing for bare metal: found ${HOST.name || 'a real computer'}. WOrS is your actual operating system now. Condolences.`);
+    if (HOST) document.body.classList.add(ELECTRON() ? 'wors-electron' : 'wors-bare-metal');
   }
   if (KIOSK) {
     await step(`Unpacking bundled copy of WOrS ${VERSION} for "${KIOSK_TITLE}" (2.4 GB)`, () => sleep(fastBoot ? 0 : 300));
@@ -240,7 +244,7 @@ async function desktop() {
   netEl = h('span', { class: 'wors-tray-net', title: '' });
   battEl = h('span', { class: 'wors-tray-battery', hidden: true });
   const taskbar = h('div', { class: 'wors-taskbar', role: 'toolbar' }, startBtn, tasksEl,
-    h('div', { class: 'wors-tray' }, netEl, battEl, h('span', { class: 'wors-tray-kernel', title: `Kernel ${VERSION}, machine "${machine}"${HOST ? ', on bare metal' : ''}` }, machine === 'main' ? '🧠' : '📦'), clockEl));
+    h('div', { class: 'wors-tray' }, netEl, battEl, h('span', { class: 'wors-tray-kernel', title: `Kernel ${VERSION}, machine "${machine}"${HOST ? `, on ${hostLabel()}` : ''}` }, machine === 'main' ? '🧠' : '📦'), clockEl));
   taskbar.addEventListener('contextmenu', (e) => { if (e.target === taskbar || e.target === tasksEl) { e.preventDefault(); taskbarMenu(e.clientX, e.clientY); } });
   menuEl = h('div', { class: 'wors-menu', role: 'menu', hidden: true });
   procTableEl = h('div', { id: 'wors-proctable', class: 'wors-proctable', 'aria-hidden': 'true' },
@@ -523,7 +527,7 @@ function toggleMenu() {
     if (e.key === 'ArrowDown') { e.preventDefault(); const first = results.querySelector('.wors-menu-item'); if (first) first.focus(); }
   });
   menuEl.replaceChildren(
-    h('div', { class: 'wors-menu-header' }, h('span', { class: 'wors-menu-user' }, '👤 user'), h('span', { class: 'wors-menu-version' }, `WOrS ${VERSION}${HOST ? ' · bare metal' : ''}`)),
+    h('div', { class: 'wors-menu-header' }, h('span', { class: 'wors-menu-user' }, '👤 user'), h('span', { class: 'wors-menu-version' }, `WOrS ${VERSION}${HOST ? ` · ${hostLabel()}` : ''}`)),
     search, results, h('div', { class: 'wors-menu-sep' }), footer);
   renderApps();
   menuEl.hidden = false;

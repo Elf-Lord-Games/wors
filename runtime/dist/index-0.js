@@ -521,6 +521,8 @@ var NESTED = window.top !== window;
 var SESSION_FILE = "/var/lib/session.json";
 var DESKTOP_DIR = "/home/user/Desktop";
 var HOST = null;
+var ELECTRON = () => !!HOST && HOST.kind === "electron";
+var hostLabel = () => !HOST ? "" : ELECTRON() ? "Electron" : "bare metal";
 var $ = (sel, root = document) => root.querySelector(sel);
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -601,8 +603,8 @@ async function boot() {
       if (r.ok && (r.headers.get("content-type") || "").includes("json")) HOST = await r.json();
     } catch {
     }
-    await line(HOST ? `Probing for bare metal: found ${HOST.name || "a real computer"}. WOrS is your actual operating system now. Condolences.` : "Probing for bare metal: none found. Running in a browser tab, as nature intended.");
-    if (HOST) document.body.classList.add("wors-bare-metal");
+    await line(!HOST ? "Probing for bare metal: none found. Running in a browser tab, as nature intended." : ELECTRON() ? `Probing for bare metal: found ${HOST.name || "Electron"} (Electron ${HOST.electron || "?"}). WOrS now ships its own copy of Chromium, like every respectable app.` : `Probing for bare metal: found ${HOST.name || "a real computer"}. WOrS is your actual operating system now. Condolences.`);
+    if (HOST) document.body.classList.add(ELECTRON() ? "wors-electron" : "wors-bare-metal");
   }
   if (KIOSK) {
     await step(`Unpacking bundled copy of WOrS ${VERSION} for "${KIOSK_TITLE}" (2.4 GB)`, () => sleep(fastBoot ? 0 : 300));
@@ -768,7 +770,7 @@ async function desktop() {
     { class: "wors-taskbar", role: "toolbar" },
     startBtn,
     tasksEl,
-    h("div", { class: "wors-tray" }, netEl, battEl, h("span", { class: "wors-tray-kernel", title: `Kernel ${VERSION}, machine "${machine}"${HOST ? ", on bare metal" : ""}` }, machine === "main" ? "\u{1F9E0}" : "\u{1F4E6}"), clockEl)
+    h("div", { class: "wors-tray" }, netEl, battEl, h("span", { class: "wors-tray-kernel", title: `Kernel ${VERSION}, machine "${machine}"${HOST ? `, on ${hostLabel()}` : ""}` }, machine === "main" ? "\u{1F9E0}" : "\u{1F4E6}"), clockEl)
   );
   taskbar.addEventListener("contextmenu", (e) => {
     if (e.target === taskbar || e.target === tasksEl) {
@@ -1152,7 +1154,7 @@ function toggleMenu() {
     }
   });
   menuEl.replaceChildren(
-    h("div", { class: "wors-menu-header" }, h("span", { class: "wors-menu-user" }, "\u{1F464} user"), h("span", { class: "wors-menu-version" }, `WOrS ${VERSION}${HOST ? " \xB7 bare metal" : ""}`)),
+    h("div", { class: "wors-menu-header" }, h("span", { class: "wors-menu-user" }, "\u{1F464} user"), h("span", { class: "wors-menu-version" }, `WOrS ${VERSION}${HOST ? ` \xB7 ${hostLabel()}` : ""}`)),
     search,
     results,
     h("div", { class: "wors-menu-sep" }),
