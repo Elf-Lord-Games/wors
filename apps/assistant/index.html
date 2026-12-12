@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Assistant</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    /* Every class here starts with assistant- so /etc/user.css can restyle it. */
+    body[data-app="assistant"] {
+      --assistant-user-bg: var(--wors-accent);
+      --assistant-user-fg: var(--wors-accent-fg);
+      --assistant-claude-bg: var(--wors-surface-2);
+      --assistant-claude-fg: var(--wors-fg);
+      --assistant-tool-fg: var(--wors-muted);
+      --assistant-confirm-border: #ffb347;
+    }
+    .assistant-title { font-weight: 700; margin-right: 4px; }
+    .assistant-model { max-width: 220px; }
+    .assistant-log { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; user-select: text; }
+    .assistant-msg { max-width: 88%; padding: 8px 12px; border-radius: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+    .assistant-user { align-self: flex-end; background: var(--assistant-user-bg); color: var(--assistant-user-fg); border-bottom-right-radius: 4px; }
+    .assistant-claude { align-self: flex-start; background: var(--assistant-claude-bg); color: var(--assistant-claude-fg); border-bottom-left-radius: 4px; }
+    .assistant-claude code { font-family: var(--wors-mono); font-size: .92em; background: rgba(0, 0, 0, .25); padding: 1px 4px; border-radius: 4px; }
+    .assistant-code { font: 12.5px/1.45 var(--wors-mono); background: rgba(0, 0, 0, .3); padding: 8px 10px; border-radius: 6px; overflow: auto; margin: 6px 0; white-space: pre; }
+    .assistant-thinking { align-self: flex-start; color: var(--wors-muted); font-style: italic; font-size: 12.5px; }
+    .assistant-thinking::after { content: '…'; animation: assistant-dots 1.2s steps(3) infinite; display: inline-block; width: 1.2em; overflow: hidden; vertical-align: bottom; }
+    @keyframes assistant-dots { from { width: 0; } to { width: 1.2em; } }
+    .assistant-tool { align-self: flex-start; font: 12.5px/1.4 var(--wors-mono); color: var(--assistant-tool-fg); white-space: pre-wrap; word-break: break-all; }
+    .assistant-tool .assistant-status { margin-left: 6px; font-weight: 700; }
+    .assistant-note { align-self: center; font-size: 12px; color: var(--wors-muted); }
+    .assistant-error { align-self: stretch; border: 1px solid var(--wors-danger); color: var(--wors-danger); padding: 8px 12px; border-radius: 8px; white-space: pre-wrap; }
+    .assistant-confirm { align-self: stretch; border: 1px solid var(--assistant-confirm-border); border-radius: 10px; padding: 10px 12px; background: rgba(255, 179, 71, .08); }
+    .assistant-confirm-title { font-weight: 700; margin-bottom: 6px; }
+    .assistant-confirm-requests { font: 12.5px/1.45 var(--wors-mono); white-space: pre-wrap; word-break: break-all; margin: 0 0 8px; }
+    .assistant-confirm-buttons { display: flex; gap: 6px; }
+    .assistant-confirm-buttons .assistant-allow { background: var(--wors-danger); color: #fff; }
+    .assistant-confirm.assistant-decided { opacity: .65; }
+    .assistant-composer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--wors-border); background: var(--wors-surface-2); flex: none; }
+    .assistant-prompt { flex: 1; resize: none; min-height: 40px; max-height: 160px; font: inherit; }
+    .assistant-setup { flex: 1; overflow: auto; padding: 24px; max-width: 560px; margin: 0 auto; line-height: 1.5; }
+    .assistant-setup h1 { font-size: 20px; margin: 0 0 8px; }
+    .assistant-setup-row { display: flex; gap: 6px; margin: 12px 0; }
+    .assistant-setup-row input { flex: 1; font-family: var(--wors-mono); }
+    .assistant-setup small { color: var(--wors-muted); }
+    .assistant-empty { margin: auto; text-align: center; color: var(--wors-muted); max-width: 420px; }
+    .assistant-empty button { margin: 4px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="toolbar assistant-toolbar">
+    <span class="assistant-title">🤖 Assistant</span>
+    <select id="model" class="assistant-model" aria-label="Model"></select>
+    <span class="grow"></span>
+    <button id="new" type="button" title="Forget this conversation">New chat</button>
+    <button id="key" type="button" title="Change or forget your API key">API key</button>
+  </div>
+  <section id="setup" class="assistant-setup" hidden>
+    <h1>Hello. I'm the Assistant.</h1>
+    <p>I'm the AI agent built into WOrS, because it's 2026 and an operating system without one is legally a toaster. I can read and write your files, open apps, run Terminal commands and make raw syscalls. I'll ask before I delete anything, kill anything, use <code>sudo</code> or turn the computer off.</p>
+    <p>I run on Claude, so I need a Claude API key. Make one in the <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Claude Console</a> under Settings &gt; API keys, and paste it here.</p>
+    <form id="setupForm" class="assistant-setup-row">
+      <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..." aria-label="API key">
+      <button id="saveKey" type="submit">Save key</button>
+    </form>
+    <p><small>The key is saved to <code>~/.config/assistant/api-key</code>, a file in your WOrS filesystem (which is IndexedDB, in this browser). It's sent to <code>api.anthropic.com</code> and nowhere else, and never in a URL. Anything that can read your files can read it, the same as <code>~/.ssh</code> on any other OS. Settings &gt; Back up includes it.</small></p>
+    <p id="setupExtra" hidden><button id="forgetKey" type="button">Forget my key</button> <button id="cancelSetup" type="button">Back to the chat</button></p>
+  </section>
+  <main id="log" class="assistant-log" aria-live="polite" hidden></main>
+  <form id="composer" class="assistant-composer" hidden>
+    <textarea id="prompt" class="assistant-prompt" rows="2" placeholder="Ask me to do something to your computer. Enter sends, Shift+Enter is a new line." aria-label="Message"></textarea>
+    <button id="send" type="submit">Send</button>
+    <button id="stop" type="button" hidden>Stop</button>
+  </form>
+  <div id="status" class="statusbar">Ready.</div>
+  <script type="application/wors" src="../../runtime/dist/apps-assistant-0.js" data-source="assistant.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

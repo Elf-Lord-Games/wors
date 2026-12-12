@@ -71,6 +71,7 @@ Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To mak
 - **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs, back and forward, history, bookmarks and downloads, all kept in the WOrS filesystem (`~/.config/browser/`, `~/Downloads`). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) (change it with `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
 - **Task Manager**: processes, fake memory usage, real disk usage, and every machine (kernel) that's running, including the ones apps left behind.
 - **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), wallpaper, kernel config, storage, backup to .zip and restore, and factory reset.
+- **Assistant**: an AI agent that operates the OS for you. See [The Assistant](#the-assistant).
 
 The desktop has the things you'd expect: a start menu that searches apps and files, right-click menus, window snapping (drag to an edge, or Alt+arrows), and your windows come back after a reboot (`/var/lib/session.json`).
 
@@ -78,9 +79,32 @@ The desktop has the things you'd expect: a start menu that searches apps and fil
 | --- | --- |
 | Ctrl+Space | Open the start menu and search |
 | Alt+T / Alt+E | Terminal / Files |
+| Alt+A | Summon the Assistant |
 | Alt+Left / Right / Up / Down | Snap left / right, maximize, restore |
 | Alt+Q | Close the window |
 | Alt+` | Switch windows |
+
+## The Assistant
+
+It's 2026, so every piece of software has to have an AI agent built in, and an operating system without one is legally a toaster. WOrS's is called **Assistant** (🤖, Alt+A), named the way every other WOrS app is named: after what it is.
+
+It runs on Claude, and it talks to the Claude API straight from the browser with `fetch()` and server-sent events (there's no server to hide behind, so it sends `anthropic-dangerous-direct-browser-access: true`, which is the most honest header name in this repository). It defaults to Claude Sonnet 5.5, with Claude Opus 5.5 in the model menu. The first time you open it, it asks for a [Claude API key](https://console.anthropic.com/settings/keys) and saves it to `~/.config/assistant/api-key`, a file in your WOrS filesystem. The key is sent only to `api.anthropic.com`, in a header, never in a URL or a log. Anything that can read your files can read it, as with `~/.ssh` anywhere else, and Settings > Back up includes it.
+
+Its tools are WOrS syscalls, and every result it gets back starts with the HTTP status line the kernel answered with, so it gets a real `404 Not Found` when it guesses a path wrong:
+
+| Tool | Syscalls | Asks you first? |
+|---|---|---|
+| `list_directory`, `read_file` | `GET fs/<path>` | No |
+| `write_file`, `make_directory` | `PUT` / `MKCOL fs/<path>` | Only to replace an existing file |
+| `move` | `MOVE fs/<path>` | Only if the destination exists |
+| `delete` | `MOVE` to `~/.Trash`, or a real `DELETE` | Always |
+| `list_processes`, `kill_process` | `GET` / `DELETE sys/proc/<pid>` | Killing, always |
+| `open`, `launch_app` | `POST sys/proc` (the SDK's `open` and `run`) | No |
+| `run_command` | Opens a Terminal, runs one `wsh` line, and reads the output back from `~/.cache/assistant/` (IPC is a `PUT` and a `GET`) | Unless every command in it only looks (`ls`, `cat`, `grep`, `ps`, ...) and nothing is redirected |
+| `syscall` | Any method, any path | Anything but `GET`/`HEAD`, and anything with `X-WOrS-Sudo` |
+| `power` | Shut down or reboot | Always |
+
+Confirmation cards show the exact requests that will be sent, with Deny focused. If you deny, Claude gets `403 Forbidden`. Other errors are status codes too: a bad key is the API's `401`, a refusal is `451 Unavailable For Legal Reasons`, and an agent that goes round in circles stops with `508 Loop Detected`. Like everything else, it restyles from `/etc/user.css` (every class starts with `assistant-`). Conversations live only in the window; New chat forgets them.
 
 ## WOrS, the desktop app
 
@@ -183,7 +207,7 @@ npm run serve
 ```
 
 Then open `http://127.0.0.1:8000`. `npm run test:browser` exercises boot, OAuth,
-the desktop, ARM executables, pipes, redirects, cancellation, Files and Notepad.
+the desktop, ARM executables, pipes, redirects, cancellation, Files, Notepad, and the Assistant (against a fake Claude API, so no key is needed).
 On Windows it uses installed Edge; elsewhere run `npx playwright install chromium`
 first. Nothing is downloaded by WOrS at runtime. The engine's WASM bytes are
 bundled locally, so GitHub Pages and the bootable image both work.

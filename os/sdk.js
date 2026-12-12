@@ -6,7 +6,7 @@
  * worker), and errors are HTTP status codes.
  */
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 export const base = new URL('../', import.meta.url).href;
 const qs = new URLSearchParams(location.search);
 export const machine = ((qs.get('m') || 'main').toLowerCase().replace(/[^a-z0-9-]/g, '')) || 'main';
@@ -156,6 +156,7 @@ const SYSTEM = {
   photos: { name: 'Photos', icon: '🖼️', entry: 'apps/photos/index.html' },
   media: { name: 'Media Player', icon: '🎵', entry: 'apps/media/index.html' },
   store: { name: 'App Store', icon: '🛍️', entry: 'apps/store/index.html' },
+  assistant: { name: 'Assistant', icon: '🤖', entry: 'apps/assistant/index.html' },
 };
 
 export function run(app, a = {}) {
@@ -412,7 +413,7 @@ export async function zip(files) {
 export function hotkeyName(e) {
   if (e.ctrlKey && e.code === 'Space') return 'launcher';
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
-  return ({ KeyQ: 'close', Backquote: 'cycle', ArrowUp: 'maximize', ArrowDown: 'minimize', ArrowLeft: 'snap-left', ArrowRight: 'snap-right', KeyT: 'terminal', KeyE: 'files' })[e.code] || null;
+  return ({ KeyQ: 'close', Backquote: 'cycle', ArrowUp: 'maximize', ArrowDown: 'minimize', ArrowLeft: 'snap-left', ArrowRight: 'snap-right', KeyT: 'terminal', KeyE: 'files', KeyA: 'assistant' })[e.code] || null;
 }
 
 function forwardHotkeys() {

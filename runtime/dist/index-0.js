@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.4.0";
+var VERSION = "0.5.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -169,7 +169,8 @@ var SYSTEM = {
   settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
   photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
   media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
-  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" }
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -428,7 +429,7 @@ async function zip(files) {
 function hotkeyName(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
-  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files" }[e.code] || null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant" }[e.code] || null;
 }
 function forwardHotkeys() {
   if (window.parent === window) return;
@@ -937,7 +938,7 @@ async function refreshApps() {
     } catch {
     }
   }
-  const order = ["Files", "Terminal", "Browser", "App Store", "Notepad", "Code", "Photos", "Media Player", "Task Manager", "Settings"];
+  const order = ["Files", "Terminal", "Browser", "App Store", "Notepad", "Code", "Photos", "Media Player", "Task Manager", "Settings", "Assistant"];
   loaded.sort((a, b) => {
     const ia = order.indexOf(a.name), ib = order.indexOf(b.name);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.name.localeCompare(b.name);
@@ -1260,6 +1261,17 @@ function focusedPid() {
   for (const [pid2, w] of wins) if (w.el.classList.contains("wors-focused")) best = pid2;
   return best;
 }
+function summonAssistant() {
+  const open2 = [...wins.values()].find((w) => /apps\/assistant\/index\.html/.test(w.proc.entry || ""));
+  if (!open2) return sdk_default.run("assistant");
+  restore(open2.proc.pid);
+  focusWin(open2.proc.pid);
+  try {
+    open2.frame.focus();
+    open2.frame.contentWindow.postMessage({ wors: "assistant-focus" }, "*");
+  } catch {
+  }
+}
 function hotkey(name, fromPid) {
   const pid2 = fromPid || focusedPid();
   switch (name) {
@@ -1286,6 +1298,9 @@ function hotkey(name, fromPid) {
       return true;
     case "files":
       sdk_default.run("files");
+      return true;
+    case "assistant":
+      summonAssistant();
       return true;
     case "cycle": {
       const order = [...wins.values()].filter((w) => !w.minimized).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
