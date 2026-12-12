@@ -62,6 +62,7 @@ EOF
 mkdir -p config/includes.chroot/opt/wors config/includes.chroot/opt/wors-host
 rsync -a --delete \
   --exclude '.git' --exclude '.github' --exclude 'boot' --exclude 'out' --exclude '.claude' \
+  --exclude 'node_modules' --exclude '.cache' --exclude 'test-results' --exclude 'playwright-report' \
   "$SRC/" config/includes.chroot/opt/wors/
 install -m 0755 "$SRC/boot/host/wors-host.py" config/includes.chroot/opt/wors-host/wors-host.py
 install -D -m 0644 "$SRC/boot/host/wors-host.service" config/includes.chroot/etc/systemd/system/wors-host.service

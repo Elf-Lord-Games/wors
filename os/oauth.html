@@ -41,7 +41,7 @@
     <p>WOrS Desktop could not sign you in to your own computer. This is working as intended.</p>
     <button id="retry" type="button">Try again</button>
   </div>
-  <script>
+  <script type="application/wors" data-bundle="../runtime/dist/os-oauth-0.js">
     const qs = new URLSearchParams(location.search);
     const redirect = qs.get('redirect_uri');
     const client = qs.get('client_id') === 'wors-desktop' ? 'WOrS Desktop' : (qs.get('client_id') || 'An unknown app');
@@ -75,5 +75,6 @@
     };
     document.getElementById('retry').onclick = () => location.reload();
   </script>
+  <script type="module" src="../runtime/dist/browser.js"></script>
 </body>
 </html>

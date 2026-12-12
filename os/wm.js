@@ -88,6 +88,7 @@ async function boot() {
   document.body.dataset.machine = machine;
   if (KIOSK) document.body.classList.add('wors-kiosk');
   await line(`WOrS BIOS v${VERSION}  (c) ${new Date().getFullYear()} Elf Lord Studios`, 'wors-boot-title');
+  await line('JavaScript inception: WOrS → QuickJS → WebAssembly → browser', 'wors-boot-title');
   await line(`Detecting hardware: 1 x browser tab, ${navigator.hardwareConcurrency || '?'} x CPU core (borrowed), ${screen.width}x${screen.height} display`);
   if (!KIOSK && !NESTED) {
     try {
@@ -621,6 +622,7 @@ function saveGeom(w) {
 }
 
 function openWindow(p) {
+  if (p.headless) return;
   if (p.pid === 1 || wins.has(p.pid)) return;
   if (wins.size >= cssMs('--max-processes', 64)) {
     proc.kill(p.pid).catch(() => {});
@@ -964,6 +966,7 @@ Press any key to reboot.`;
 }
 
 window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu };
+if (typeof __publish === 'function') __publish(window.wors);
 
 boot().catch((e) => {
   if (e && e.message === 'halt') return;

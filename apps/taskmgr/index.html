@@ -33,7 +33,7 @@
     </table>
   </div>
   <div class="statusbar" id="status">Polling GET /sys/proc every second. Everything here is an HTTP request.</div>
-  <script type="module">
+  <script type="application/wors" data-bundle="../../runtime/dist/apps-taskmgr-0.js">
     import W, { proc, req, esc, base } from '../../os/sdk.js';
     W.applyTheme('taskmgr');
     const $ = (id) => document.getElementById(id);
@@ -71,5 +71,6 @@
     refresh();
     setInterval(refresh, 1000);
   </script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
 </body>
 </html>
