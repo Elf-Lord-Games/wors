@@ -93,6 +93,15 @@ def type_text(text):
             press(ch)
 
 
+# Sign in: the login button has focus, and two Tabs reach Allow on the OAuth page.
+press("ret")
+time.sleep(10 if kvm else 25)
+press("tab")
+press("tab")
+press("ret")
+time.sleep(20 if kvm else 45)
+shot("signed-in")
+
 for name, url in [("browser-hn", "https://news.ycombinator.com/"), ("browser-github", "https://github.com/Elf-Lord-Games/wors")]:
     press("alt", "t")
     time.sleep(10 if kvm else 25)
