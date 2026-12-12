@@ -1,0 +1,16 @@
+{
+  "name": "wors-dice",
+  "version": "1.0.0",
+  "description": "Roll a die. Roll a six, get confetti. A demo WOrS app you install with npm.",
+  "keywords": ["wors-app", "wors"],
+  "license": "MIT",
+  "files": ["index.html", "dice.js", "dice.css"],
+  "wors": {
+    "name": "Dice",
+    "icon": "🎲",
+    "entry": "index.html"
+  },
+  "dependencies": {
+    "canvas-confetti": "^1.9.0"
+  }
+}

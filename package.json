@@ -1,6 +1,6 @@
 {
   "name": "wors",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "WOrS: a web operating system running inside QuickJS/WebAssembly",
   "main": "sw.js",
   "directories": {

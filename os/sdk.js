@@ -6,7 +6,7 @@
  * worker), and errors are HTTP status codes.
  */
 
-export const VERSION = '0.4.2';
+export const VERSION = '0.4.3';
 export const base = new URL('../', import.meta.url).href;
 const qs = new URLSearchParams(location.search);
 export const machine = ((qs.get('m') || 'main').toLowerCase().replace(/[^a-z0-9-]/g, '')) || 'main';
@@ -523,10 +523,16 @@ export function ask(message, value = '') {
   });
 }
 
+/* ------------------------------------------------------------------ npm */
+
+// npm install, into /node_modules. See os/npm.js and docs/npm.md.
+export { npm } from './npm.js';
+import { npm } from './npm.js';
+
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
-  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, update, ask,
+  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, update, ask, npm,
 };
 globalThis.WOrS = WOrS;
 export default WOrS;

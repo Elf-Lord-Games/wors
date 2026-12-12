@@ -1,6 +1,6 @@
 (() => {
   // os/kernel.js
-  var KERNEL_VERSION = "0.4.2";
+  var KERNEL_VERSION = "0.4.3";
   var SCOPE_PATH = new URL(self.registration.scope).pathname;
   var SERVER = `WOrS-kernel/${KERNEL_VERSION}`;
   self.addEventListener("install", () => self.skipWaiting());
@@ -1041,6 +1041,72 @@ Things to try:
     }
     return res;
   }
+  function pickExport(target) {
+    if (typeof target === "string") return target;
+    if (Array.isArray(target)) {
+      for (const t of target) {
+        const p = pickExport(t);
+        if (p) return p;
+      }
+      return null;
+    }
+    if (!target || typeof target !== "object") return null;
+    for (const c of ["browser", "import", "module", "default"]) if (c in target) {
+      const p = pickExport(target[c]);
+      if (p) return p;
+    }
+    return null;
+  }
+  function packageEntry(pkg, sub) {
+    const key = sub ? "./" + sub : ".";
+    let exp = pkg.exports;
+    if (exp !== void 0 && exp !== null) {
+      if (typeof exp === "string" || Array.isArray(exp) || !Object.keys(exp).some((k) => k.startsWith("."))) exp = { ".": exp };
+      let found = key in exp ? pickExport(exp[key]) : null;
+      if (!found) {
+        for (const [k, v] of Object.entries(exp)) {
+          const star = k.indexOf("*");
+          if (star < 0) continue;
+          const before = k.slice(0, star), after = k.slice(star + 1);
+          if (key.length >= k.length - 1 && key.startsWith(before) && key.endsWith(after)) {
+            const t = pickExport(v);
+            if (t) {
+              found = t.split("*").join(key.slice(before.length, key.length - after.length));
+              break;
+            }
+          }
+        }
+      }
+      if (found) return found.replace(/^\.\//, "");
+      if (sub) return null;
+    }
+    if (sub) return sub;
+    return String(pkg.module || (typeof pkg.browser === "string" ? pkg.browser : "") || pkg.main || "index.js").replace(/^\.\//, "");
+  }
+  async function handleNodeModules(req, m, path) {
+    const parts = path.split("/").filter(Boolean);
+    const fsBase = new URL((m === "main" ? "" : `vm/${m}/`) + "fs", self.registration.scope).href;
+    if (!parts.length) return Response.redirect(fsBase + "/node_modules/", 302);
+    const n = parts[0].startsWith("@") ? 2 : 1;
+    const name = parts.slice(0, n).join("/"), sub = parts.slice(n).join("/");
+    const dir = `/node_modules/${name}`;
+    const pj = await idbGet("files", fkey(m, dir + "/package.json"));
+    if (!pj || pj.type !== "file") return err(404, `Cannot find module '${name}'. Try: npm install ${name}`, m);
+    let pkg;
+    try {
+      pkg = JSON.parse(await pj.data.text());
+    } catch {
+      return err(500, `${dir}/package.json is not JSON`, m);
+    }
+    const entry = packageEntry(pkg, sub);
+    if (!entry) return err(403, `'./${sub}' is not exported by ${name} (see its package.json "exports")`, m);
+    for (const guess of ["", ".js", ".mjs", "/index.js", "/index.mjs"]) {
+      const file = norm(`${dir}/${entry}${guess}`);
+      const f = await idbGet("files", fkey(m, file));
+      if (f && f.type === "file") return Response.redirect(fsBase + file.split("/").map(encodeURIComponent).join("/"), 302);
+    }
+    return err(404, `${name} says its entry is '${entry}', and there is no such file in ${dir}`, m);
+  }
   self.addEventListener("fetch", (event) => {
     const url = new URL(event.request.url);
     if (url.origin !== location.origin || !url.pathname.startsWith(SCOPE_PATH)) return;
@@ -1049,7 +1115,7 @@ Things to try:
       event.respondWith(handleHack(event, url, hm[1], hm[2]).catch((e) => err(500, `Kernel oops: ${e && e.message ? e.message : e}`)));
       return;
     }
-    const mm = url.pathname.slice(SCOPE_PATH.length).match(/^(?:vm\/([a-z0-9-]+)\/)?(fs|sys|dev)(\/.*)?$/);
+    const mm = url.pathname.slice(SCOPE_PATH.length).match(/^(?:vm\/([a-z0-9-]+)\/)?(fs|sys|dev|node_modules)(\/.*)?$/);
     if (!mm) {
       if (event.request.method === "GET" && /\.(js|css|html)$|\/$/.test(url.pathname)) {
         event.respondWith(fetch(event.request, { cache: "no-cache" }).catch(() => fetch(event.request)));
@@ -1065,6 +1131,7 @@ Things to try:
       try {
         if (kind === "fs") res = await handleFs(event.request, url, machine, path);
         else if (kind === "sys") res = await handleSys(event.request, url, machine, path);
+        else if (kind === "node_modules") res = await handleNodeModules(event.request, machine, path);
         else res = handleDev(event.request, machine, path);
       } catch (e) {
         klog(`Oops: ${e && e.stack ? e.stack : e}`);
