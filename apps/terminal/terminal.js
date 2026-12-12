@@ -268,7 +268,8 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
 ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
-           Static ARM Linux ELF, soft-float. Pipes, redirects and Ctrl+C work.
+           ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
+           Pipes, redirects and Ctrl+C work.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch

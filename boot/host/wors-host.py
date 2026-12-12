@@ -46,29 +46,41 @@ MAX_DOWNLOAD = 300 * 1024 * 1024
 update_lock = threading.Lock()
 
 
+def child_path(root, *parts):
+    root = os.path.realpath(root)
+    path = os.path.realpath(os.path.join(root, *parts))
+    try:
+        inside_root = os.path.commonpath((root, path)) == root
+    except ValueError:
+        inside_root = False
+    if not inside_root:
+        raise ValueError("path escapes its root")
+    return path
+
+
 def served_root():
     """The installed update if there is a usable one, else the built-in WOrS."""
     try:
         with open(os.path.join(STATE, "current")) as f:
             tag = f.read().strip()
-        path = os.path.join(STATE, "releases", tag)
-        if TAG_RE.match(tag) and os.path.isfile(os.path.join(path, "index.html")):
+        path = child_path(child_path(STATE, "releases"), tag)
+        if TAG_RE.fullmatch(tag) and os.path.isfile(child_path(path, "index.html")):
             return path
-    except OSError:
+    except (OSError, ValueError):
         pass
     return ROOT
 
 
 def version_of(root):
     try:
-        with open(os.path.join(root, "os", "kernel.js"), encoding="utf-8") as f:
+        with open(child_path(root, "os", "kernel.js"), encoding="utf-8") as f:
             m = re.search(r"KERNEL_VERSION = '([^']+)'", f.read())
             if m:
                 return m.group(1)
-    except OSError:
+    except (OSError, ValueError):
         pass
     try:
-        with open(os.path.join(root, "package.json"), encoding="utf-8") as f:
+        with open(child_path(root, "package.json"), encoding="utf-8") as f:
             return json.load(f).get("version")
     except (OSError, ValueError):
         return None
@@ -76,12 +88,14 @@ def version_of(root):
 
 def install_release(tag):
     """Download a release tarball from GitHub and make it the served WOrS."""
+    if not TAG_RE.fullmatch(tag):
+        raise ValueError("invalid release tag")
     url = f"https://codeload.github.com/{REPO}/tar.gz/refs/tags/{tag}"
-    releases = os.path.join(STATE, "releases")
+    releases = child_path(STATE, "releases")
     os.makedirs(releases, exist_ok=True)
     work = tempfile.mkdtemp(prefix="update-", dir=STATE)
     try:
-        archive = os.path.join(work, "release.tar.gz")
+        archive = child_path(work, "release.tar.gz")
         with urllib.request.urlopen(url, timeout=60) as r, open(archive, "wb") as out:
             total = 0
             while chunk := r.read(1 << 16):
@@ -89,7 +103,7 @@ def install_release(tag):
                 if total > MAX_DOWNLOAD:
                     raise ValueError("release is unreasonably large")
                 out.write(chunk)
-        unpacked = os.path.join(work, "wors")
+        unpacked = child_path(work, "wors")
         os.makedirs(unpacked)
         with tarfile.open(archive, "r:gz") as tar:
             for member in tar.getmembers():
@@ -99,28 +113,31 @@ def install_release(tag):
                 if len(parts) < 2 or not parts[1]:
                     continue
                 rel = os.path.normpath(parts[1])
-                if rel.startswith("..") or os.path.isabs(rel) or not (member.isfile() or member.isdir()):
+                if not (member.isfile() or member.isdir()):
                     continue
-                dest = os.path.join(unpacked, rel)
+                try:
+                    dest = child_path(unpacked, rel)
+                except ValueError:
+                    continue
                 if member.isdir():
                     os.makedirs(dest, exist_ok=True)
                     continue
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 with tar.extractfile(member) as src, open(dest, "wb") as out:
                     shutil.copyfileobj(src, out)
-        if not os.path.isfile(os.path.join(unpacked, "index.html")):
+        if not os.path.isfile(child_path(unpacked, "index.html")):
             raise ValueError("that release doesn't look like WOrS")
-        final = os.path.join(releases, tag)
+        final = child_path(releases, tag)
         shutil.rmtree(final, ignore_errors=True)
         os.replace(unpacked, final)
-        tmp = os.path.join(STATE, "current.tmp")
+        tmp = child_path(STATE, "current.tmp")
         with open(tmp, "w") as f:
             f.write(tag)
-        os.replace(tmp, os.path.join(STATE, "current"))
+        os.replace(tmp, child_path(STATE, "current"))
         # Keep only the new release: rollback goes to the built-in WOrS.
         for old in os.listdir(releases):
             if old != tag:
-                shutil.rmtree(os.path.join(releases, old), ignore_errors=True)
+                shutil.rmtree(child_path(releases, old), ignore_errors=True)
         return version_of(final)
     finally:
         shutil.rmtree(work, ignore_errors=True)
