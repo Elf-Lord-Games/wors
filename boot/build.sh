@@ -49,6 +49,7 @@ network-manager
 dbus-user-session
 libpam-systemd
 cage
+xwayland
 chromium
 python3
 pipewire
