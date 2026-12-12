@@ -18,14 +18,15 @@
 <body>
   <div class="code">403</div>
   <h1><span class="host" id="host"></span> refused to become a WOrS process</h1>
-  <p id="msg">This site tells browsers it may not be shown inside another site, and every WOrS process is an iframe inside another site. It's a security policy, not a bug, and WOrS can't override it without a server in the middle.</p>
+  <p id="msg">This site tells browsers it may not be shown inside another site, and every WOrS process is an iframe inside another site. It's a security policy, not a bug, and WOrS can't override it without a server in the middle. Or a browser extension.</p>
   <div class="row" id="actions">
     <button class="primary" id="open">Open in a real tab</button>
     <button id="search">Search for it instead</button>
+    <button id="unchain" hidden>⛓️ Unchain the Browser</button>
   </div>
   <details>
     <summary>The technical bit</summary>
-    <p style="margin-top:8px">The site sends <code>X-Frame-Options</code> or a <code>Content-Security-Policy: frame-ancestors</code> header. Browsers obey it, so the page can't load in an iframe. Plenty of sites allow embedding: the App Store has a list that's been checked.</p>
+    <p style="margin-top:8px">The site sends <code>X-Frame-Options</code> or a <code>Content-Security-Policy: frame-ancestors</code> header. Browsers obey it, so the page can't load in an iframe. Plenty of sites allow embedding: the App Store has a list that's been checked. The <b>WOrS Unchained</b> extension removes those headers for frames inside WOrS, and then every site loads.</p>
   </details>
   <script type="module">
     import W from './sdk.js';
@@ -44,6 +45,11 @@
       parent.postMessage({ worsBrowser: 'search', q: host.split('.')[0] }, location.origin);
     };
     if (qs.get('search') === '0') document.getElementById('search').remove();
+    if (qs.get('unchain') === '1') {
+      const u = document.getElementById('unchain');
+      u.hidden = false;
+      u.onclick = () => parent.postMessage({ worsBrowser: 'unchained' }, location.origin);
+    }
   </script>
 </body>
 </html>

@@ -59,15 +59,47 @@ def qmp(cmd, **args):
 json.loads(f.readline())  # greeting
 qmp("qmp_capabilities")
 
+def shot(name):
+    ppm = f"{outdir}/{name}.ppm"
+    print(f"{name}: screendump ->", qmp("screendump", filename=ppm), flush=True)
+    if shutil.which("convert") and os.path.exists(ppm):
+        subprocess.run(["convert", ppm, ppm[:-4] + ".png"], check=False)
+        os.remove(ppm)
+
+
 checkpoints = [30, 60, 90, 120, 180, 240] if kvm else [60, 120, 240, 360, 480]
 start = time.time()
 for t in checkpoints:
     time.sleep(max(0, start + t - time.time()))
-    ppm = f"{outdir}/boot-{t:03d}s.ppm"
-    print(f"t+{t}s: screendump ->", qmp("screendump", filename=ppm), flush=True)
-    if shutil.which("convert") and os.path.exists(ppm):
-        subprocess.run(["convert", ppm, ppm[:-4] + ".png"], check=False)
-        os.remove(ppm)
+    shot(f"boot-{t:03d}s")
+
+# The Browser, unchained: open sites that refuse to be framed (they only load
+# if the WOrS Unchained extension is working) by typing into a Terminal.
+KEYS = {":": ["shift", "semicolon"], " ": ["spc"], ".": ["dot"], "/": ["slash"], "-": ["minus"]}
+
+
+def press(*keys):
+    qmp("send-key", keys=[{"type": "qcode", "data": k} for k in keys])
+    time.sleep(0.1)
+
+
+def type_text(text):
+    for ch in text:
+        if ch in KEYS:
+            press(*KEYS[ch])
+        elif ch.isupper():
+            press("shift", ch.lower())
+        else:
+            press(ch)
+
+
+for name, url in [("browser-hn", "https://news.ycombinator.com/"), ("browser-github", "https://github.com/Elf-Lord-Games/wors")]:
+    press("alt", "t")
+    time.sleep(10 if kvm else 25)
+    type_text(f"open {url}")
+    press("ret")
+    time.sleep(45 if kvm else 90)
+    shot(name)
 
 qmp("quit")
 qemu.wait(timeout=30)
