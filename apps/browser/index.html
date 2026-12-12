@@ -5,27 +5,69 @@
   <title>Browser</title>
   <link rel="stylesheet" href="../../os/theme.css">
   <style>
+    /* Everything here is themeable from /etc/user.css: target body[data-app="browser"] and the .wors-browser-* classes. */
+    .wors-browser-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 4px 6px 0; background: var(--wors-surface-2); border-bottom: 1px solid var(--wors-border); overflow-x: auto; flex: none; scrollbar-width: none; }
+    .wors-browser-tab { display: flex; align-items: center; gap: 6px; min-width: 0; width: 200px; flex: 0 1 200px; padding: 5px 6px 5px 10px; border-radius: 8px 8px 0 0; background: transparent; color: var(--wors-muted); cursor: default; user-select: none; font-size: 12px; border: 1px solid transparent; border-bottom: 0; }
+    .wors-browser-tab:hover { background: color-mix(in srgb, var(--wors-fg) 6%, transparent); }
+    .wors-browser-tab.active { background: var(--wors-surface); color: var(--wors-fg); border-color: var(--wors-border); }
+    .wors-browser-tab-icon { width: 16px; height: 16px; flex: none; display: grid; place-items: center; font-size: 12px; }
+    .wors-browser-tab-icon img { width: 16px; height: 16px; object-fit: contain; }
+    .wors-browser-tab.loading .wors-browser-tab-icon::before { content: ''; width: 10px; height: 10px; border: 2px solid var(--wors-accent); border-right-color: transparent; border-radius: 50%; animation: wors-browser-spin .8s linear infinite; }
+    .wors-browser-tab.loading .wors-browser-tab-icon > * { display: none; }
+    @keyframes wors-browser-spin { to { transform: rotate(360deg); } }
+    .wors-browser-tab-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .wors-browser-tab-close { border: 0 !important; background: none !important; padding: 0 !important; width: 18px; height: 18px; min-width: 0 !important; border-radius: 4px !important; color: inherit !important; font-size: 13px !important; line-height: 1; flex: none; }
+    .wors-browser-tab-close:hover { background: color-mix(in srgb, var(--wors-fg) 14%, transparent) !important; }
+    .wors-browser-newtab { border: 0 !important; background: none !important; padding: 2px 8px !important; font-size: 16px !important; align-self: center; }
     #url { flex: 1; min-width: 80px; }
-    .bookmarks { display: flex; gap: 2px; padding: 3px 6px; border-bottom: 1px solid var(--wors-border); background: var(--wors-surface-2); overflow-x: auto; flex: none; scrollbar-width: none; }
-    .bookmarks button { border: 0 !important; background: none !important; padding: 3px 8px !important; font-size: 12px !important; white-space: nowrap; border-radius: 5px !important; }
-    .bookmarks button:hover { background: rgba(255, 255, 255, .08) !important; }
-    .view { flex: 1; position: relative; background: #fff; }
-    #frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+    .wors-browser-chain { font-size: 12px; padding: 0 4px; cursor: pointer; opacity: .8; flex: none; }
+    .wors-browser-bookmarks { display: flex; gap: 2px; padding: 3px 6px; border-bottom: 1px solid var(--wors-border); background: var(--wors-surface-2); overflow-x: auto; flex: none; scrollbar-width: none; }
+    .wors-browser-bookmarks button { border: 0 !important; background: none !important; padding: 3px 8px !important; font-size: 12px !important; white-space: nowrap; border-radius: 5px !important; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+    .wors-browser-bookmarks button:hover { background: color-mix(in srgb, var(--wors-fg) 8%, transparent) !important; }
+    .wors-browser-view { flex: 1; position: relative; background: #fff; }
+    .wors-browser-view iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+    .wors-browser-page { position: absolute; inset: 0; overflow: auto; background: var(--wors-surface); color: var(--wors-fg); padding: 24px 28px; }
+    .wors-browser-page h1 { margin: 0 0 4px; font-size: 22px; }
+    .wors-browser-page h2 { margin: 22px 0 8px; font-size: 15px; color: var(--wors-muted); font-weight: 600; }
+    .wors-browser-page p { line-height: 1.55; max-width: 720px; color: var(--wors-muted); }
+    .wors-browser-page code { background: var(--wors-surface-2); padding: 1px 5px; border-radius: 4px; }
+    .wors-browser-page ol { line-height: 1.7; max-width: 720px; }
+    .wors-browser-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 6px; }
+    .wors-browser-row:hover { background: var(--wors-surface-2); }
+    .wors-browser-row img, .wors-browser-row .ic { width: 16px; height: 16px; flex: none; }
+    .wors-browser-row a { color: var(--wors-fg); text-decoration: none; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+    .wors-browser-row small { color: var(--wors-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+    .wors-browser-row button { padding: 2px 8px !important; font-size: 12px !important; }
+    .wors-browser-bar { height: 4px; background: var(--wors-surface-2); border-radius: 2px; overflow: hidden; width: 120px; flex: none; }
+    .wors-browser-bar > div { height: 100%; background: var(--wors-accent); }
+    .wors-browser-error { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 12px; }
+    .wors-browser-error .code { font: 700 64px/1 var(--wors-mono); color: var(--wors-danger); }
+    .wors-browser-error .why { font-family: var(--wors-mono); font-size: 12px; color: var(--wors-muted); }
+    .wors-browser-menu { position: absolute; right: 6px; top: 70px; z-index: 10; background: var(--wors-surface); border: 1px solid var(--wors-border); border-radius: 8px; box-shadow: var(--wors-shadow); padding: 4px; min-width: 240px; }
+    .wors-browser-menu button { display: block; width: 100%; text-align: left; border: 0 !important; background: none !important; padding: 7px 10px !important; border-radius: 5px !important; }
+    .wors-browser-menu button:hover { background: var(--wors-surface-2) !important; }
+    .wors-browser-menu hr { border: 0; border-top: 1px solid var(--wors-border); margin: 4px 0; }
     .icon-btn { min-width: 32px; }
+    #star.on { color: gold; }
   </style>
 </head>
 <body>
+  <div class="wors-browser-tabs" id="tabs" role="tablist">
+    <button class="wors-browser-newtab" id="newtab" title="New tab">+</button>
+  </div>
   <div class="toolbar">
     <button id="back" class="icon-btn" title="Back">←</button>
     <button id="fwd" class="icon-btn" title="Forward">→</button>
-    <button id="reload" class="icon-btn" title="Reload">⟳</button>
+    <button id="reload" class="icon-btn" title="Reload (F5)">⟳</button>
     <button id="home" class="icon-btn" title="Home">🏠</button>
-    <input id="url" aria-label="Address or search" spellcheck="false">
-    <button id="real" class="icon-btn" title="Open in a real browser tab">↗</button>
-    <button id="install" class="primary" title="Install this page as an app">Install</button>
+    <span class="wors-browser-chain" id="chain" title=""></span>
+    <input id="url" aria-label="Address or search" spellcheck="false" autocomplete="off">
+    <button id="star" class="icon-btn" title="Bookmark this page">☆</button>
+    <button id="dl" class="icon-btn" title="Downloads">⬇</button>
+    <button id="menu" class="icon-btn" title="Menu">☰</button>
   </div>
-  <div class="bookmarks" id="bookmarks"></div>
-  <div class="view"><iframe id="frame" title="Page" allow="clipboard-read; clipboard-write; fullscreen; autoplay; microphone; camera; geolocation; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
+  <div class="wors-browser-bookmarks" id="bookmarks"></div>
+  <div class="wors-browser-view" id="view"></div>
   <div class="statusbar" id="status"></div>
   <script type="application/wors" src="../../runtime/dist/apps-browser-0.js" data-source="browser.js"></script>
   <script type="module" src="../../runtime/dist/browser.js"></script>
