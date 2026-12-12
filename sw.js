@@ -704,7 +704,14 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== location.origin || !url.pathname.startsWith(SCOPE_PATH)) return;
   const mm = url.pathname.slice(SCOPE_PATH.length).match(/^(?:vm\/([a-z0-9-]+)\/)?(fs|sys|dev)(\/.*)?$/);
-  if (!mm) return; // not a syscall: let the network handle it (that's how the OS itself loads)
+  if (!mm) {
+    // Not a syscall: the OS's own files. Always revalidate them, so an update
+    // can't leave you running a new wm.js against a cached old sdk.js.
+    if (event.request.method === 'GET' && /\.(js|css|html)$|\/$/.test(url.pathname)) {
+      event.respondWith(fetch(event.request, { cache: 'no-cache' }).catch(() => fetch(event.request)));
+    }
+    return;
+  }
   const machine = mm[1] || 'main';
   const kind = mm[2];
   const path = norm(mm[3] || '/');
