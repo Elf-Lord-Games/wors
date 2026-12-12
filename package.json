@@ -1,0 +1,36 @@
+{
+  "name": "wors",
+  "version": "0.3.0",
+  "description": "WOrS: a web operating system running inside QuickJS/WebAssembly",
+  "main": "sw.js",
+  "directories": {
+    "example": "examples"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.js",
+    "test:browser": "playwright test",
+    "serve": "node scripts/serve.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Elf-Lord-Games/wors.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/Elf-Lord-Games/wors/issues"
+  },
+  "homepage": "https://github.com/Elf-Lord-Games/wors#readme",
+  "dependencies": {
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "esbuild": "0.28.2"
+  },
+  "type": "module",
+  "private": true
+}

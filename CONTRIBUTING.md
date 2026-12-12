@@ -13,7 +13,7 @@ Thanks for helping make the **W**eb **O**pe**r**ating **S**ystem worse. Better. 
 
 ## Running it
 
-No build step, no dependencies. Serve the folder over localhost (service workers need `localhost` or HTTPS):
+Generated bundles and the QuickJS WASM engine are checked in, so the folder can be served directly over localhost (service workers need `localhost` or HTTPS):
 
 ```sh
 python -m http.server 8000
@@ -21,13 +21,15 @@ python -m http.server 8000
 
 Then open http://localhost:8000. To start from a clean machine, use Settings > Storage > Factory reset, or clear the site's data.
 
-If you change `sw.js` (the kernel), bump `KERNEL_VERSION` so existing installs pick up the new kernel.
+For source changes, install Node.js 22+, run `npm ci`, and regenerate the bundles with `npm run build`. Commit the generated assets with the source. Run `npm test` and `npm run test:browser`; the README describes browser setup.
+
+The kernel source is `os/kernel.js`; `sw.js` is its generated service-worker host. If you change the kernel, bump `KERNEL_VERSION` and run `npm run build`. The build fingerprints the inner kernel in the host loader so existing installs pick up the change.
 
 ## House rules
 
 WOrS is a joke that has to actually work. A change should keep both halves true:
 
-- **Everything is a web app**, including the OS. New features go in the web layer: the kernel (`sw.js`), the window manager (`os/wm.js`), or an app in `apps/`. The only native code is `boot/host/wors-host.py`, and it should stay tiny.
+- **Everything is a web app**, including the OS. New features go in the web layer: the kernel (`os/kernel.js`), the window manager (`os/wm.js`), or an app in `apps/`. WOrS code runs inside QuickJS/WebAssembly, with browser APIs supplied by `runtime/`. The only native host code is `boot/host/wors-host.py`, and it should stay tiny.
 - **Every error is an HTTP status code.** Syscalls are HTTP requests to `fs/`, `sys/` and `dev/`. Pick the funniest status code that is still correct.
 - **Everything visible is CSS-themeable** through `/etc/user.css`. Use the `--wors-*` variables and `wors-` class names in `os/theme.css`, not hard-coded colors.
 - **All paths are relative.** WOrS is hosted at a subpath (`/wors/`), so never use a leading `/` for files in the repo.

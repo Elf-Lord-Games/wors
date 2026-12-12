@@ -42,7 +42,7 @@
     </div>
   </div>
   <div class="statusbar" id="status"></div>
-  <script type="module">
+  <script type="application/wors" data-bundle="../../runtime/dist/apps-store-0.js">
     import W, { fs, base } from '../../os/sdk.js';
     import { CATALOG, CATEGORIES } from './catalog.js';
     W.applyTheme('store');
@@ -119,5 +119,6 @@
     await loadInstalled();
     render();
   </script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
 </body>
 </html>
