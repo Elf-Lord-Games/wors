@@ -20,7 +20,7 @@
  *   vm/<machine>/...     the same, for another machine (every bundled app gets one)
  */
 
-const KERNEL_VERSION = '0.1.0';
+const KERNEL_VERSION = '0.2.0';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 const SERVER = `WOrS-kernel/${KERNEL_VERSION}`;
 
@@ -92,7 +92,7 @@ const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
 /* -------------------------------------------------------------- responses */
 
 const STATUS_TEXT = {
-  200: 'OK', 201: 'Created', 204: 'No Content', 205: 'Reset Content', 207: 'Multi-Status',
+  200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 416: 'Range Not Satisfiable',
   301: 'Moved Permanently', 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found',
   405: 'Method Not Allowed', 409: 'Conflict', 412: 'Precondition Failed', 418: "I'm a teapot",
   423: 'Locked', 429: 'Too Many Requests', 500: 'Internal Server Error', 507: 'Insufficient Storage',
@@ -205,7 +205,7 @@ async function handleFs(req, url, m, path) {
           return Response.redirect(u.href, 301);
         }
         if (children.some((c) => c.name === 'index.html' && c.type === 'file')) {
-          return serveFile(m, join(path, 'index.html'), await idbGet('files', fkey(m, join(path, 'index.html'))), method);
+          return serveFile(m, join(path, 'index.html'), await idbGet('files', fkey(m, join(path, 'index.html'))), method, req);
         }
         return respond(200, method === 'HEAD' ? null : dirListingHtml(m, path, children), { 'Content-Type': 'text/html; charset=utf-8' }, m);
       }
@@ -213,7 +213,7 @@ async function handleFs(req, url, m, path) {
         'Content-Type': 'application/json; charset=utf-8', 'X-WOrS-Type': 'dir',
       }, m);
     }
-    return serveFile(m, path, n, method);
+    return serveFile(m, path, n, method, req);
   }
 
   if (method === 'PUT') {
@@ -298,13 +298,25 @@ async function handleFs(req, url, m, path) {
   return err(405, `${method} is not a filesystem operation. Allowed: GET HEAD PUT DELETE MKCOL MOVE COPY`, m);
 }
 
-function serveFile(m, path, n, method) {
-  return respond(200, method === 'HEAD' ? null : n.data, {
+function serveFile(m, path, n, method, req) {
+  const size = n.size || 0;
+  const headers = {
     'Content-Type': mimeFor(path, n.mime),
-    'Content-Length': String(n.size || 0),
     'Last-Modified': new Date(n.mtime || 0).toUTCString(),
+    'Accept-Ranges': 'bytes',
     'X-WOrS-Type': 'file',
-  }, m);
+  };
+  const range = req && req.headers.get('Range');
+  const mm = range && range.match(/^bytes=(\d*)-(\d*)$/);
+  if (mm && (mm[1] || mm[2])) {
+    let start = mm[1] ? parseInt(mm[1], 10) : Math.max(0, size - parseInt(mm[2], 10));
+    let end = mm[1] && mm[2] ? Math.min(parseInt(mm[2], 10), size - 1) : size - 1;
+    if (start >= size || start > end) return respond(416, null, { 'Content-Range': `bytes */${size}` }, m);
+    return respond(206, method === 'HEAD' ? null : n.data.slice(start, end + 1), {
+      ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1),
+    }, m);
+  }
+  return respond(200, method === 'HEAD' ? null : n.data, { ...headers, 'Content-Length': String(size) }, m);
 }
 
 function parseFsUrl(u) {
@@ -356,6 +368,13 @@ const KERNEL_CSS = `/*
   /* "bundled": every installed app ships its own copy of WOrS, like Electron.
      "shared":  apps share this kernel. Efficient. Sensible. Not the WOrS way. */
   --wapp-mode: bundled;
+
+  /* Reopen the windows you had open when you last shut down. on | off */
+  --session-restore: on;
+
+  /* The Browser's search engine. It has to allow being embedded in an iframe,
+     which rules out most of the famous ones. %s is the query. */
+  --browser-search: "https://search.marginalia.nu/search?query=%s";
 }
 
 /* Every process is rendered as <div class="process" data-pid=".." data-name="..">.
@@ -401,7 +420,27 @@ const SYSTEM_APPS = [
   { file: 'browser', name: 'Browser', icon: '🌐', entry: 'apps/browser/index.html', size: '9 KB' },
   { file: 'taskmgr', name: 'Task Manager', icon: '📊', entry: 'apps/taskmgr/index.html', size: '8 KB' },
   { file: 'settings', name: 'Settings', icon: '⚙️', entry: 'apps/settings/index.html', size: '14 KB' },
+  { file: 'photos', name: 'Photos', icon: '🖼️', entry: 'apps/photos/index.html', size: '7 KB', opens: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico'] },
+  { file: 'media', name: 'Media Player', icon: '🎵', entry: 'apps/media/index.html', size: '8 KB', opens: ['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'opus', 'mp4', 'webm', 'ogv', 'mov', 'mkv'] },
+  { file: 'store', name: 'App Store', icon: '🛍️', entry: 'apps/store/index.html', size: '11 KB' },
 ];
+
+const HOME_DIRS = ['/home/user/Desktop', '/home/user/Documents', '/home/user/Downloads', '/home/user/Pictures', '/home/user/Music', '/home/user/Videos', '/home/user/.Trash', '/var/lib'];
+
+/** Things every machine should have, even ones that booted an older WOrS. */
+async function ensureBasics(m) {
+  const now = Date.now();
+  for (const d of HOME_DIRS) {
+    if (!(await idbGet('files', fkey(m, d)))) await mkdirp(m, d);
+  }
+  for (const app of SYSTEM_APPS) {
+    const p = `/apps/${app.file}.wapp`;
+    if (await idbGet('files', fkey(m, p))) continue;
+    const blob = new Blob([JSON.stringify({ name: app.name, icon: app.icon, entry: app.entry, bundled: false, system: true, size: app.size, ...(app.opens ? { opens: app.opens } : {}) }, null, 2)]);
+    await writeNode(m, p, { type: 'file', data: blob, mime: '', size: blob.size, mtime: now });
+  }
+  await copyFromServer(m, true);
+}
 
 const COPIED_FILES = [
   ['/boot/kernel.js', 'sw.js'],
@@ -426,9 +465,6 @@ async function seed(m) {
     '/home/user/README.md': text(README),
     '/home/user/todo.txt': text('- finish WOrS\n- make everything a web app\n- make the web apps into an OS\n- ???\n'),
   };
-  for (const app of SYSTEM_APPS) {
-    files[`/apps/${app.file}.wapp`] = new Blob([JSON.stringify({ name: app.name, icon: app.icon, entry: app.entry, bundled: false, system: true, size: app.size }, null, 2)]);
-  }
   files['/apps/calculator.wapp'] = new Blob([JSON.stringify({
     name: 'Calculator', icon: '🧮', entry: 'fs:/apps/calculator/index.html', bundled: true, size: '2.4 GB',
     description: 'A perfectly ordinary web app. Ships with its own copy of WOrS, like any modern desktop app.',
@@ -437,6 +473,7 @@ async function seed(m) {
     await writeNode(m, p, { type: 'file', data: blob, mime: '', size: blob.size, mtime: now });
   }
   await copyFromServer(m);
+  await ensureBasics(m);
 }
 
 async function copyFromServer(m, onlyMissing = false) {
@@ -493,7 +530,7 @@ async function handleSys(req, url, m, path) {
       return json(200, {
         kernel: KERNEL_VERSION,
         machine: m,
-        syscalls: ['boot', 'proc', 'time', 'uname', 'meminfo', 'dmesg', 'machines', 'panic', 'reset', 'oauth/token'],
+        syscalls: ['boot', 'proc', 'time', 'uname', 'meminfo', 'dmesg', 'machines', 'notify', 'panic', 'reset', 'oauth/token'],
         note: 'Every syscall is an HTTP request. You are looking at the syscall table. As JSON.',
       }, m);
     }
@@ -502,7 +539,7 @@ async function handleSys(req, url, m, path) {
       if (method !== 'POST') return err(405, 'POST /sys/boot to boot. GET is for people who are already booted.', m);
       const body = await readJson(req);
       if (!(await idbGet('files', fkey(m, '/etc/hostname')))) await seed(m);
-      else await copyFromServer(m, true);
+      else await ensureBasics(m);
       await idbDel('proc', IDBKeyRange.bound(`${m}:`, `${m}:￿`));
       await idbPut('meta', `${m}:nextpid`, 2);
       await idbPut('proc', pkey(m, 1), {
@@ -594,6 +631,13 @@ async function handleSys(req, url, m, path) {
         return json(200, out, m);
       }
       return err(405, 'GET /sys/machines', m);
+    }
+
+    case 'notify': {
+      if (method !== 'POST') return err(405, 'POST /sys/notify {title, body}', m);
+      const b = await readJson(req);
+      broadcast({ type: 'notify', machine: m, title: String(b.title || 'Notification'), body: String(b.body || ''), icon: b.icon || '🔔' });
+      return json(202, { queued: true, note: 'Accepted. Whether a human sees it is out of our hands.' }, m);
     }
 
     case 'panic': {

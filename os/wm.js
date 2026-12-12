@@ -6,12 +6,15 @@
  * (div.process, in #wors-proctable), so /etc/kernel.css can schedule them.
  */
 
-import W, { fs, proc, req, machine, base, prefix, enc, VERSION } from './sdk.js';
+import W, { fs, proc, req, machine, base, prefix, enc, VERSION, hotkeyName } from './sdk.js';
 
 const qs = new URLSearchParams(location.search);
 const KIOSK = qs.get('kiosk');
 const KIOSK_TITLE = qs.get('title') || 'App';
 const NESTED = window.top !== window;
+const SESSION_FILE = '/var/lib/session.json';
+const DESKTOP_DIR = '/home/user/Desktop';
+let HOST = null; // set when running on bare metal (the bootable image)
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -29,7 +32,7 @@ function h(tag, attrs = {}, ...kids) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app';
-const kernelVar = (name, fallback = '') => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const kernelVar = (name, fallback = '') => getComputedStyle(document.documentElement).getPropertyValue(name).trim().replace(/^["']|["']$/g, '') || fallback;
 function cssMs(name, fallback) {
   const v = kernelVar(name);
   const m = v.match(/^([\d.]+)\s*(ms|s)?$/);
@@ -37,11 +40,13 @@ function cssMs(name, fallback) {
   const n = parseFloat(m[1]) * (m[2] === 's' ? 1000 : 1);
   return Math.max(50, n || fallback);
 }
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
 /* ------------------------------------------------------------------- boot */
 
 const bootEl = $('#wors-boot');
-let fastBoot = !!qs.get('code') || KIOSK !== null;
+let fastBoot = !!qs.get('code') || KIOSK !== null || sessionStorage.getItem('wors-fastboot') === '1';
+sessionStorage.removeItem('wors-fastboot');
 const skipBoot = () => { fastBoot = true; };
 addEventListener('keydown', skipBoot, { once: true });
 addEventListener('pointerdown', skipBoot, { once: true });
@@ -84,6 +89,14 @@ async function boot() {
   if (KIOSK) document.body.classList.add('wors-kiosk');
   await line(`WOrS BIOS v${VERSION}  (c) ${new Date().getFullYear()} Elf Lord Studios`, 'wors-boot-title');
   await line(`Detecting hardware: 1 x browser tab, ${navigator.hardwareConcurrency || '?'} x CPU core (borrowed), ${screen.width}x${screen.height} display`);
+  if (!KIOSK && !NESTED) {
+    try {
+      const r = await fetch(base + '_host/info', { headers: { 'X-WOrS-Host': '1' }, cache: 'no-store' });
+      if (r.ok && (r.headers.get('content-type') || '').includes('json')) HOST = await r.json();
+    } catch { /* no host */ }
+    await line(HOST ? `Probing for bare metal: found ${HOST.name || 'a real computer'}. WOrS is your actual operating system now. Condolences.` : 'Probing for bare metal: none found. Running in a browser tab, as nature intended.');
+    if (HOST) document.body.classList.add('wors-bare-metal');
+  }
   if (KIOSK) {
     await step(`Unpacking bundled copy of WOrS ${VERSION} for "${KIOSK_TITLE}" (2.4 GB)`, () => sleep(fastBoot ? 0 : 300));
   }
@@ -92,7 +105,8 @@ async function boot() {
     return;
   }
   await step('Loading kernel /sw.js (service worker)', async () => {
-    await navigator.serviceWorker.register(base + 'sw.js', { scope: base });
+    const reg = await navigator.serviceWorker.register(base + 'sw.js', { scope: base });
+    reg.update().catch(() => {});
     await navigator.serviceWorker.ready;
     if (!navigator.serviceWorker.controller) {
       await new Promise((r) => {
@@ -100,10 +114,7 @@ async function boot() {
         setTimeout(r, 4000);
       });
     }
-    if (!navigator.serviceWorker.controller) {
-      sessionStorage.setItem('wors-reloaded', '1');
-      throw new Error('kernel did not take control of this tab; rebooting');
-    }
+    if (!navigator.serviceWorker.controller) throw new Error('kernel did not take control of this tab; rebooting');
   }).catch(async () => {
     if (!sessionStorage.getItem('wors-reloaded-twice')) {
       sessionStorage.setItem('wors-reloaded-twice', '1');
@@ -120,10 +131,7 @@ async function boot() {
   });
   await step('Applying /etc/kernel.css', () => loadCss('wors-kernel-css', '/etc/kernel.css'));
   await step('Applying /etc/user.css', () => loadCss('wors-user-css', '/etc/user.css'));
-  await step('Synchronising clock via GET /sys/time', async () => {
-    const r = await req('GET', 'sys/time');
-    return r.json();
-  });
+  await step('Synchronising clock via GET /sys/time', async () => (await req('GET', 'sys/time')).json());
   await step('Starting init (pid 1)', () => sleep(fastBoot ? 0 : 150));
   if (!fastBoot) await sleep(400);
 
@@ -173,23 +181,26 @@ async function login() {
       btn,
       h('div', { class: 'wors-login-fineprint' }, 'Single sign-on for your own computer, powered by OAuth 2.0.'),
     )));
+  btn.focus();
 }
 
 /* ---------------------------------------------------------------- desktop */
 
-let iconsEl, windowsEl, tasksEl, clockEl, menuEl, procTableEl, toastsEl;
+let iconsEl, windowsEl, tasksEl, clockEl, menuEl, procTableEl, toastsEl, snapEl, netEl, battEl;
+let ctxEl = null;
 const wins = new Map();
 let zTop = 10;
 let cascade = 0;
 let apps = [];
+let deskFiles = [];
 let shuttingDown = false;
 
-function toast(msg, cls = '') {
+function toast(msg, cls = '', title = '') {
   if (!toastsEl) return;
-  const t = h('div', { class: `wors-toast ${cls}` }, msg);
+  const t = h('div', { class: `wors-toast ${cls}` }, title ? h('div', { class: 'wors-toast-title' }, title) : null, h('div', { class: 'wors-toast-body' }, msg));
   toastsEl.append(t);
-  setTimeout(() => t.classList.add('wors-toast-out'), 4200);
-  setTimeout(() => t.remove(), 4800);
+  setTimeout(() => t.classList.add('wors-toast-out'), 4600);
+  setTimeout(() => t.remove(), 5200);
 }
 
 async function desktop() {
@@ -198,21 +209,52 @@ async function desktop() {
 
   iconsEl = h('div', { class: 'wors-icons', role: 'list' });
   windowsEl = h('div', { class: 'wors-windows' });
-  const desk = h('div', { id: 'wors-desktop', class: 'wors-desktop' }, iconsEl, windowsEl);
-  desk.addEventListener('pointerdown', (e) => { if (e.target === desk || e.target === iconsEl) closeMenu(); });
+  snapEl = h('div', { class: 'wors-snap-preview', hidden: true });
+  const desk = h('div', { id: 'wors-desktop', class: 'wors-desktop' }, iconsEl, windowsEl, snapEl);
+  desk.addEventListener('pointerdown', (e) => {
+    if (e.target === desk || e.target === iconsEl) { closeMenu(); document.querySelectorAll('.wors-icon.wors-selected').forEach((x) => x.classList.remove('wors-selected')); }
+  });
+  desk.addEventListener('contextmenu', (e) => {
+    if (e.target !== desk && e.target !== iconsEl && e.target !== windowsEl) return;
+    e.preventDefault();
+    desktopMenu(e.clientX, e.clientY);
+  });
+  desk.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); desk.classList.add('wors-drop'); } });
+  desk.addEventListener('dragleave', (e) => { if (e.target === desk || e.target === iconsEl) desk.classList.remove('wors-drop'); });
+  desk.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    desk.classList.remove('wors-drop');
+    const files = [...(e.dataTransfer ? e.dataTransfer.files : [])];
+    for (const f of files) {
+      try { await fs.write(`${DESKTOP_DIR}/${f.name}`, f, { parents: true }); } catch (err) { toast(`${f.name}: ${err.status || ''} ${err.message}`, 'wors-toast-error'); }
+    }
+    if (files.length) toast(`Uploaded ${files.length} file${files.length > 1 ? 's' : ''} to the Desktop via PUT.`);
+  });
 
-  const startBtn = h('button', { class: 'wors-start', type: 'button', 'aria-haspopup': 'menu' }, h('span', { class: 'wors-start-logo' }, 'W'), h('span', { class: 'wors-start-label' }, 'WOrS'));
+  const startBtn = h('button', { class: 'wors-start', type: 'button', 'aria-haspopup': 'menu', title: 'Start (Ctrl+Space)' }, h('span', { class: 'wors-start-logo' }, 'W'), h('span', { class: 'wors-start-label' }, 'WOrS'));
   startBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(); });
   tasksEl = h('div', { class: 'wors-tasks' });
-  clockEl = h('span', { class: 'wors-clock', title: 'GET /sys/time' }, '--:--');
+  clockEl = h('button', { class: 'wors-clock', type: 'button', title: 'GET /sys/time' }, '--:--');
+  clockEl.addEventListener('click', () => toast(new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }), '', 'Today'));
+  netEl = h('span', { class: 'wors-tray-net', title: '' });
+  battEl = h('span', { class: 'wors-tray-battery', hidden: true });
   const taskbar = h('div', { class: 'wors-taskbar', role: 'toolbar' }, startBtn, tasksEl,
-    h('div', { class: 'wors-tray' }, h('span', { class: 'wors-tray-kernel', title: `Kernel ${VERSION}, machine "${machine}"` }, machine === 'main' ? '🧠' : '📦'), clockEl));
+    h('div', { class: 'wors-tray' }, netEl, battEl, h('span', { class: 'wors-tray-kernel', title: `Kernel ${VERSION}, machine "${machine}"${HOST ? ', on bare metal' : ''}` }, machine === 'main' ? '🧠' : '📦'), clockEl));
+  taskbar.addEventListener('contextmenu', (e) => { if (e.target === taskbar || e.target === tasksEl) { e.preventDefault(); taskbarMenu(e.clientX, e.clientY); } });
   menuEl = h('div', { class: 'wors-menu', role: 'menu', hidden: true });
   procTableEl = h('div', { id: 'wors-proctable', class: 'wors-proctable', 'aria-hidden': 'true' },
     h('div', { class: 'process', 'data-pid': '1', 'data-name': 'init' }, 'init'));
   toastsEl = h('div', { class: 'wors-toasts', 'aria-live': 'polite' });
   document.body.append(desk, taskbar, menuEl, procTableEl, toastsEl);
-  document.addEventListener('pointerdown', (e) => { if (!menuEl.contains(e.target) && !startBtn.contains(e.target)) closeMenu(); });
+  document.addEventListener('pointerdown', (e) => {
+    if (!menuEl.contains(e.target) && !startBtn.contains(e.target)) closeMenu();
+    if (ctxEl && !ctxEl.contains(e.target)) closeCtx();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { closeMenu(); closeCtx(); }
+    const name = hotkeyName(e);
+    if (name && hotkey(name)) e.preventDefault();
+  });
 
   W.on(onKernelMessage);
   window.addEventListener('blur', () => setTimeout(() => {
@@ -220,11 +262,13 @@ async function desktop() {
     if (a && a.tagName === 'IFRAME') { const w = a.closest('.wors-window'); if (w) focusWin(+w.dataset.pid); }
   }));
   window.addEventListener('beforeunload', (e) => {
-    if (!shuttingDown && !NESTED && wins.size > 0) { e.preventDefault(); e.returnValue = ''; }
+    if (!shuttingDown && !NESTED && !HOST && wins.size > 0) { e.preventDefault(); e.returnValue = ''; }
   });
+  window.addEventListener('resize', debounce(() => { for (const [, w] of wins) clampToScreen(w.el); }, 150));
 
   tick();
   schedule();
+  trayStatus();
 
   if (KIOSK) {
     await proc.spawn({ name: KIOSK_TITLE, title: KIOSK_TITLE, entry: KIOSK, icon: '📦' });
@@ -232,13 +276,40 @@ async function desktop() {
   }
 
   await refreshApps();
-  // Re-open nothing: processes don't survive a reboot. That's what rebooting is.
+  await refreshDesktopFiles();
+  const restored = await restoreSession();
   if (kernelVar('--wapp-mode') === 'shared') {
     toast('Shared kernel mode is on. Apps will share one copy of WOrS. This is efficient, sensible, and not the WOrS way.');
   }
   if (!localStorage.getItem('wors-welcomed')) {
     localStorage.setItem('wors-welcomed', '1');
-    W.open('/home/user/README.md').catch(() => {});
+    if (!restored) W.open('/home/user/README.md').catch(() => {});
+  }
+}
+
+/* ------------------------------------------------------- tray: net, power */
+
+async function trayStatus() {
+  const net = () => {
+    netEl.textContent = navigator.onLine ? '📶' : '🚫';
+    netEl.title = navigator.onLine ? 'Online. The OS works offline too, apart from the internet.' : 'Offline. Your OS still works; the internet doesn\'t.';
+  };
+  net();
+  addEventListener('online', () => { net(); toast('Back online.'); });
+  addEventListener('offline', () => { net(); toast('You are offline. WOrS keeps running: the kernel is local.'); });
+  if (navigator.getBattery) {
+    try {
+      const b = await navigator.getBattery();
+      const upd = () => {
+        const pct = Math.round(b.level * 100);
+        battEl.hidden = b.charging && pct === 100 && !HOST;
+        battEl.textContent = `${b.charging ? '⚡' : '🔋'}${pct}%`;
+        battEl.title = `Battery ${pct}% (navigator.getBattery())`;
+      };
+      upd();
+      b.addEventListener('levelchange', upd);
+      b.addEventListener('chargingchange', upd);
+    } catch { /* no battery API */ }
   }
 }
 
@@ -252,7 +323,7 @@ async function refreshApps() {
     if (e.type !== 'file' || !e.name.endsWith('.wapp')) continue;
     try { loaded.push({ path: `/apps/${e.name}`, ...(await fs.readJson(`/apps/${e.name}`)) }); } catch { /* broken wapp, skip */ }
   }
-  const order = ['Files', 'Terminal', 'Browser', 'Notepad', 'Task Manager', 'Settings'];
+  const order = ['Files', 'Terminal', 'Browser', 'App Store', 'Notepad', 'Photos', 'Media Player', 'Task Manager', 'Settings'];
   loaded.sort((a, b) => {
     const ia = order.indexOf(a.name), ib = order.indexOf(b.name);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.name.localeCompare(b.name);
@@ -261,64 +332,252 @@ async function refreshApps() {
   renderIcons();
 }
 
-function renderIcons() {
-  iconsEl.replaceChildren(...apps.map((a) => {
-    const b = h('button', { class: 'wors-icon', type: 'button', role: 'listitem', 'data-app': slug(a.name), title: `${a.name}${a.bundled ? ' (bundles its own WOrS, ' + (a.size || '2.4 GB') + ')' : ''}` },
-      h('span', { class: 'wors-icon-glyph' }, a.icon || '🗔'),
-      h('span', { class: 'wors-icon-label' }, a.name));
-    b.addEventListener('dblclick', () => launchApp(a));
-    b.addEventListener('keydown', (e) => { if (e.key === 'Enter') launchApp(a); });
-    return b;
-  }));
+async function refreshDesktopFiles() {
+  try { deskFiles = (await fs.list(DESKTOP_DIR)).filter((e) => !e.name.startsWith('.')); } catch { deskFiles = []; }
+  renderIcons();
 }
 
-function launchApp(a) {
+const FILE_ICONS = { dir: '📁', wapp: '🚀', txt: '📄', md: '📄', css: '🎨', js: '📜', json: '🧾', html: '🌐', png: '🖼️', jpg: '🖼️', jpeg: '🖼️', gif: '🖼️', svg: '🖼️', webp: '🖼️', mp3: '🎵', wav: '🎵', ogg: '🎵', flac: '🎵', m4a: '🎵', mp4: '🎬', webm: '🎬', mov: '🎬', zip: '🗜️', pdf: '📕' };
+
+function iconButton({ glyph, label, title, dataApp, open, menu }) {
+  const b = h('button', { class: 'wors-icon', type: 'button', role: 'listitem', 'data-app': dataApp, title },
+    h('span', { class: 'wors-icon-glyph' }, glyph), h('span', { class: 'wors-icon-label' }, label));
+  b.addEventListener('click', () => { document.querySelectorAll('.wors-icon.wors-selected').forEach((x) => x.classList.remove('wors-selected')); b.classList.add('wors-selected'); });
+  b.addEventListener('dblclick', open);
+  b.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+  b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); b.click(); contextMenu(e.clientX, e.clientY, menu()); });
+  return b;
+}
+
+function renderIcons() {
+  if (!iconsEl) return;
+  const appIcons = apps.map((a) => iconButton({
+    glyph: a.icon || '🗔', label: a.name, dataApp: slug(a.name),
+    title: `${a.name}${a.bundled ? ' (bundles its own WOrS, ' + (a.size || '2.4 GB') + ')' : ''}`,
+    open: () => launchApp(a),
+    menu: () => [
+      { label: 'Open', icon: '▶️', action: () => launchApp(a) },
+      { label: a.bundled ? 'Open with the shared kernel' : 'Open', icon: '🧠', action: () => W.launch(a.path, { bundled: false }), hidden: !a.bundled },
+      '-',
+      { label: 'Show .wapp file', icon: '🧾', action: () => W.run('notepad', { path: a.path }) },
+      { label: a.system ? 'Uninstall (system app)' : 'Uninstall', icon: '🗑️', disabled: !!a.system, action: () => uninstall(a) },
+    ],
+  }));
+  const fileIcons = deskFiles.map((e) => {
+    const p = `${DESKTOP_DIR}/${e.name}`;
+    const ext = (e.name.split('.').pop() || '').toLowerCase();
+    return iconButton({
+      glyph: e.type === 'dir' ? FILE_ICONS.dir : FILE_ICONS[ext] || '📄', label: e.name, dataApp: 'file',
+      title: e.type === 'dir' ? e.name : `${e.name}\n${W.fmtBytes(e.size)}`,
+      open: () => W.open(p).catch((err) => toast(err.message, 'wors-toast-error')),
+      menu: () => [
+        { label: 'Open', icon: '▶️', action: () => W.open(p) },
+        ...(e.type === 'file' ? W.handlersFor(p).map(([n, fn]) => ({ label: `Open with ${n}`, icon: '↪️', action: fn })) : []),
+        ...(e.type === 'file' && W.IMAGE_EXT.test(p) ? [{ label: 'Set as wallpaper', icon: '🖼️', action: () => setWallpaper(p) }] : []),
+        '-',
+        { label: 'Rename…', icon: '✏️', action: async () => { const n = prompt('New name:', e.name); if (n && n !== e.name) await fs.move(p, `${DESKTOP_DIR}/${n}`).catch((err) => toast(err.message, 'wors-toast-error')); } },
+        { label: 'Move to Trash', icon: '🗑️', action: () => W.trash(p).catch((err) => toast(err.message, 'wors-toast-error')) },
+      ],
+    });
+  });
+  const trashIcon = iconButton({
+    glyph: '🗑️', label: 'Trash', dataApp: 'trash', title: 'Trash (a folder: /home/user/.Trash)',
+    open: () => W.run('files', { path: W.TRASH }),
+    menu: () => [
+      { label: 'Open', icon: '▶️', action: () => W.run('files', { path: W.TRASH }) },
+      { label: 'Empty Trash', icon: '🔥', action: async () => { if (confirm('Permanently delete everything in the Trash?')) { await W.emptyTrash(); toast('Trash emptied with a series of DELETE requests.'); } } },
+    ],
+  });
+  iconsEl.replaceChildren(...appIcons, trashIcon, ...fileIcons);
+}
+
+function launchApp(a, extra = {}) {
   closeMenu();
   if (wins.size >= cssMs('--max-processes', 64)) {
     toast('429 Too Many Requests: --max-processes reached. Edit /etc/kernel.css if you disagree.', 'wors-toast-error');
     return;
   }
-  W.launch(a.path).catch((e) => toast(`${e.status || ''} ${e.message}`, 'wors-toast-error'));
+  W.launch(a.path, extra).catch((e) => toast(`${e.status || ''} ${e.message}`, 'wors-toast-error'));
 }
 
-/* ------------------------------------------------------------------- menu */
+async function uninstall(a) {
+  if (a.system) return;
+  if (!confirm(`Uninstall ${a.name}?`)) return;
+  try {
+    await fs.rm(a.path);
+    if (a.entry && a.entry.startsWith('fs:/apps/')) await fs.rm('/apps/' + a.entry.slice(9).split('/')[0], { recursive: true }).catch(() => {});
+    toast(`${a.name} uninstalled. ${a.bundled ? '2.4 GB freed. (Not really.)' : ''}`);
+  } catch (e) { toast(e.message, 'wors-toast-error'); }
+}
+
+async function setWallpaper(p) {
+  let css = await fs.read('/etc/user.css').catch(() => '');
+  css = css.replace(/\/\* wors:wallpaper \*\/[\s\S]*?\/\* \/wors:wallpaper \*\/\n?/, '');
+  css += `/* wors:wallpaper */\n:root { --wors-bg: url("${fs.url(p)}") center / cover no-repeat, #111; }\n/* /wors:wallpaper */\n`;
+  await fs.write('/etc/user.css', css);
+  toast('Wallpaper set. It\'s a line in /etc/user.css.');
+}
+
+/* --------------------------------------------------------- context menus */
+
+function closeCtx() { if (ctxEl) { ctxEl.remove(); ctxEl = null; } }
+function contextMenu(x, y, items) {
+  closeCtx();
+  closeMenu();
+  const m = h('div', { class: 'wors-context', role: 'menu' });
+  for (const it of items) {
+    if (it === '-') { m.append(h('div', { class: 'wors-menu-sep' })); continue; }
+    if (!it || it.hidden) continue;
+    const b = h('button', { class: 'wors-menu-item', type: 'button', role: 'menuitem', disabled: !!it.disabled },
+      h('span', { class: 'wors-menu-icon' }, it.icon || ''), h('span', { class: 'wors-menu-label' }, it.label));
+    b.addEventListener('click', () => { closeCtx(); Promise.resolve(it.action()).catch((e) => toast(e.message, 'wors-toast-error')); });
+    m.append(b);
+  }
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 6) + 'px';
+  m.style.top = Math.min(y, innerHeight - r.height - 6) + 'px';
+  ctxEl = m;
+}
+
+function desktopMenu(x, y) {
+  contextMenu(x, y, [
+    { label: 'Open Terminal', icon: '🖥️', action: () => W.run('terminal', { cwd: DESKTOP_DIR }) },
+    { label: 'Open Files', icon: '📁', action: () => W.run('files', { path: DESKTOP_DIR }) },
+    '-',
+    { label: 'New folder', icon: '📁', action: async () => { const n = prompt('Folder name:', 'New folder'); if (n) await fs.mkdir(`${DESKTOP_DIR}/${n}`, { parents: true }); } },
+    { label: 'New text file', icon: '📝', action: async () => { const n = prompt('File name:', 'note.txt'); if (n) { await fs.write(`${DESKTOP_DIR}/${n}`, '', { parents: true }); W.run('notepad', { path: `${DESKTOP_DIR}/${n}` }); } } },
+    '-',
+    { label: 'Get more apps', icon: '🛍️', action: () => W.run('store') },
+    { label: 'Change wallpaper…', icon: '🖼️', action: () => W.run('settings', { tab: 'appearance' }) },
+    { label: 'Edit /etc/user.css', icon: '🎨', action: () => W.run('notepad', { path: '/etc/user.css' }) },
+    { label: 'Settings', icon: '⚙️', action: () => W.run('settings') },
+  ]);
+}
+
+function taskbarMenu(x, y) {
+  contextMenu(x, y, [
+    { label: 'Task Manager', icon: '📊', action: () => W.run('taskmgr') },
+    { label: 'Show desktop', icon: '🖥️', action: () => { for (const pid of wins.keys()) minimize(pid); } },
+    { label: 'Close all windows', icon: '✖️', action: () => { for (const pid of [...wins.keys()]) closeWin(pid); } },
+  ]);
+}
+
+/* -------------------------------------------------------- start / launcher */
+
+let fileIndex = null;
+let fileIndexAt = 0;
+async function getFileIndex() {
+  if (fileIndex && Date.now() - fileIndexAt < 15000) return fileIndex;
+  fileIndex = await W.walk('/home/user', { maxDepth: 6, includeDirs: true, skipHidden: true });
+  fileIndexAt = Date.now();
+  return fileIndex;
+}
 
 function closeMenu() { if (menuEl) menuEl.hidden = true; }
 function toggleMenu() {
   if (!menuEl.hidden) return closeMenu();
-  const item = (label, icon, fn, cls = '') => {
-    const b = h('button', { class: `wors-menu-item ${cls}`, type: 'button', role: 'menuitem' }, h('span', { class: 'wors-menu-icon' }, icon), h('span', { class: 'wors-menu-label' }, label));
-    b.addEventListener('click', () => { closeMenu(); fn(); });
+  closeCtx();
+  const item = (label, icon, fn, cls = '', sub = '') => {
+    const b = h('button', { class: `wors-menu-item ${cls}`, type: 'button', role: 'menuitem' }, h('span', { class: 'wors-menu-icon' }, icon),
+      h('span', { class: 'wors-menu-label' }, label, sub ? h('small', { class: 'wors-menu-sub' }, sub) : null));
+    b.addEventListener('click', () => { closeMenu(); Promise.resolve(fn()).catch((e) => toast(e.message, 'wors-toast-error')); });
     return b;
   };
-  menuEl.replaceChildren(
-    h('div', { class: 'wors-menu-header' }, h('span', { class: 'wors-menu-user' }, '👤 user'), h('span', { class: 'wors-menu-version' }, `WOrS ${VERSION}`)),
-    h('div', { class: 'wors-menu-apps' }, ...apps.map((a) => item(a.name, a.icon || '🗔', () => launchApp(a)))),
-    h('div', { class: 'wors-menu-sep' }),
+  const search = h('input', { class: 'wors-menu-search', type: 'search', placeholder: 'Search apps, files, the web…', 'aria-label': 'Search', spellcheck: 'false' });
+  const results = h('div', { class: 'wors-menu-apps' });
+  const footer = h('div', { class: 'wors-menu-footer' },
     item('Run…', '▶️', () => {
       const t = prompt('Open a path, an app name, or a URL:', '/home/user');
       if (!t) return;
       const a = apps.find((x) => x.name.toLowerCase() === t.toLowerCase());
       if (a) return launchApp(a);
-      W.open(t).catch((e) => toast(e.message, 'wors-toast-error'));
+      return W.open(t);
     }),
     item('About WOrS', 'ℹ️', () => W.run('browser', { url: base + 'os/home.html' })),
     item('Kernel panic', '🫖', () => req('POST', 'sys/panic', { body: { reason: 'User clicked "Kernel panic" in the start menu. On purpose.' } })),
-    item('Sign out', '🚪', () => { localStorage.removeItem(TOKEN_KEY); reboot(); }),
-    item('Reboot', '🔄', reboot),
-    item('Shut down', '⏻', shutdown, 'wors-menu-danger'),
-  );
+    h('div', { class: 'wors-menu-sep' }),
+    h('div', { class: 'wors-menu-power' },
+      item('Sign out', '🚪', () => { localStorage.removeItem(TOKEN_KEY); reboot(); }),
+      item('Reboot', '🔄', reboot),
+      item('Shut down', '⏻', shutdown, 'wors-menu-danger')));
+
+  const renderApps = () => results.replaceChildren(...apps.map((a) => item(a.name, a.icon || '🗔', () => launchApp(a))));
+  const doSearch = debounce(async () => {
+    const q = search.value.trim().toLowerCase();
+    if (!q) return renderApps();
+    const hits = [];
+    for (const a of apps) if (a.name.toLowerCase().includes(q)) hits.push(item(a.name, a.icon || '🗔', () => launchApp(a), '', 'App'));
+    const idx = await getFileIndex();
+    for (const f of idx.filter((x) => x.path.split('/').pop().toLowerCase().includes(q)).slice(0, 8)) {
+      hits.push(item(f.path.split('/').pop(), f.type === 'dir' ? '📁' : '📄', () => W.open(f.path), '', f.path));
+    }
+    hits.push(item(`Search the web for "${search.value.trim()}"`, '🔎', () => W.run('browser', { url: search.value.trim() })));
+    hits.push(item(`Run "${search.value.trim()}" in Terminal`, '🖥️', () => W.run('terminal', { run: search.value.trim() })));
+    if (search.value.trim().toLowerCase() === q) results.replaceChildren(...hits);
+  }, 120);
+  search.addEventListener('input', doSearch);
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { const first = results.querySelector('.wors-menu-item'); if (first) first.click(); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); const first = results.querySelector('.wors-menu-item'); if (first) first.focus(); }
+  });
+  menuEl.replaceChildren(
+    h('div', { class: 'wors-menu-header' }, h('span', { class: 'wors-menu-user' }, '👤 user'), h('span', { class: 'wors-menu-version' }, `WOrS ${VERSION}${HOST ? ' · bare metal' : ''}`)),
+    search, results, h('div', { class: 'wors-menu-sep' }), footer);
+  renderApps();
   menuEl.hidden = false;
+  search.focus();
+  getFileIndex().catch(() => {});
 }
 
-function reboot() { shuttingDown = true; location.reload(); }
+function reboot() {
+  shuttingDown = true;
+  if (HOST) { hostPower('reboot'); return; }
+  sessionStorage.setItem('wors-fastboot', '1');
+  location.reload();
+}
+
+async function hostPower(action) {
+  try { await fetch(base + `_host/${action}`, { method: 'POST', headers: { 'X-WOrS-Host': '1' } }); } catch { /* the machine is probably already off */ }
+}
 
 async function shutdown() {
   shuttingDown = true;
+  await saveSessionNow();
   await Promise.all([...wins.keys()].map((pid) => proc.kill(pid).catch(() => {})));
   document.body.replaceChildren(h('div', { class: 'wors-shutdown' },
-    h('div', { class: 'wors-shutdown-text' }, 'It is now safe to close your tab.'),
-    h('button', { class: 'wors-shutdown-button', type: 'button', onclick: () => location.reload() }, 'Turn on')));
+    h('div', { class: 'wors-shutdown-text' }, HOST ? 'Shutting down…' : 'It is now safe to close your tab.'),
+    HOST ? null : h('button', { class: 'wors-shutdown-button', type: 'button', onclick: () => location.reload() }, 'Turn on')));
+  if (HOST) { await sleep(800); hostPower('poweroff'); }
+}
+
+/* ----------------------------------------------------------------- hotkeys */
+
+function focusedPid() {
+  let best = null;
+  for (const [pid, w] of wins) if (w.el.classList.contains('wors-focused')) best = pid;
+  return best;
+}
+
+/** Returns true if the hotkey was handled. Apps call this via parent.wors.hotkey. */
+function hotkey(name, fromPid) {
+  const pid = fromPid || focusedPid();
+  switch (name) {
+    case 'launcher': toggleMenu(); return true;
+    case 'close': if (pid) closeWin(pid); return true;
+    case 'minimize': if (pid) minimize(pid); return true;
+    case 'maximize': if (pid) toggleMax(pid); return true;
+    case 'snap-left': if (pid) snapTo(pid, 'left'); return true;
+    case 'snap-right': if (pid) snapTo(pid, 'right'); return true;
+    case 'terminal': W.run('terminal'); return true;
+    case 'files': W.run('files'); return true;
+    case 'cycle': {
+      const order = [...wins.values()].filter((w) => !w.minimized).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
+      if (order.length) { const w = order[0]; restore(w.proc.pid); focusWin(w.proc.pid); try { w.frame.focus(); } catch { /* */ } }
+      return true;
+    }
+    default: return false;
+  }
 }
 
 /* ---------------------------------------------------------------- windows */
@@ -344,6 +603,23 @@ function frameSrc(p) {
   return url;
 }
 
+const geomKey = (name) => `wors-geom-${machine}-${slug(name)}`;
+function deskSize() { return { w: windowsEl.clientWidth || innerWidth, h: windowsEl.clientHeight || innerHeight - 46 }; }
+function clampToScreen(el) {
+  if (el.classList.contains('wors-maximized') || el.dataset.snap) return;
+  const { w, h: H } = deskSize();
+  el.style.width = Math.min(el.offsetWidth, w) + 'px';
+  el.style.height = Math.min(el.offsetHeight, H) + 'px';
+  el.style.left = Math.max(-el.offsetWidth + 80, Math.min(el.offsetLeft, w - 80)) + 'px';
+  el.style.top = Math.max(0, Math.min(el.offsetTop, H - 36)) + 'px';
+}
+function saveGeom(w) {
+  const el = w.el;
+  if (el.classList.contains('wors-maximized') || el.dataset.snap) return;
+  localStorage.setItem(geomKey(w.proc.name), JSON.stringify({ left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight }));
+  saveSession();
+}
+
 function openWindow(p) {
   if (p.pid === 1 || wins.has(p.pid)) return;
   if (wins.size >= cssMs('--max-processes', 64)) {
@@ -364,26 +640,29 @@ function openWindow(p) {
     h('span', { class: 'wors-title-icon' }, p.icon || '🗔'),
     h('span', { class: 'wors-title' }, titleText, titleMeta),
     h('div', { class: 'wors-win-controls' },
-      btn('wors-win-min', 'Minimize', '–', () => minimize(p.pid)),
-      btn('wors-win-max', 'Maximize', '□', () => toggleMax(p.pid)),
-      btn('wors-win-close', 'Close', '×', () => closeWin(p.pid))));
+      btn('wors-win-min', 'Minimize (Alt+↓)', '–', () => minimize(p.pid)),
+      btn('wors-win-max', 'Maximize (Alt+↑)', '□', () => toggleMax(p.pid)),
+      btn('wors-win-close', 'Close (Alt+Q)', '×', () => closeWin(p.pid))));
   const frame = h('iframe', {
     class: 'wors-frame', src: frameSrc(p), title: p.title || p.name,
-    allow: 'clipboard-read; clipboard-write; fullscreen; autoplay; microphone; camera; geolocation',
-    referrerpolicy: 'no-referrer',
+    allow: 'clipboard-read; clipboard-write; fullscreen; autoplay; microphone; camera; geolocation; encrypted-media; picture-in-picture; display-capture; web-share',
+    allowfullscreen: true,
   });
   const resize = h('div', { class: 'wors-resize', 'aria-hidden': 'true' });
   const el = h('div', { class: 'wors-window' + (bundled ? ' wors-bundled' : ''), 'data-pid': p.pid, 'data-app': slug(p.name), role: 'dialog', 'aria-label': p.title || p.name },
     titlebar, h('div', { class: 'wors-body' }, frame), resize);
 
-  const W_ = Math.min(p.args && p.args.width ? p.args.width : 780, innerWidth - 40);
-  const H_ = Math.min(p.args && p.args.height ? p.args.height : 520, innerHeight - 90);
-  const off = (cascade++ % 8) * 28;
-  Object.assign(el.style, {
-    left: Math.max(10, (innerWidth - W_) / 2 - 120 + off) + 'px',
-    top: Math.max(10, (innerHeight - H_) / 2 - 80 + off) + 'px',
-    width: W_ + 'px', height: H_ + 'px',
-  });
+  const { w: DW, h: DH } = deskSize();
+  let g = null;
+  try { g = p.args && p.args.geom ? p.args.geom : JSON.parse(localStorage.getItem(geomKey(p.name)) || 'null'); } catch { g = null; }
+  if (g && wins.size && [...wins.values()].some((o) => o.proc.name === p.name)) g = { ...g, left: g.left + 28, top: g.top + 28 };
+  if (!g) {
+    const W_ = Math.min(p.args && p.args.width ? p.args.width : 820, DW - 24);
+    const H_ = Math.min(p.args && p.args.height ? p.args.height : 540, DH - 24);
+    const off = (cascade++ % 8) * 28;
+    g = { left: Math.max(8, (DW - W_) / 2 - 100 + off), top: Math.max(8, (DH - H_) / 2 - 60 + off), width: W_, height: H_ };
+  }
+  Object.assign(el.style, { left: g.left + 'px', top: g.top + 'px', width: Math.min(g.width, DW) + 'px', height: Math.min(g.height, DH) + 'px' });
 
   const task = h('button', { class: 'wors-task', type: 'button', 'data-pid': p.pid, title: p.title || p.name },
     h('span', { class: 'wors-task-icon' }, p.icon || '🗔'), h('span', { class: 'wors-task-label' }, p.title || p.name));
@@ -391,6 +670,18 @@ function openWindow(p) {
     const w = wins.get(p.pid);
     if (!w) return;
     if (w.minimized) { restore(p.pid); focusWin(p.pid); } else if (w.el.classList.contains('wors-focused')) minimize(p.pid); else focusWin(p.pid);
+  });
+  task.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    contextMenu(e.clientX, e.clientY, [
+      { label: wins.get(p.pid)?.minimized ? 'Restore' : 'Minimize', icon: '–', action: () => (wins.get(p.pid).minimized ? (restore(p.pid), focusWin(p.pid)) : minimize(p.pid)) },
+      { label: 'Maximize', icon: '□', action: () => toggleMax(p.pid) },
+      { label: 'Snap left', icon: '◧', action: () => snapTo(p.pid, 'left') },
+      { label: 'Snap right', icon: '◨', action: () => snapTo(p.pid, 'right') },
+      '-',
+      { label: `Kill (pid ${p.pid})`, icon: '💀', action: () => proc.kill(p.pid, 'KILL') },
+      { label: 'Close', icon: '×', action: () => closeWin(p.pid) },
+    ]);
   });
 
   const procEl = h('div', { class: 'process', 'data-pid': p.pid, 'data-name': p.name, 'data-entry': p.entry }, p.title || p.name);
@@ -403,10 +694,12 @@ function openWindow(p) {
 
   el.addEventListener('pointerdown', () => focusWin(p.pid));
   titlebar.addEventListener('dblclick', () => toggleMax(p.pid));
-  makeDraggable(el, titlebar, p.pid);
-  makeResizable(el, resize);
-  if (KIOSK) el.classList.add('wors-maximized');
+  titlebar.addEventListener('contextmenu', (e) => { e.preventDefault(); task.dispatchEvent(new MouseEvent('contextmenu', { clientX: e.clientX, clientY: e.clientY, bubbles: true })); });
+  makeDraggable(w, titlebar);
+  makeResizable(w, resize);
+  if (KIOSK || (p.args && p.args.maximized)) el.classList.add('wors-maximized');
   focusWin(p.pid);
+  saveSession();
 }
 
 function focusWin(pid) {
@@ -419,7 +712,13 @@ function focusWin(pid) {
 }
 function minimize(pid) { const w = wins.get(pid); if (!w) return; w.minimized = true; w.el.classList.add('wors-minimized'); w.el.classList.remove('wors-focused'); w.task.classList.remove('wors-task-active'); }
 function restore(pid) { const w = wins.get(pid); if (!w) return; w.minimized = false; w.el.classList.remove('wors-minimized'); }
-function toggleMax(pid) { const w = wins.get(pid); if (w) w.el.classList.toggle('wors-maximized'); }
+function toggleMax(pid) {
+  const w = wins.get(pid);
+  if (!w) return;
+  if (w.el.dataset.snap) unsnap(w);
+  w.el.classList.toggle('wors-maximized');
+  saveSession();
+}
 function closeWin(pid) { proc.kill(pid).catch(() => removeWindow(pid)); }
 
 function removeWindow(pid) {
@@ -430,24 +729,83 @@ function removeWindow(pid) {
   w.procEl.remove();
   wins.delete(pid);
   setTimeout(() => w.el.remove(), 160);
+  saveSession();
 }
 
-function makeDraggable(el, handle, pid) {
+/* ------------------------------------------------------------- snapping */
+
+function snapRect(zone) {
+  const { w, h: H } = deskSize();
+  if (zone === 'left') return { left: 0, top: 0, width: Math.floor(w / 2), height: H };
+  if (zone === 'right') return { left: Math.ceil(w / 2), top: 0, width: Math.floor(w / 2), height: H };
+  return { left: 0, top: 0, width: w, height: H };
+}
+function snapTo(pid, zone) {
+  const w = wins.get(pid);
+  if (!w) return;
+  if (!w.el.dataset.snap) w.el.dataset.prev = JSON.stringify({ width: w.el.offsetWidth, height: w.el.offsetHeight, left: w.el.offsetLeft, top: w.el.offsetTop });
+  w.el.classList.remove('wors-maximized');
+  if (zone === 'top') { delete w.el.dataset.snap; w.el.classList.add('wors-maximized'); saveSession(); return; }
+  const r = snapRect(zone);
+  w.el.dataset.snap = zone;
+  Object.assign(w.el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+  saveSession();
+}
+function unsnap(w, cursorX) {
+  const prev = w.el.dataset.prev ? JSON.parse(w.el.dataset.prev) : null;
+  delete w.el.dataset.snap;
+  if (prev) {
+    w.el.style.width = prev.width + 'px';
+    w.el.style.height = prev.height + 'px';
+    if (cursorX !== undefined) w.el.style.left = Math.max(0, cursorX - prev.width / 2) + 'px';
+  }
+}
+
+function makeDraggable(w, handle) {
+  const el = w.el;
   handle.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || el.classList.contains('wors-maximized')) return;
-    focusWin(pid);
-    const sx = e.clientX, sy = e.clientY, ox = el.offsetLeft, oy = el.offsetTop;
+    if (e.button !== 0) return;
+    focusWin(w.proc.pid);
+    const sx = e.clientX, sy = e.clientY;
+    let ox = el.offsetLeft, oy = el.offsetTop;
+    let started = false;
+    let zone = null;
     handle.setPointerCapture(e.pointerId);
-    document.body.classList.add('wors-dragging');
     const move = (ev) => {
+      if (!started) {
+        if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 4) return;
+        started = true;
+        document.body.classList.add('wors-dragging');
+        if (el.classList.contains('wors-maximized') || el.dataset.snap) {
+          const prev = el.dataset.prev ? JSON.parse(el.dataset.prev) : { width: Math.min(820, el.offsetWidth), height: Math.min(540, el.offsetHeight) };
+          if (!el.dataset.prev) el.dataset.prev = JSON.stringify(prev);
+          el.classList.remove('wors-maximized');
+          unsnap(w, ev.clientX);
+          ox = Math.max(0, ev.clientX - prev.width / 2); oy = 0;
+          el.style.left = ox + 'px'; el.style.top = '0px';
+        }
+      }
       el.style.left = ox + ev.clientX - sx + 'px';
       el.style.top = Math.max(0, oy + ev.clientY - sy) + 'px';
+      const { w: DW } = deskSize();
+      zone = ev.clientX <= 6 ? 'left' : ev.clientX >= DW - 6 ? 'right' : ev.clientY <= 4 ? 'top' : null;
+      if (zone && kernelVar('--window-snapping', 'on') !== 'off') {
+        const r = snapRect(zone);
+        Object.assign(snapEl.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+        snapEl.hidden = false;
+      } else snapEl.hidden = true;
     };
     const up = () => {
       document.body.classList.remove('wors-dragging');
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
       handle.removeEventListener('pointercancel', up);
+      snapEl.hidden = true;
+      if (!started) return;
+      if (zone && kernelVar('--window-snapping', 'on') !== 'off') {
+        el.dataset.prev = JSON.stringify({ width: el.offsetWidth, height: el.offsetHeight });
+        snapTo(w.proc.pid, zone);
+      } else saveGeom(w);
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
@@ -455,9 +813,11 @@ function makeDraggable(el, handle, pid) {
   });
 }
 
-function makeResizable(el, handle) {
+function makeResizable(w, handle) {
+  const el = w.el;
   handle.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
+    if (el.dataset.snap) delete el.dataset.snap;
     const sx = e.clientX, sy = e.clientY, ow = el.offsetWidth, oh = el.offsetHeight;
     handle.setPointerCapture(e.pointerId);
     document.body.classList.add('wors-dragging');
@@ -469,10 +829,37 @@ function makeResizable(el, handle) {
       document.body.classList.remove('wors-dragging');
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
+      saveGeom(w);
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
   });
+}
+
+/* --------------------------------------------------------------- session */
+
+function sessionData() {
+  return [...wins.values()].sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0)).map((w) => ({
+    name: w.proc.name, title: w.proc.title, icon: w.proc.icon, entry: w.proc.entry, bundled: !!w.proc.bundled,
+    args: { ...(w.proc.args || {}), geom: { left: w.el.offsetLeft, top: w.el.offsetTop, width: w.el.offsetWidth, height: w.el.offsetHeight }, maximized: w.el.classList.contains('wors-maximized') },
+  })).filter((s) => s.name !== 'Notepad' || (s.args && s.args.path));
+}
+async function saveSessionNow() {
+  if (KIOSK) return;
+  try { await fs.write(SESSION_FILE, JSON.stringify({ saved: new Date().toISOString(), windows: sessionData() }, null, 2), { parents: true }); } catch { /* the session is lost, like tears in rain */ }
+}
+const saveSession = debounce(() => { if (!shuttingDown) saveSessionNow(); }, 1200);
+
+async function restoreSession() {
+  if (kernelVar('--session-restore', 'on') === 'off') return false;
+  let s;
+  try { s = await fs.readJson(SESSION_FILE); } catch { return false; }
+  if (!s || !Array.isArray(s.windows) || !s.windows.length) return false;
+  for (const win of s.windows) {
+    await proc.spawn({ name: win.name, title: win.title, icon: win.icon, entry: win.entry, bundled: win.bundled, args: win.args || {} }).catch(() => {});
+  }
+  toast(`Restored ${s.windows.length} window${s.windows.length > 1 ? 's' : ''} from ${SESSION_FILE}.`);
+  return true;
 }
 
 /* --------------------------------------------------------- kernel events */
@@ -484,20 +871,27 @@ function onKernelMessage(msg) {
     case 'signal': removeWindow(msg.pid); break;
     case 'proc-update': {
       const w = wins.get(msg.proc.pid);
-      if (w && msg.proc.title && w.titleText.textContent !== msg.proc.title) {
-        w.titleText.textContent = msg.proc.title;
-        w.task.querySelector('.wors-task-label').textContent = msg.proc.title;
-        w.task.title = msg.proc.title;
+      if (w) {
+        w.proc.args = msg.proc.args || w.proc.args;
+        if (msg.proc.title && w.titleText.textContent !== msg.proc.title) {
+          w.proc.title = msg.proc.title;
+          w.titleText.textContent = msg.proc.title;
+          w.task.querySelector('.wors-task-label').textContent = msg.proc.title;
+          w.task.title = msg.proc.title;
+        }
       }
       break;
     }
     case 'fs-change': {
       const paths = [msg.path, msg.to].filter(Boolean);
       if (paths.some((p) => p === '/apps' || p.startsWith('/apps/') || p === '/')) refreshApps();
+      if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + '/') || DESKTOP_DIR.startsWith(p + '/'))) refreshDesktopFiles();
       if (paths.includes('/etc/user.css')) loadCss('wors-user-css', '/etc/user.css');
       if (paths.includes('/etc/kernel.css')) loadCss('wors-kernel-css', '/etc/kernel.css');
+      if (paths.some((p) => p.startsWith('/home/user'))) fileIndex = null;
       break;
     }
+    case 'notify': toast(msg.body, '', `${msg.icon || '🔔'} ${msg.title}`); break;
     case 'panic': panic(msg.reason); break;
     case 'reset': shuttingDown = true; location.reload(); break;
     default: break;
@@ -562,14 +956,14 @@ Call Trace:
 Press any key to reboot.`;
   const el = h('div', { class: 'wors-panic', role: 'alert' }, h('pre', { class: 'wors-panic-text' }, text));
   document.body.append(el);
-  const go = () => location.reload();
+  const go = () => { sessionStorage.setItem('wors-fastboot', '1'); location.reload(); };
   setTimeout(() => {
     addEventListener('keydown', go, { once: true });
     el.addEventListener('click', go, { once: true });
   }, 600);
 }
 
-window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot };
+window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu };
 
 boot().catch((e) => {
   if (e && e.message === 'halt') return;

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Refused to become a process</title>
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    body.wors-app { align-items: center; justify-content: center; text-align: center; padding: 24px; gap: 14px; overflow: auto; }
+    .code { font: 700 64px/1 var(--wors-mono); color: var(--wors-danger); }
+    h1 { margin: 0; font-size: 20px; }
+    p { margin: 0; max-width: 520px; color: var(--wors-muted); line-height: 1.5; }
+    .host { color: var(--wors-fg); font-family: var(--wors-mono); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    details { max-width: 520px; text-align: left; color: var(--wors-muted); font-size: 13px; }
+    code { background: var(--wors-surface-2); padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="code">403</div>
+  <h1><span class="host" id="host"></span> refused to become a WOrS process</h1>
+  <p id="msg">This site tells browsers it may not be shown inside another site, and every WOrS process is an iframe inside another site. It's a security policy, not a bug, and WOrS can't override it without a server in the middle.</p>
+  <div class="row" id="actions">
+    <button class="primary" id="open">Open in a real tab</button>
+    <button id="search">Search for it instead</button>
+  </div>
+  <details>
+    <summary>The technical bit</summary>
+    <p style="margin-top:8px">The site sends <code>X-Frame-Options</code> or a <code>Content-Security-Policy: frame-ancestors</code> header. Browsers obey it, so the page can't load in an iframe. Plenty of sites allow embedding: the App Store has a list that's been checked.</p>
+  </details>
+  <script type="module">
+    import W from './sdk.js';
+    W.applyTheme('blocked');
+    const qs = new URLSearchParams(location.search);
+    const url = qs.get('url') || '';
+    let host = url;
+    try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { /* keep */ }
+    document.getElementById('host').textContent = host;
+    let bare = false;
+    try { bare = top.document.body.classList.contains('wors-bare-metal'); } catch { /* not ours */ }
+    if (bare) document.getElementById('open').textContent = 'Open in a separate window (Ctrl+W to come back)';
+    document.getElementById('open').onclick = () => window.open(url, '_blank', 'noopener');
+    document.getElementById('search').onclick = () => {
+      // Tell the Browser app (our parent) to search instead.
+      parent.postMessage({ worsBrowser: 'search', q: host.split('.')[0] }, location.origin);
+    };
+    if (qs.get('search') === '0') document.getElementById('search').remove();
+  </script>
+</body>
+</html>

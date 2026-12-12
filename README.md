@@ -24,12 +24,13 @@ WOrS is an operating system where **everything is a web app**, including the ope
 | Swap | 4 KB of cookies. |
 | `sudo` | Adds an `X-WOrS-Sudo: please` header. |
 | Apps | **Electron-style.** Every installed app ships with its **own complete copy of WOrS**. Launching Calculator boots a whole second WOrS (with its own kernel instance, filesystem and window manager) in kiosk mode, then runs Calculator inside it. Task Manager lists the bloat. |
-| Shutting down | Closing the tab. You'll be asked "Leave site? Changes you made may not be saved." |
+| Shutting down | Closing the tab. You'll be asked "Leave site? Changes you made may not be saved." (On bare metal, it actually powers off.) |
 
 ## Running existing web apps
 
 WOrS runs ordinary web apps without modification, because of course it does, they're web apps:
 
+- **From the App Store:** a curated catalog of existing web apps checked to allow embedding: Photopea, Excalidraw, tldraw, JS Paint, Squoosh, draw.io, StackEdit, CyberChef, Desmos, GeoGebra, Webamp, Radio Garden, Wikipedia, Project Gutenberg, the Internet Archive, v86, Windows 93, and WOrS itself. Each install ships with its own 2.4 GB copy of WOrS. The catalog is [`apps/store/catalog.js`](apps/store/catalog.js); pull requests welcome.
 - **From a URL:** open it in Browser and click **Install**, or run `install https://example.com MyApp` in Terminal. (Sites that send `X-Frame-Options: DENY` refuse to become WOrS processes. Their loss.)
 - **From files:** in Files, click **Install app** and pick a folder or a `.zip` containing an `index.html`. The app is copied into `/apps/<name>/` and served out of the filesystem by the kernel, so relative paths, CSS, JS, images and `fetch()` of its own files all work.
 - **The included Calculator** ([`examples/calculator`](examples/calculator)) is a plain web app that knows nothing about WOrS. It's installed into the filesystem on first boot.
@@ -38,19 +39,46 @@ Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To mak
 
 ## What's in the box
 
-- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort echo touch mkdir rm mv cp ps kill open curl wget ping install uninstall sudo uname date uptime free df dmesg neofetch panic reboot shutdown`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
-- **Files**: browse, create, rename, delete, upload (or drag and drop), and install apps.
+- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
+- **Files**: places sidebar, thumbnails, Open with, Trash (with restore), zip and unzip, upload or drag and drop, download, and install apps.
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
-- **Browser**: an iframe with an address bar. It can open WOrS inside WOrS.
+- **Photos** and **Media Player**: view images (zoom, rotate, set as wallpaper) and play audio and video, with seeking, served out of the filesystem by the kernel with real `206 Partial Content` responses.
+- **App Store**: see above.
+- **Browser**: an iframe with an address bar and bookmarks. Sites that refuse to be embedded (Google, GitHub, most big sites) get a WOrS error page with a button to open them in a real tab. Searches go to [Marginalia](https://search.marginalia.nu/), which does allow it; change it with `--browser-search` in `/etc/kernel.css`. YouTube links play through the embeddable player.
 - **Task Manager**: processes, fake memory usage, real disk usage, and every machine (kernel) that's running, including the ones apps left behind.
-- **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), kernel config, storage, and factory reset.
+- **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), wallpaper, kernel config, storage, backup to .zip and restore, and factory reset.
+
+The desktop has the things you'd expect: a start menu that searches apps and files, right-click menus, window snapping (drag to an edge, or Alt+arrows), and your windows come back after a reboot (`/var/lib/session.json`).
+
+| Hotkey | Does |
+| --- | --- |
+| Ctrl+Space | Open the start menu and search |
+| Alt+T / Alt+E | Terminal / Files |
+| Alt+Left / Right / Up / Down | Snap left / right, maximize, restore |
+| Alt+Q | Close the window |
+| Alt+` | Switch windows |
+
+## Booting it for real
+
+WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), about 100 lines of Python that serves WOrS on `127.0.0.1` and lets the Shut down and Reboot buttons actually power off the machine. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
+
+Download `wors.iso` from the [releases](../../releases) or the latest [Bootable ISO](../../actions/workflows/iso.yml) run, then boot it in a VM, or write it to a USB stick (with Etcher, Rufus in DD mode, or `dd`). CI also boots every build in QEMU and uploads screenshots.
+
+To build it yourself, on any machine with Docker:
+
+```sh
+docker run --rm --privileged -v "$PWD:/src" -w /src debian:bookworm bash boot/build.sh
+# -> out/wors.iso
+```
+
+It's a live image, so your WOrS filesystem lives in RAM and is gone when you power off. Use Settings > Storage > Back up to save a .zip to a USB stick first. (Ironically, the web-only version is the one that keeps your files.)
 
 ## Syscall reference
 
 All paths are relative to wherever WOrS is hosted. A bundled app's machine lives under `vm/<machine>/...`.
 
 ```
-GET    fs/<path>                 read a file, or list a directory (JSON; HTML for browsers)
+GET    fs/<path>                 read a file (Range supported), or list a directory (JSON; HTML for browsers)
 HEAD   fs/<path>                 stat
 PUT    fs/<path>                 write (X-WOrS-Parents: 1 to create parent dirs)
 DELETE fs/<path>                 delete (Depth: infinity for non-empty dirs)
@@ -65,6 +93,7 @@ GET    sys/proc/<pid>            process info
 PATCH  sys/proc/<pid>            {title, state, priority}
 DELETE sys/proc/<pid>?signal=X   kill (pid 1 panics the kernel)
 GET    sys/time | sys/uname | sys/meminfo | sys/dmesg | sys/machines
+POST   sys/notify                show a notification {title, body}
 POST   sys/panic                 exactly what it sounds like
 POST   sys/reset                 factory reset (needs sudo)
 POST   sys/oauth/token           exchange an authorization code for a token
@@ -87,7 +116,7 @@ To start fresh: Settings > Storage > Factory reset, or clear the site's data in 
 
 ## Honest limitations
 
-WOrS can't fake everything a browser won't allow: there's no real bootloader, no real hardware drivers, and process isolation is only as strong as an iframe. Everything else is real: the files persist, the processes are separate documents, the status codes are genuine HTTP responses, and the CSS does schedule your processes.
+WOrS can't fake everything a browser won't allow: there's no hardware drivers of its own (the bootable image borrows Linux's), and process isolation is only as strong as an iframe. Everything else is real: the files persist, the processes are separate documents, the status codes are genuine HTTP responses, and the CSS does schedule your processes.
 
 ## License
 

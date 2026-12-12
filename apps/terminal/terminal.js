@@ -226,7 +226,8 @@ const HELP = `WOrS web shell (wsh). Every command below is implemented as HTTP r
 Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [file]
            touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a> <b>   cp <a> <b>
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
-Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top
+           find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
+Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
@@ -538,6 +539,44 @@ const COMMANDS = {
   history: () => hist.map((h, i) => `${lpad(i + 1, 4)}  ${h}`).join('\n'),
   clear() { clear(); },
   async exit() { await W.exit(); },
+  async notify(args) {
+    if (!args.length) throw new Error('usage: notify <title> [body]');
+    await W.notify(args[0], args.slice(1).join(' '));
+  },
+  async trash(args) {
+    if (!args.length) throw new Error('usage: trash <path..>');
+    for (const a of args) await W.trash(P(a));
+  },
+  async zip([out, ...paths]) {
+    if (!out || !paths.length) throw new Error('usage: zip <out.zip> <path..>');
+    const files = [];
+    for (const p of paths) {
+      const abs = P(p);
+      const st = await fs.stat(abs);
+      if (!st) throw Object.assign(new Error(`${p}: No such file or directory`), { status: 404, statusText: 'Not Found' });
+      const root = abs.slice(0, abs.lastIndexOf('/'));
+      const list = st.type === 'dir' ? await W.walk(abs) : [{ path: abs }];
+      for (const f of list) files.push({ name: f.path.slice(root.length + 1), blob: await fs.readBlob(f.path) });
+    }
+    const blob = await W.zip(files);
+    await fs.write(P(out), blob);
+    return `${P(out)}: ${files.length} files, ${W.fmtBytes(blob.size)}`;
+  },
+  async unzip([file, dest]) {
+    if (!file) throw new Error('usage: unzip <file.zip> [dest]');
+    const target = P(dest || '.');
+    const entries = await W.unzip(await fs.readBlob(P(file)));
+    for (const e of entries) await fs.write(`${target}/${e.name}`, e.blob, { parents: true });
+    return `Extracted ${entries.length} files to ${target}`;
+  },
+  async find([dir = '.', ...rest]) {
+    const nameIdx = rest.indexOf('-name');
+    const pat = nameIdx >= 0 ? rest[nameIdx + 1] : null;
+    const re = pat ? new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i') : null;
+    const list = await W.walk(P(dir), { includeDirs: true });
+    return list.filter((f) => !re || re.test(f.path.split('/').pop())).map((f) => f.path).join('\n');
+  },
+  async store() { await W.run('store'); return 'Opened App Store.'; },
 };
 
 /* ------------------------------------------------------------------ start */
@@ -552,4 +591,8 @@ const COMMANDS = {
   print('');
   renderPrompt();
   input.focus();
+  if (W.args.run) {
+    input.value = W.args.run;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  }
 })();

@@ -123,13 +123,72 @@ for (const [name, css] of Object.entries(PRESETS)) {
   const b = document.createElement('button');
   b.textContent = name;
   b.addEventListener('click', async () => {
-    const t = HEADER + (css ? `\n/* Preset: ${name} */\n${css}` : '');
+    const wp = ($('userCss').value.match(WP_RE) || [''])[0];
+    const t = HEADER + (css ? `\n/* Preset: ${name} */\n${css}` : '') + (wp ? '\n' + wp : '');
     $('userCss').value = t;
     await fs.write('/etc/user.css', t);
     $('userSaved').textContent = `Applied "${name}". Everything you can see just got restyled by one PUT request.`;
   });
   $('presets').append(b);
 }
+
+/* ------------------------------------------------------------- wallpaper */
+
+const WP_RE = /\/\* wors:wallpaper \*\/[\s\S]*?\/\* \/wors:wallpaper \*\/\n?/;
+$('wallpaper').onclick = () => $('wallpaperInput').click();
+$('wallpaperInput').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  const ext = (f.name.split('.').pop() || 'png').toLowerCase();
+  const path = `/home/user/Pictures/wallpaper.${ext}`;
+  await fs.write(path, f, { parents: true });
+  let css = (await fs.read('/etc/user.css').catch(() => '')).replace(WP_RE, '');
+  css += `/* wors:wallpaper */\n:root { --wors-bg: url("${fs.url(path)}?v=${Date.now()}") center / cover no-repeat, #111; }\n/* /wors:wallpaper */\n`;
+  $('userCss').value = css;
+  await fs.write('/etc/user.css', css);
+  $('userSaved').textContent = `Wallpaper saved to ${path} and wired up in /etc/user.css.`;
+};
+$('noWallpaper').onclick = async () => {
+  const css = (await fs.read('/etc/user.css').catch(() => '')).replace(WP_RE, '');
+  $('userCss').value = css;
+  await fs.write('/etc/user.css', css);
+  $('userSaved').textContent = 'Wallpaper removed.';
+};
+
+/* ---------------------------------------------------------------- backup */
+
+$('backup').onclick = async () => {
+  $('backupInfo').textContent = 'Walking the filesystem with GET requests…';
+  try {
+    const files = await W.walk('/');
+    const entries = [];
+    for (const f of files) entries.push({ name: f.path.slice(1), blob: await fs.readBlob(f.path) });
+    $('backupInfo').textContent = `Compressing ${entries.length} files…`;
+    const blob = await W.zip(entries);
+    W.download(blob, `wors-backup-${new Date().toISOString().slice(0, 10)}.zip`);
+    $('backupInfo').textContent = `Backed up ${entries.length} files (${W.fmtBytes(blob.size)}).`;
+  } catch (e) { $('backupInfo').textContent = `${e.status || ''} ${e.message}`; }
+};
+$('restoreBackup').onclick = () => $('restoreInput').click();
+$('restoreInput').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (!confirm('Restore this backup? Files in it overwrite files with the same path. Other files are left alone.')) return;
+  try {
+    const entries = await W.unzip(f);
+    let n = 0;
+    W.sudo(true);
+    try {
+      for (const x of entries) {
+        await fs.write('/' + x.name.replace(/^\/+/, ''), x.blob, { parents: true });
+        if (++n % 10 === 0) $('backupInfo').textContent = `Restored ${n}/${entries.length}…`;
+      }
+    } finally { W.sudo(false); }
+    $('backupInfo').textContent = `Restored ${n} files. Reboot to see everything.`;
+  } catch (err) { $('backupInfo').textContent = `Restore failed: ${err.message}`; }
+};
 
 /* --------------------------------------------------------------- storage */
 

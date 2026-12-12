@@ -147,7 +147,7 @@ body.wors-dragging { cursor: grabbing; }
 /* ----------------------------------------------------------------- menu */
 
 .wors-menu {
-  position: fixed; left: 8px; bottom: calc(var(--wors-taskbar-height) + 8px); width: 300px; max-height: 70vh; overflow: auto;
+  position: fixed; left: 8px; bottom: calc(var(--wors-taskbar-height) + 8px); width: 330px; max-height: 70vh; overflow: auto;
   padding: 8px; background: color-mix(in srgb, var(--wors-surface) 94%, transparent); backdrop-filter: blur(16px);
   border: 1px solid var(--wors-border); border-radius: calc(var(--wors-radius) + 2px); box-shadow: var(--wors-shadow); z-index: 100001;
 }
@@ -161,6 +161,42 @@ body.wors-dragging { cursor: grabbing; }
 .wors-menu-danger:hover { background: var(--wors-danger); color: #fff; }
 .wors-menu-icon { width: 22px; text-align: center; }
 .wors-menu-sep { height: 1px; margin: 6px 4px; background: var(--wors-border); }
+
+.wors-menu-search {
+  width: 100%; margin: 0 0 6px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--wors-border);
+  background: color-mix(in srgb, var(--wors-surface) 60%, #000); color: var(--wors-fg); font: 14px var(--wors-font); outline: none;
+}
+.wors-menu-search:focus { border-color: var(--wors-accent); }
+.wors-menu-apps { max-height: 46vh; overflow: auto; }
+.wors-menu-label { display: flex; flex-direction: column; min-width: 0; }
+.wors-menu-sub { font-size: 11px; color: var(--wors-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wors-menu-power { display: flex; gap: 2px; }
+.wors-menu-power .wors-menu-item { flex: 1; justify-content: center; gap: 6px; padding: 8px 4px; font-size: 13px; white-space: nowrap; }
+.wors-menu-power .wors-menu-icon { width: auto; }
+.wors-menu-item:disabled { opacity: .45; cursor: default; }
+.wors-menu-item:focus-visible { outline: 2px solid var(--wors-accent); outline-offset: -2px; }
+
+.wors-context {
+  position: fixed; min-width: 210px; padding: 6px; z-index: 100003;
+  background: color-mix(in srgb, var(--wors-surface) 96%, transparent); backdrop-filter: blur(16px);
+  border: 1px solid var(--wors-border); border-radius: calc(var(--wors-radius) - 2px); box-shadow: var(--wors-shadow);
+}
+.wors-context .wors-menu-item { padding: 6px 10px; font-size: 13px; }
+
+.wors-snap-preview {
+  position: absolute; z-index: 99999; pointer-events: none; border-radius: var(--wors-radius);
+  background: color-mix(in srgb, var(--wors-accent) 18%, transparent); border: 2px solid color-mix(in srgb, var(--wors-accent) 60%, transparent);
+  transition: all .12s ease-out;
+}
+.wors-snap-preview[hidden] { display: none; }
+.wors-window[data-snap] { border-radius: 0; }
+
+.wors-icon.wors-selected { background: color-mix(in srgb, var(--wors-accent) 30%, transparent); border-color: var(--wors-accent); }
+.wors-desktop.wors-drop { outline: 3px dashed var(--wors-accent); outline-offset: -10px; }
+.wors-clock { background: none; border: 0; color: inherit; font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+.wors-clock:hover { background: rgba(255, 255, 255, .08); }
+.wors-tray-battery, .wors-tray-net { font-size: 12px; }
+.wors-toast-title { font-weight: 700; margin-bottom: 2px; }
 
 /* ---------------------------------------------------- process table & misc */
 

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Photos</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    body[data-app="photos"] { background: #0b0b10; }
+    .stage { flex: 1; position: relative; overflow: hidden; display: grid; place-items: center; cursor: grab; }
+    .stage.dragging { cursor: grabbing; }
+    #img { max-width: 100%; max-height: 100%; transform-origin: center; user-select: none; -webkit-user-drag: none; image-rendering: auto; }
+    .stage.actual #img { max-width: none; max-height: none; }
+    .empty { color: var(--wors-muted); text-align: center; }
+    #name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button id="prev" title="Previous (←)">◀</button>
+    <button id="next" title="Next (→)">▶</button>
+    <span id="name" class="muted"></span>
+    <button id="zout" title="Zoom out (-)">−</button>
+    <button id="fit" title="Fit (0)">Fit</button>
+    <button id="zin" title="Zoom in (+)">+</button>
+    <button id="rot" title="Rotate (R)">⟳</button>
+    <button id="wall" title="Set as wallpaper">Wallpaper</button>
+    <button id="open" title="Open an image">Open…</button>
+  </div>
+  <div class="stage" id="stage"><img id="img" alt=""><div class="empty" id="empty">No image open. Use Open…, or double-click an image in Files.</div></div>
+  <div class="statusbar" id="status"></div>
+  <input type="file" id="pick" accept="image/*" hidden>
+  <script type="module">
+    import W, { fs, norm } from '../../os/sdk.js';
+    W.applyTheme('photos');
+    const $ = (id) => document.getElementById(id);
+    let path = W.args.path ? norm(W.args.path) : null;
+    let siblings = [];
+    let zoom = 1, rot = 0, tx = 0, ty = 0;
+
+    const apply = () => { $('img').style.transform = `translate(${tx}px, ${ty}px) scale(${zoom}) rotate(${rot}deg)`; };
+    function reset() { zoom = 1; rot = 0; tx = 0; ty = 0; apply(); }
+
+    async function load(p) {
+      path = p;
+      reset();
+      $('empty').hidden = true;
+      $('img').hidden = false;
+      $('img').src = fs.url(p);
+      $('name').textContent = p;
+      W.setTitle(`Photos: ${p.split('/').pop()}`).catch(() => {});
+      const dir = p.slice(0, p.lastIndexOf('/')) || '/';
+      try { siblings = (await fs.list(dir)).filter((e) => e.type === 'file' && W.IMAGE_EXT.test(e.name)).map((e) => (dir === '/' ? '' : dir) + '/' + e.name); } catch { siblings = [p]; }
+      const i = siblings.indexOf(p);
+      $('status').textContent = `${i + 1} of ${siblings.length} in ${dir}`;
+    }
+    $('img').onload = () => { $('status').textContent = `${$('img').naturalWidth} × ${$('img').naturalHeight}  ·  ` + $('status').textContent.replace(/^\d+ × \d+\s+·\s+/, ''); };
+    $('img').onerror = () => { $('status').textContent = 'Could not decode that image.'; };
+
+    const step = (d) => { if (!siblings.length) return; const i = siblings.indexOf(path); load(siblings[(i + d + siblings.length) % siblings.length]); };
+    $('prev').onclick = () => step(-1);
+    $('next').onclick = () => step(1);
+    $('zin').onclick = () => { zoom = Math.min(16, zoom * 1.25); apply(); };
+    $('zout').onclick = () => { zoom = Math.max(.05, zoom / 1.25); apply(); };
+    $('fit').onclick = reset;
+    $('rot').onclick = () => { rot = (rot + 90) % 360; apply(); };
+    $('open').onclick = () => $('pick').click();
+    $('pick').onchange = async (e) => {
+      const f = e.target.files[0]; e.target.value = '';
+      if (!f) return;
+      const p = `/home/user/Pictures/${f.name}`;
+      await fs.write(p, f, { parents: true });
+      load(p);
+    };
+    $('wall').onclick = async () => {
+      if (!path) return;
+      let css = (await fs.read('/etc/user.css').catch(() => '')).replace(/\/\* wors:wallpaper \*\/[\s\S]*?\/\* \/wors:wallpaper \*\/\n?/, '');
+      css += `/* wors:wallpaper */\n:root { --wors-bg: url("${fs.url(path)}") center / cover no-repeat, #111; }\n/* /wors:wallpaper */\n`;
+      await fs.write('/etc/user.css', css);
+      $('status').textContent = 'Set as wallpaper.';
+    };
+    $('stage').addEventListener('wheel', (e) => { e.preventDefault(); zoom = Math.min(16, Math.max(.05, zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1))); apply(); }, { passive: false });
+    $('stage').addEventListener('pointerdown', (e) => {
+      const sx = e.clientX - tx, sy = e.clientY - ty;
+      $('stage').setPointerCapture(e.pointerId);
+      $('stage').classList.add('dragging');
+      const move = (ev) => { tx = ev.clientX - sx; ty = ev.clientY - sy; apply(); };
+      const up = () => { $('stage').classList.remove('dragging'); $('stage').removeEventListener('pointermove', move); $('stage').removeEventListener('pointerup', up); };
+      $('stage').addEventListener('pointermove', move);
+      $('stage').addEventListener('pointerup', up);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey) return;
+      if (e.key === 'ArrowLeft') step(-1);
+      else if (e.key === 'ArrowRight') step(1);
+      else if (e.key === '+' || e.key === '=') $('zin').click();
+      else if (e.key === '-') $('zout').click();
+      else if (e.key === '0') reset();
+      else if (e.key.toLowerCase() === 'r') $('rot').click();
+    });
+    if (path) load(path); else { $('img').hidden = true; }
+  </script>
+</body>
+</html>

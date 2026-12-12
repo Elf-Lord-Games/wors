@@ -1,0 +1,113 @@
+#!/bin/bash
+# Builds a bootable WOrS ISO with Debian live-build.
+#
+# Run it in a privileged Debian container from the repository root:
+#   docker run --rm --privileged -v "$PWD:/src" -w /src debian:bookworm bash boot/build.sh
+#
+# Output: out/wors.iso, a hybrid ISO you can boot in a VM or write to a USB stick.
+
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="${WORK:-/tmp/wors-live}"
+OUT="$SRC/out"
+
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends live-build debootstrap ca-certificates rsync
+
+rm -rf "$WORK"
+mkdir -p "$WORK" "$OUT"
+cd "$WORK"
+
+lb config \
+  --distribution bookworm \
+  --archive-areas "main contrib non-free-firmware" \
+  --binary-images iso-hybrid \
+  --debian-installer none \
+  --memtest none \
+  --apt-recommends false \
+  --iso-application "WOrS" \
+  --iso-publisher "Elf Lord Studios" \
+  --iso-volume "WOrS" \
+  --bootappend-live "boot=live components quiet splash hostname=wors username=user user-fullname=WOrS loglevel=3 vt.global_cursor_default=0"
+
+# ---------------------------------------------------------------- packages
+cat > config/package-lists/wors.list.chroot <<'EOF'
+live-boot
+live-config
+live-config-systemd
+systemd-sysv
+linux-image-amd64
+firmware-linux-free
+firmware-misc-nonfree
+firmware-realtek
+firmware-iwlwifi
+firmware-amd-graphics
+network-manager
+dbus-user-session
+libpam-systemd
+cage
+chromium
+python3
+pipewire
+pipewire-pulse
+wireplumber
+fonts-noto-color-emoji
+fonts-dejavu-core
+fonts-liberation2
+ca-certificates
+EOF
+
+# ------------------------------------------------------------ WOrS itself
+mkdir -p config/includes.chroot/opt/wors config/includes.chroot/opt/wors-host
+rsync -a --delete \
+  --exclude '.git' --exclude '.github' --exclude 'boot' --exclude 'out' --exclude '.claude' \
+  "$SRC/" config/includes.chroot/opt/wors/
+install -m 0755 "$SRC/boot/host/wors-host.py" config/includes.chroot/opt/wors-host/wors-host.py
+install -D -m 0644 "$SRC/boot/host/wors-host.service" config/includes.chroot/etc/systemd/system/wors-host.service
+install -D -m 0755 "$SRC/boot/host/wors-session" config/includes.chroot/usr/local/bin/wors-session
+
+# Log straight in on tty1 and start the WOrS session.
+install -d config/includes.chroot/etc/systemd/system/getty@tty1.service.d
+cat > config/includes.chroot/etc/systemd/system/getty@tty1.service.d/autologin.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin user --noclear --skip-login --nohostname --noissue %I $TERM
+EOF
+install -d config/includes.chroot/etc/skel
+cat > config/includes.chroot/etc/skel/.bash_profile <<'EOF'
+if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+  exec /usr/local/bin/wors-session
+fi
+EOF
+
+# A quiet console: the only boot messages you should see are WOrS's own.
+install -d config/includes.chroot/etc/sysctl.d
+echo 'kernel.printk = 3 3 3 3' > config/includes.chroot/etc/sysctl.d/20-quiet.conf
+echo 'wors' > config/includes.chroot/etc/hostname
+
+cat > config/hooks/live/0100-wors.hook.chroot <<'EOF'
+#!/bin/sh
+set -e
+systemctl enable wors-host.service
+systemctl enable NetworkManager.service || true
+# Chromium policy: no first-run nags, no default-browser prompts.
+mkdir -p /etc/chromium/policies/managed
+cat > /etc/chromium/policies/managed/wors.json <<'POL'
+{
+  "DefaultBrowserSettingEnabled": false,
+  "MetricsReportingEnabled": false,
+  "PromotionalTabsEnabled": false,
+  "BrowserSignin": 0,
+  "TranslateEnabled": false,
+  "PasswordManagerEnabled": false
+}
+POL
+EOF
+chmod +x config/hooks/live/0100-wors.hook.chroot
+
+lb build 2>&1 | tail -n 200
+
+ISO="$(ls -1 ./*.iso | head -n 1)"
+cp "$ISO" "$OUT/wors.iso"
+ls -lh "$OUT/wors.iso"

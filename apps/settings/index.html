@@ -34,6 +34,11 @@
       <h2>Appearance</h2>
       <p>This is <code>/etc/user.css</code>. It is loaded into every part of WOrS, from the boot screen to the panic screen, and changes apply as you type.</p>
       <div class="presets" id="presets"></div>
+      <div class="row">
+        <button id="wallpaper">🖼️ Choose wallpaper…</button>
+        <button id="noWallpaper">Remove wallpaper</button>
+        <input id="wallpaperInput" type="file" accept="image/*" hidden>
+      </div>
       <textarea id="userCss" spellcheck="false" aria-label="/etc/user.css"></textarea>
       <div class="row"><span id="userSaved" class="saved"></span></div>
     </section>
@@ -53,6 +58,12 @@
       <h2>Storage</h2>
       <p>Your whole disk is one IndexedDB database. These numbers are real.</p>
       <div id="storageInfo" class="mono"></div>
+      <div class="row">
+        <button id="backup" class="primary">Back up everything (.zip)</button>
+        <button id="restoreBackup">Restore from backup…</button>
+        <input id="restoreInput" type="file" accept=".zip,application/zip" hidden>
+        <span id="backupInfo" class="muted"></span>
+      </div>
       <div class="row">
         <button id="persist">Ask the browser to keep my files</button>
         <span id="persistInfo" class="muted"></span>

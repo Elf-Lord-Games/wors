@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Media Player</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    .main { flex: 1; display: flex; min-height: 0; }
+    .player { flex: 1; display: flex; flex-direction: column; min-width: 0; background: #000; }
+    .screen { flex: 1; display: grid; place-items: center; position: relative; min-height: 0; }
+    video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+    .audio-art { position: absolute; inset: 0; display: grid; place-items: center; font-size: 96px; pointer-events: none; }
+    .audio-art.hidden { display: none; }
+    .list { width: 230px; flex: none; overflow: auto; border-left: 1px solid var(--wors-border); background: var(--wors-surface-2); }
+    .list button { display: block; width: 100%; text-align: left; border: 0 !important; border-radius: 0 !important; background: none !important; padding: 7px 10px !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .list button.playing { background: color-mix(in srgb, var(--wors-accent) 30%, transparent) !important; }
+    .list .empty { padding: 14px; color: var(--wors-muted); font-size: 13px; }
+    @media (max-width: 560px) { .list { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button id="prev" title="Previous">⏮</button>
+    <button id="next" title="Next">⏭</button>
+    <span class="grow muted" id="now"></span>
+    <button id="shuffle" title="Shuffle">🔀</button>
+    <button id="open" title="Add files from your computer">Add…</button>
+  </div>
+  <div class="main">
+    <div class="player">
+      <div class="screen"><video id="v" controls playsinline></video><div class="audio-art hidden" id="art">🎵</div></div>
+    </div>
+    <div class="list" id="list"></div>
+  </div>
+  <div class="statusbar" id="status">Plays audio and video straight out of the filesystem (GET /fs/…, streamed by the kernel).</div>
+  <input type="file" id="pick" accept="audio/*,video/*" multiple hidden>
+  <script type="module">
+    import W, { fs, norm } from '../../os/sdk.js';
+    W.applyTheme('media');
+    const $ = (id) => document.getElementById(id);
+    const v = $('v');
+    let list = [];
+    let idx = -1;
+    const isAudio = (p) => /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus)$/i.test(p);
+
+    function renderList() {
+      $('list').replaceChildren();
+      if (!list.length) { $('list').innerHTML = '<div class="empty">Nothing here. Add files, or open music from Files (try ~/Music).</div>'; return; }
+      list.forEach((p, i) => {
+        const b = document.createElement('button');
+        b.textContent = (isAudio(p) ? '🎵 ' : '🎬 ') + p.split('/').pop();
+        b.title = p;
+        b.classList.toggle('playing', i === idx);
+        b.onclick = () => play(i);
+        $('list').append(b);
+      });
+    }
+    function play(i) {
+      if (!list.length) return;
+      idx = (i + list.length) % list.length;
+      const p = list[idx];
+      v.src = fs.url(p);
+      $('art').classList.toggle('hidden', !isAudio(p));
+      v.play().catch(() => {});
+      $('now').textContent = p.split('/').pop();
+      W.setTitle(`Media Player: ${p.split('/').pop()}`).catch(() => {});
+      renderList();
+    }
+    async function loadFolderOf(p) {
+      const dir = p.slice(0, p.lastIndexOf('/')) || '/';
+      try {
+        list = (await fs.list(dir)).filter((e) => e.type === 'file' && W.MEDIA_EXT.test(e.name)).map((e) => (dir === '/' ? '' : dir) + '/' + e.name);
+      } catch { list = [p]; }
+      if (!list.includes(p)) list.unshift(p);
+      play(list.indexOf(p));
+    }
+    v.addEventListener('ended', () => { if (idx < list.length - 1) play(idx + 1); });
+    v.addEventListener('error', () => { $('status').textContent = 'This browser can\'t decode that file. WOrS inherits all of its browser\'s codecs, and none of the others.'; });
+    $('prev').onclick = () => play(idx - 1);
+    $('next').onclick = () => play(idx + 1);
+    $('shuffle').onclick = () => {
+      const cur = list[idx];
+      for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
+      idx = list.indexOf(cur);
+      renderList();
+    };
+    $('open').onclick = () => $('pick').click();
+    $('pick').onchange = async (e) => {
+      const files = [...e.target.files];
+      e.target.value = '';
+      for (const f of files) {
+        const dest = `/home/user/${isAudio(f.name) ? 'Music' : 'Videos'}/${f.name}`;
+        await fs.write(dest, f, { parents: true });
+        list.push(dest);
+      }
+      if (idx < 0) play(list.length - files.length); else renderList();
+    };
+    if (W.args.path) loadFolderOf(norm(W.args.path));
+    else {
+      try {
+        list = (await W.walk('/home/user/Music')).concat(await W.walk('/home/user/Videos')).map((f) => f.path).filter((p) => W.MEDIA_EXT.test(p));
+      } catch { list = []; }
+      renderList();
+    }
+  </script>
+</body>
+</html>

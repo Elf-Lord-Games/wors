@@ -6,7 +6,7 @@
  * worker), and errors are HTTP status codes.
  */
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 export const base = new URL('../', import.meta.url).href;
 const qs = new URLSearchParams(location.search);
 export const machine = ((qs.get('m') || 'main').toLowerCase().replace(/[^a-z0-9-]/g, '')) || 'main';
@@ -152,12 +152,32 @@ const SYSTEM = {
   browser: { name: 'Browser', icon: '🌐', entry: 'apps/browser/index.html' },
   taskmgr: { name: 'Task Manager', icon: '📊', entry: 'apps/taskmgr/index.html' },
   settings: { name: 'Settings', icon: '⚙️', entry: 'apps/settings/index.html' },
+  photos: { name: 'Photos', icon: '🖼️', entry: 'apps/photos/index.html' },
+  media: { name: 'Media Player', icon: '🎵', entry: 'apps/media/index.html' },
+  store: { name: 'App Store', icon: '🛍️', entry: 'apps/store/index.html' },
 };
 
 export function run(app, a = {}) {
   const s = SYSTEM[app];
   if (!s) throw new Error(`no such system app: ${app}`);
   return proc.spawn({ ...s, title: s.name, args: a });
+}
+
+export const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+export const MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
+
+/** Which apps can open a path, best first. */
+export function handlersFor(p) {
+  const list = [];
+  if (/\.wapp$/i.test(p)) list.push(['Launch', () => launch(p)]);
+  if (IMAGE_EXT.test(p)) list.push(['Photos', () => run('photos', { path: p })]);
+  if (MEDIA_EXT.test(p)) list.push(['Media Player', () => run('media', { path: p })]);
+  if (/\.zip$/i.test(p)) list.push(['Files (extract)', () => run('files', { path: p.slice(0, p.lastIndexOf('/')) || '/', extract: p })]);
+  if (/\.(html?|pdf)$/i.test(p)) list.push(['Browser', () => run('browser', { url: fs.url(p) })]);
+  if (TEXT_EXT.test(p) || !list.length) list.push(['Notepad', () => run('notepad', { path: p })]);
+  if (!list.some(([n]) => n === 'Browser')) list.push(['Browser', () => run('browser', { url: fs.url(p) })]);
+  if (!list.some(([n]) => n === 'Notepad')) list.push(['Notepad', () => run('notepad', { path: p })]);
+  return list;
 }
 
 /** Open a path or URL with whatever makes sense. */
@@ -167,10 +187,81 @@ export async function open(target) {
   const st = await fs.stat(p);
   if (!st) throw new Error(`404: ${p}: no such file or directory`);
   if (st.type === 'dir') return run('files', { path: p });
-  if (/\.wapp$/i.test(p)) return launch(p);
-  if (/\.html?$/i.test(p)) return run('browser', { url: fs.url(p) });
-  if (TEXT_EXT.test(p)) return run('notepad', { path: p });
-  return run('browser', { url: fs.url(p) });
+  return handlersFor(p)[0][1]();
+}
+
+/* ------------------------------------------------------- notifications */
+
+export async function notify(title, body = '', icon = '🔔') {
+  return req('POST', 'sys/notify', { body: { title, body, icon } });
+}
+
+/* --------------------------------------------------------------- trash */
+
+const TRASH = '/home/user/.Trash';
+const TRASH_INFO = `${TRASH}/.trashinfo.json`;
+async function trashInfo() { try { return await fs.readJson(TRASH_INFO); } catch { return {}; } }
+
+/** Delete-but-not-really: MOVE into the Trash, remembering where it came from. */
+export async function trash(p) {
+  p = norm(p);
+  if (p === TRASH || p.startsWith(TRASH + '/')) return fs.rm(p, { recursive: true });
+  if (!(await fs.exists(TRASH))) await fs.mkdir(TRASH, { parents: true });
+  const base_ = p.split('/').pop();
+  let name = base_;
+  for (let i = 2; await fs.exists(`${TRASH}/${name}`); i++) name = `${base_} (${i})`;
+  await fs.move(p, `${TRASH}/${name}`);
+  const info = await trashInfo();
+  info[name] = { from: p, deleted: new Date().toISOString() };
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return name;
+}
+export async function restoreFromTrash(name) {
+  const info = await trashInfo();
+  const to = (info[name] && info[name].from) || `/home/user/${name}`;
+  const parent = to.slice(0, to.lastIndexOf('/')) || '/';
+  if (!(await fs.exists(parent))) await fs.mkdir(parent, { parents: true });
+  await fs.move(`${TRASH}/${name}`, to);
+  delete info[name];
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return to;
+}
+export async function emptyTrash() {
+  for (const e of await fs.list(TRASH).catch(() => [])) await fs.rm(`${TRASH}/${e.name}`, { recursive: true });
+}
+export { TRASH };
+
+/* -------------------------------------------------------- walk & search */
+
+/** Every file under a directory, depth-first, as {path, type, size}. */
+export async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = false } = {}) {
+  const out = [];
+  async function go(d, depth) {
+    let list;
+    try { list = await fs.list(d); } catch { return; }
+    for (const e of list) {
+      if (skipHidden && e.name.startsWith('.')) continue;
+      const p = d === '/' ? '/' + e.name : `${d}/${e.name}`;
+      if (e.type === 'dir') {
+        if (includeDirs) out.push({ path: p, type: 'dir', size: 0 });
+        if (depth < maxDepth) await go(p, depth + 1);
+      } else out.push({ path: p, type: 'file', size: e.size, mtime: e.mtime });
+    }
+  }
+  await go(norm(dir), 0);
+  return out;
+}
+
+/* ------------------------------------------------------------- download */
+
+export function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
 /* --------------------------------------------------------------- events */
@@ -206,6 +297,7 @@ export function applyTheme(appName) {
   on((m) => {
     if (m.type === 'signal' && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent('wors-signal', { detail: m.signal }));
   });
+  forwardHotkeys();
 }
 
 /* -------------------------------------------------------------- helpers */
@@ -256,6 +348,74 @@ export async function unzip(blob) {
   return out;
 }
 
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** Minimal .zip writer (deflate via CompressionStream). files: [{name, blob}] */
+export async function zip(files) {
+  const te = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const crc = crc32(data);
+    let comp = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    let method = 8;
+    if (comp.length >= data.length) { comp = data; method = 0; }
+    const name = te.encode(f.name);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, method, true);
+    lh.setUint16(10, 0, true); lh.setUint16(12, 0x21, true); lh.setUint32(14, crc, true); lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, data.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, comp);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+    ch.setUint16(10, method, true); ch.setUint16(12, 0, true); ch.setUint16(14, 0x21, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, comp.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
+}
+
+/* -------------------------------------------------------------- hotkeys */
+
+/** Global shortcuts. Apps forward these to the window manager. */
+export function hotkeyName(e) {
+  if (e.ctrlKey && e.code === 'Space') return 'launcher';
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
+  return ({ KeyQ: 'close', Backquote: 'cycle', ArrowUp: 'maximize', ArrowDown: 'minimize', ArrowLeft: 'snap-left', ArrowRight: 'snap-right', KeyT: 'terminal', KeyE: 'files' })[e.code] || null;
+}
+
+function forwardHotkeys() {
+  if (window.parent === window) return;
+  document.addEventListener('keydown', (e) => {
+    const name = hotkeyName(e);
+    if (!name) return;
+    try {
+      if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) { e.preventDefault(); e.stopPropagation(); }
+    } catch { /* parent isn't a WOrS window manager */ }
+  }, true);
+}
+
 /**
  * Install a static web app (a list of {name, blob} files that includes an
  * index.html) into /apps/<slug>/ and write /apps/<slug>.wapp.
@@ -290,6 +450,10 @@ export async function installUrl(appName, url, { icon = '🌍', bundled = true }
   return `/apps/${slug}.wapp`;
 }
 
-const WOrS = { VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, on, onTrace, sudo, setTitle, exit, applyTheme, fmtBytes, esc, unzip, installFiles, installUrl, SysError, enc };
+const WOrS = {
+  VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
+  applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
+  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT,
+};
 globalThis.WOrS = WOrS;
 export default WOrS;
