@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.3.0";
+var VERSION = "0.3.1";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -470,6 +470,25 @@ async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } =
   await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug2}.wapp`;
 }
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
 var WOrS = {
   VERSION,
   base,
@@ -508,7 +527,8 @@ var WOrS = {
   download,
   hotkeyName,
   IMAGE_EXT,
-  MEDIA_EXT
+  MEDIA_EXT,
+  update
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -831,6 +851,35 @@ async function desktop() {
     if (!restored) sdk_default.open("/home/user/README.md").catch(() => {
     });
   }
+  if (!NESTED && machine === "main") {
+    setTimeout(autoUpdate, 2e4);
+    setInterval(autoUpdate, 24 * 3600 * 1e3);
+  }
+}
+async function autoUpdate() {
+  const policy = kernelVar("--auto-update", "notify");
+  if (policy === "off") return;
+  let u;
+  try {
+    u = await sdk_default.update.check();
+  } catch {
+    return;
+  }
+  if (!u.available) return;
+  const tag = u.latest.tag;
+  if (policy === "install" && u.canInstall) {
+    if (localStorage.getItem("wors-update-installed") === tag) return;
+    try {
+      await sdk_default.update.install(tag);
+      localStorage.setItem("wors-update-installed", tag);
+    } catch (e) {
+      toast(`Couldn't install WOrS ${tag}: ${e.message}`, "wors-toast-error", "Update failed");
+    }
+    return;
+  }
+  if (localStorage.getItem("wors-update-notified") === tag) return;
+  localStorage.setItem("wors-update-notified", tag);
+  toast(`WOrS ${tag} is out (you have ${u.current}). Open Settings > Updates to install it.`, "", "426 Upgrade Required");
 }
 async function trayStatus() {
   const net = () => {
