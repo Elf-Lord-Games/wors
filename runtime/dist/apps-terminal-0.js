@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.3.0";
+var VERSION = "0.4.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -474,6 +474,25 @@ async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } =
   await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug2}.wapp`;
 }
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
 var WOrS = {
   VERSION,
   base,
@@ -513,7 +532,8 @@ var WOrS = {
   hotkeyName,
   IMAGE_EXT,
   MEDIA_EXT,
-  CODE_EXT
+  CODE_EXT,
+  update
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -4542,39 +4562,77 @@ var Memory = class {
 };
 
 // os/arm/elf.js
-function loadELF(input2, { argv = ["/bin/program"], env = ["PATH=/bin:/usr/bin", "HOME=/home/user", "TERM=dumb"], random } = {}) {
+var fail = (message) => {
+  throw new Error(`Cannot execute ARM ELF: ${message}`);
+};
+function parseELF(input2) {
   const bytes = input2 instanceof Uint8Array ? input2 : new Uint8Array(input2);
-  const fail = (message) => {
-    throw new Error(`Cannot execute ARM ELF: ${message}`);
-  };
   if (bytes.length < 52) fail("truncated ELF header");
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (v.getUint32(0, false) !== 2135247942) fail("not an ELF file");
   if (bytes[4] !== 1 || bytes[5] !== 1 || bytes[6] !== 1) fail("expected 32-bit little-endian ELF");
   if (v.getUint16(18, true) !== 40) fail("expected an ARM executable (EM_ARM)");
-  if (v.getUint16(16, true) !== 2) fail("only fixed-address static ET_EXEC programs are supported; PIE/shared libraries need a dynamic loader");
+  const type = v.getUint16(16, true);
+  if (type !== 2 && type !== 3) fail("expected ET_EXEC or ET_DYN");
   if (v.getUint32(36, true) & 1024) fail("hard-float ABI requires an FPU; use -march=armv4t -mfloat-abi=soft");
   const entry = v.getUint32(24, true), phoff = v.getUint32(28, true);
   const phsize = v.getUint16(42, true), phnum = v.getUint16(44, true);
   if (v.getUint32(20, true) !== 1 || phsize !== 32 || !phnum || phnum > 1024 || phoff + phsize * phnum > bytes.length) fail("invalid program header table");
-  const memory = new Memory(), segments = [];
-  let end = 0, phdr = 0;
+  const segments = [];
+  let interpreter = null, dynamic = false;
   for (let i = 0; i < phnum; i++) {
-    const h = phoff + i * phsize, type = v.getUint32(h, true);
-    if (type === 3 || type === 2) fail("dynamic linking is not supported; compile with -static -no-pie");
-    if (type === 6) phdr = v.getUint32(h + 8, true);
-    if (type !== 1) continue;
+    const h = phoff + i * phsize, kind = v.getUint32(h, true);
     const offset = v.getUint32(h + 4, true), addr = v.getUint32(h + 8, true);
     const filesz = v.getUint32(h + 16, true), memsz = v.getUint32(h + 20, true), flags2 = v.getUint32(h + 24, true);
-    if (filesz > memsz || offset + filesz > bytes.length || addr < PAGE || addr + memsz > 1073741824) fail("invalid or oversized load segment");
-    if (memsz) memory.map(addr, memsz, (flags2 & 4 ? 1 : 0) | (flags2 & 2 ? 2 : 0) | (flags2 & 1 ? 4 : 0), true);
-    memory.write(addr, bytes.subarray(offset, offset + filesz), true);
-    if (phoff >= offset && phoff + phsize * phnum <= offset + filesz) phdr = addr + phoff - offset;
-    segments.push({ addr, memsz, flags: flags2 });
-    end = Math.max(end, addr + memsz);
+    if (kind === 2) dynamic = true;
+    if (kind === 3) {
+      if (interpreter !== null || filesz < 2 || filesz > 4096 || offset + filesz > bytes.length) fail("invalid PT_INTERP");
+      const path = bytes.subarray(offset, offset + filesz);
+      if (path[path.length - 1] !== 0 || path.subarray(0, -1).includes(0) || path[0] !== 47) fail("PT_INTERP must be an absolute, NUL-terminated path");
+      interpreter = new TextDecoder().decode(path.subarray(0, -1));
+    }
+    if (kind !== 1) continue;
+    const alignment = v.getUint32(h + 28, true);
+    if (filesz > memsz || offset + filesz > bytes.length || addr + memsz > 1073741824 || alignment > 1 && ((alignment & alignment - 1) !== 0 || addr % alignment !== offset % alignment)) fail("invalid or oversized load segment");
+    segments.push({ offset, addr, filesz, memsz, flags: flags2, alignment });
   }
-  const codeEntry = entry & ~1;
-  if (!segments.some((s) => s.flags & 1 && codeEntry >= s.addr && codeEntry < s.addr + s.memsz)) fail("entry point is not in an executable segment");
+  if (!segments.some((s) => s.flags & 1 && (entry & ~1) >= s.addr && (entry & ~1) < s.addr + s.memsz)) fail("entry point is not in an executable segment");
+  return { bytes, type, entry, phoff, phsize, phnum, segments, interpreter, dynamic };
+}
+function getELFInterpreter(input2) {
+  return parseELF(input2).interpreter;
+}
+function mapELF(memory, elf, preferredBase) {
+  const base2 = elf.type === 3 ? preferredBase : 0;
+  let end = 0, phdr = 0;
+  for (const s of elf.segments) {
+    const addr = base2 + s.addr;
+    if (addr < PAGE || addr + s.memsz > 1073741824 || s.alignment > 1 && base2 % s.alignment) fail("invalid relocated load segment");
+    for (let p = Math.floor(addr / PAGE) * PAGE; s.memsz && p < align(addr + s.memsz); p += PAGE) {
+      if (memory.pages.has(p)) fail("executable and interpreter load segments overlap");
+    }
+  }
+  for (const s of elf.segments) {
+    const addr = base2 + s.addr;
+    if (s.memsz) memory.map(addr, s.memsz, (s.flags & 4 ? 1 : 0) | (s.flags & 2 ? 2 : 0) | (s.flags & 1 ? 4 : 0), true);
+    memory.write(addr, elf.bytes.subarray(s.offset, s.offset + s.filesz), true);
+    if (elf.phoff >= s.offset && elf.phoff + elf.phsize * elf.phnum <= s.offset + s.filesz) phdr = addr + elf.phoff - s.offset;
+    end = Math.max(end, addr + s.memsz);
+  }
+  return { base: base2, entry: base2 + elf.entry, phdr, end };
+}
+function loadELF(input2, { argv = ["/bin/program"], env = ["PATH=/bin:/usr/bin", "HOME=/home/user", "TERM=dumb"], random, interpreter } = {}) {
+  const elf = parseELF(input2);
+  if (!elf.interpreter && (elf.type === 3 || elf.dynamic)) fail("PIE/dynamic executables require PT_INTERP; static PIE relocation is not supported");
+  if (elf.interpreter && !interpreter) fail(`missing interpreter ${elf.interpreter}; install it in the WOrS filesystem`);
+  const memory = new Memory(), main = mapELF(memory, elf, 268435456);
+  let loader = null;
+  if (elf.interpreter) {
+    const ld = parseELF(interpreter);
+    if (ld.interpreter) fail("the interpreter cannot request another interpreter");
+    loader = mapELF(memory, ld, 536870912);
+    if (!main.phdr) fail("dynamic executable program headers must be in a load segment");
+  }
   const stackTop = 2146435072;
   memory.map(stackTop - 1024 * 1024, 1024 * 1024, 3);
   let sp = stackTop;
@@ -4590,11 +4648,20 @@ function loadELF(input2, { argv = ["/bin/program"], env = ["PATH=/bin:/usr/bin",
   const entropy = new Uint8Array(16);
   if (random) random(entropy);
   const randomPtr = pushBytes(entropy);
-  const aux = [3, phdr, 4, phsize, 5, phnum, 6, PAGE, 7, 0, 8, 0, 9, entry, 11, 1e3, 12, 1e3, 13, 1e3, 14, 1e3, 15, platform, 16, 0, 17, 100, 23, 0, 25, randomPtr, 31, execfn, 0, 0];
+  const aux = [3, main.phdr, 4, elf.phsize, 5, elf.phnum, 6, PAGE, 7, loader?.base || 0, 8, 0, 9, main.entry, 11, 1e3, 12, 1e3, 13, 1e3, 14, 1e3, 15, platform, 16, 0, 17, 100, 23, 0, 25, randomPtr, 31, execfn, 0, 0];
   const words = [argv.length, ...argPointers, 0, ...envPointers, 0, ...aux];
   sp = Math.floor((sp - words.length * 4) / 16) * 16;
+  if (sp < stackTop - 1024 * 1024) fail("arguments exceed the stack size");
   words.forEach((word, i) => memory.store32(sp + i * 4, word));
-  return { memory, entry, sp, brk: align(end), segments };
+  return {
+    memory,
+    entry: loader ? loader.entry : main.entry,
+    sp,
+    brk: align(main.end),
+    segments: elf.segments.map((s) => ({ ...s, addr: main.base + s.addr })),
+    interpreter: elf.interpreter,
+    loadBias: main.base
+  };
 }
 
 // os/arm/linux.js
@@ -4928,6 +4995,16 @@ var Linux = class {
           await new Promise((resolve) => setTimeout(resolve, ms));
           return 0;
         }
+        case 180: {
+          const fd = this.fd(a[0]);
+          if (fd.kind !== "file") throw error(29);
+          if ((fd.flags & 3) === 1) throw error(9);
+          if (a[2] > 16 * 1024 * 1024 || signed(a[5]) < 0) throw error(22);
+          const offset = a[4] + a[5] * 4294967296;
+          const bytes = fd.bytes.subarray(offset, offset + a[2]);
+          m.write(a[1], bytes);
+          return bytes.length;
+        }
         case 183: {
           const bytes = new TextEncoder().encode(this.cwd + "\0");
           if (bytes.length > a[1]) throw error(34);
@@ -4993,10 +5070,21 @@ var Linux = class {
 
 // os/arm/run.js
 async function runARM(bytes, options = {}) {
+  const interpreterPath = getELFInterpreter(bytes);
+  let interpreter;
+  if (interpreterPath) {
+    try {
+      if (!options.fs) throw new Error("no filesystem adapter was supplied");
+      interpreter = new Uint8Array(await (await options.fs.readBlob(interpreterPath)).arrayBuffer());
+    } catch (error2) {
+      throw new Error(`Cannot execute ARM ELF: cannot read interpreter ${interpreterPath}: ${error2.message || error2}`);
+    }
+  }
   const image = loadELF(bytes, {
     argv: [options.path || "/bin/program", ...options.args || []],
     env: options.env,
-    random: (array) => crypto.getRandomValues(array)
+    random: (array) => crypto.getRandomValues(array),
+    interpreter
   });
   const linux = new Linux(image, options), cpu = new ARMCore();
   cpu.mmu = image.memory;
@@ -5423,11 +5511,12 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
 ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
-           Static ARM Linux ELF, soft-float. Pipes, redirects and Ctrl+C work.
+           ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
+           Pipes, redirects and Ctrl+C work.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
-           sudo <cmd>   http on|off   panic   reboot   shutdown   history   clear   exit
+           sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
 Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b ref]   gh status
            gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
            code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
@@ -5814,6 +5903,15 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
   },
   async exit() {
     await sdk_default.exit();
+  },
+  async update([sub]) {
+    if (sub && sub !== "check" && sub !== "install") throw new Error("usage: update [check|install]");
+    const u = await sdk_default.update.check();
+    const lines = [`WOrS ${u.current} (${u.host}). Latest release: ${u.latest.tag}, ${u.latest.published ? u.latest.published.slice(0, 10) : "unknown date"}.`];
+    if (!u.available) return lines.concat("You are up to date.").join("\n");
+    if (sub !== "install") return lines.concat(`426 Upgrade Required. Run \`update install\` to install ${u.latest.tag}.`).join("\n");
+    const r = await sdk_default.update.install(u.latest.tag);
+    return lines.concat(r.note || "Installed.", r.reboot ? "Run `reboot` to start using it." : "").filter(Boolean).join("\n");
   },
   async notify(args2) {
     if (!args2.length) throw new Error("usage: notify <title> [body]");

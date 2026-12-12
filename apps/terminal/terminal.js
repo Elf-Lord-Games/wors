@@ -294,11 +294,12 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
 ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
-           Static ARM Linux ELF, soft-float. Pipes, redirects and Ctrl+C work.
+           ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
+           Pipes, redirects and Ctrl+C work.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
-           sudo <cmd>   http on|off   panic   reboot   shutdown   history   clear   exit
+           sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
 Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b ref]   gh status
            gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
            code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
@@ -611,6 +612,15 @@ const COMMANDS = {
   history: () => hist.map((h, i) => `${lpad(i + 1, 4)}  ${h}`).join('\n'),
   clear() { clear(); },
   async exit() { await W.exit(); },
+  async update([sub]) {
+    if (sub && sub !== 'check' && sub !== 'install') throw new Error('usage: update [check|install]');
+    const u = await W.update.check();
+    const lines = [`WOrS ${u.current} (${u.host}). Latest release: ${u.latest.tag}, ${u.latest.published ? u.latest.published.slice(0, 10) : 'unknown date'}.`];
+    if (!u.available) return lines.concat('You are up to date.').join('\n');
+    if (sub !== 'install') return lines.concat(`426 Upgrade Required. Run \`update install\` to install ${u.latest.tag}.`).join('\n');
+    const r = await W.update.install(u.latest.tag);
+    return lines.concat(r.note || 'Installed.', r.reboot ? 'Run `reboot` to start using it.' : '').filter(Boolean).join('\n');
+  },
   async notify(args) {
     if (!args.length) throw new Error('usage: notify <title> [body]');
     await W.notify(args[0], args.slice(1).join(' '));

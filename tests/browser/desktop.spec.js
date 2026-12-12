@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { helloARM, helloThumb, elf, words } from '../fixtures/elf.js';
+import { helloARM, helloThumb, elf, words, dynamicELF } from '../fixtures/elf.js';
 test('boots the QuickJS kernel and desktop, then opens Terminal', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -22,16 +22,27 @@ test('boots the QuickJS kernel and desktop, then opens Terminal', async ({ page 
   await input.fill('arm-hello -f browser-test'); await input.press('Enter');
   await expect(terminal.locator('#term')).toContainText('argument: browser-test');
   await expect.poll(async () => page.evaluate(async () => (await fetch('/fs/home/user/arm-output.txt')).text())).toBe('Written by an ARM Linux executable.\n');
+  for (const [command, message] of [['arm-dynamic-hello', 'Hello from dynamic ET_EXEC!'], ['arm-pie-hello', 'Hello from ARM PIE!'], ['arm-thumb-pie', 'Hello from Thumb PIE!']]) {
+    await input.fill(command + ' one two'); await input.press('Enter');
+    await expect(terminal.locator('#term')).toContainText(message);
+  }
+  await input.fill('arm-pie-hello > pie-output.txt'); await input.press('Enter');
+  await expect.poll(async () => page.evaluate(async () => (await fetch('/fs/home/user/pie-output.txt')).text()))
+    .toBe('Hello from the shared ARM library.\nHello from ARM PIE!\n');
   await page.evaluate(async fixtures => {
     for (const [name, bytes] of fixtures) {
       const r = await fetch('/fs/home/user/' + name, { method: 'PUT', body: new Uint8Array(bytes) });
       if (!r.ok) throw new Error('fixture upload failed: ' + r.status);
     }
-  }, [['hello', [...helloARM()]], ['thumb.elf', [...helloThumb()]], ['loop.elf', [...elf(words([0xeafffffe]))]]]);
+  }, [['hello', [...helloARM()]], ['thumb.elf', [...helloThumb()]], ['loop.elf', [...elf(words([0xeafffffe]))]],
+    ['dynamic.elf', [...dynamicELF(words([0xeafffffe]), { interpreter: '/home/user/ld-test.so' })]],
+    ['ld-test.so', [...dynamicELF(words([0x202b, 0x2701, 0xdf00], 2), { thumb: true })]]]);
   await input.fill('./hello'); await input.press('Enter');
   await expect(terminal.locator('#term')).toContainText('hello: exited with status 7');
   await input.fill('arm thumb.elf | wc -l'); await input.press('Enter');
   await expect(terminal.locator('#term')).toContainText('thumb.elf: exited with status 9');
+  await input.fill('./dynamic.elf'); await input.press('Enter');
+  await expect(terminal.locator('#term')).toContainText('dynamic.elf: exited with status 43');
   await input.fill('./hello > result.txt'); await input.press('Enter');
   await expect.poll(async () => page.evaluate(async () => (await fetch('/fs/home/user/result.txt')).text())).toBe('hello\n');
   await input.fill('./loop.elf'); await input.press('Enter');

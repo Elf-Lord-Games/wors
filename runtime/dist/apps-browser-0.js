@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.3.0";
+var VERSION = "0.4.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -474,6 +474,25 @@ async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } =
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
 }
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
 var WOrS = {
   VERSION,
   base,
@@ -513,7 +532,8 @@ var WOrS = {
   hotkeyName,
   IMAGE_EXT,
   MEDIA_EXT,
-  CODE_EXT
+  CODE_EXT,
+  update
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;

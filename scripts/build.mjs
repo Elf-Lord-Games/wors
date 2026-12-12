@@ -2,8 +2,10 @@ import { build } from 'esbuild';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { buildARMDemos } from './build-arm-demos.mjs';
 
 const root = process.cwd();
+await buildARMDemos();
 const out = path.join(root, 'runtime/dist');
 await mkdir(out, { recursive: true });
 await build({ entryPoints: ['runtime/browser.js'], bundle: true, format: 'esm', platform: 'browser', target: 'es2022', outfile: `${out}/browser.js` });

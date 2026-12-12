@@ -1,10 +1,20 @@
 import ARMCore from '../../vendor/gbajs/core.js';
-import { loadELF } from './elf.js';
+import { getELFInterpreter, loadELF } from './elf.js';
 import { Linux } from './linux.js';
 
 export async function runARM(bytes, options = {}) {
+  const interpreterPath = getELFInterpreter(bytes);
+  let interpreter;
+  if (interpreterPath) {
+    try {
+      if (!options.fs) throw new Error('no filesystem adapter was supplied');
+      interpreter = new Uint8Array(await (await options.fs.readBlob(interpreterPath)).arrayBuffer());
+    } catch (error) {
+      throw new Error(`Cannot execute ARM ELF: cannot read interpreter ${interpreterPath}: ${error.message || error}`);
+    }
+  }
   const image = loadELF(bytes, { argv: [options.path || '/bin/program', ...(options.args || [])], env: options.env,
-    random: array => crypto.getRandomValues(array) });
+    random: array => crypto.getRandomValues(array), interpreter });
   const linux = new Linux(image, options), cpu = new ARMCore();
   cpu.mmu = image.memory;
   let pending = null;

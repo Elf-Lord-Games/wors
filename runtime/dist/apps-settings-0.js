@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.3.0";
+var VERSION = "0.4.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -474,6 +474,25 @@ async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } =
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
 }
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
 var WOrS = {
   VERSION,
   base,
@@ -513,7 +532,8 @@ var WOrS = {
   hotkeyName,
   IMAGE_EXT,
   MEDIA_EXT,
-  CODE_EXT
+  CODE_EXT,
+  update
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -526,6 +546,7 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
   b.classList.add("active");
   $(b.dataset.tab).classList.add("active");
   if (b.dataset.tab === "storage") loadStorage();
+  if (b.dataset.tab === "updates") loadUpdates();
 }));
 if (sdk_default.args.tab) document.querySelector(`nav button[data-tab="${sdk_default.args.tab}"]`)?.click();
 function liveEditor(textarea, path, savedEl, after) {
@@ -733,11 +754,67 @@ $("reset").onclick = async () => {
 };
 $("aboutText").innerHTML = `WOrS ${VERSION}, the <b>W</b>eb <b>O</b>pe<b>r</b>ating <b>S</b>ystem, by Elf Lord Studios.<br><br>
 Kernel: <code>os/kernel.js</code>, running in QuickJS/WebAssembly through a service worker. Machine: <code>${sdk_default.esc(sdk_default.machine)}</code>.<br>
-Executable support: ARMv4T Linux static ELF (ARM and Thumb, soft-float).<br>
+Executable support: ARMv4T Linux ELF (static or dynamic/PIE with an installed guest linker; ARM and Thumb, soft-float).<br>
 Everything is a web app. We took that literally.`;
 $("openHome").onclick = () => sdk_default.run("browser", { url: base + "os/home.html" });
 $("openKernel").onclick = () => sdk_default.run("notepad", { path: "/boot/kernel.js" });
 loadUser();
 loadKernel().then(() => syncMode($("kernelCss").value));
+var AUTO_RE = /--auto-update:\s*([a-z]+)\s*;/;
+var latestUpdate = null;
+async function loadUpdates() {
+  const css = await fs.read("/etc/kernel.css").catch(() => "");
+  $("autoUpdate").value = (css.match(AUTO_RE) || [])[1] || "notify";
+  checkForUpdates();
+}
+async function checkForUpdates() {
+  $("updateInfo").textContent = "Checking\u2026  GET /sys/update";
+  $("installUpdate").hidden = true;
+  $("updateNotes").hidden = true;
+  try {
+    const u = await sdk_default.update.check();
+    latestUpdate = u;
+    const when = u.latest.published ? u.latest.published.slice(0, 10) : "unknown date";
+    $("updateInfo").textContent = `Running WOrS ${u.current} (${u.host}).
+Latest release: ${u.latest.tag}, ${when}.
+${u.available ? "426 Upgrade Required: an update is available." : "200 OK: you are up to date."}`;
+    $("installUpdate").hidden = !u.available || !u.canInstall;
+    $("installUpdate").textContent = `Install ${u.latest.tag}`;
+    if (u.available && u.latest.notes) {
+      $("updateNotes").hidden = false;
+      $("updateNotes").textContent = u.latest.notes;
+    }
+    $("updateHostNote").textContent = u.host === "browser" ? 'This is WOrS Lite: it runs whatever the website serves, so "installing" just fetches the newest kernel from it.' : "On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off.";
+  } catch (e) {
+    $("updateInfo").textContent = `Couldn't check: ${e.message}`;
+  }
+}
+$("checkUpdate").onclick = checkForUpdates;
+$("installUpdate").onclick = async () => {
+  $("installUpdate").disabled = true;
+  $("updateInfo").textContent += "\nInstalling\u2026  POST /sys/update (sudo)";
+  try {
+    const r = await sdk_default.update.install(latestUpdate && latestUpdate.latest.tag);
+    $("updateInfo").textContent += `
+${r.note || "Installed."}`;
+    $("installUpdate").hidden = true;
+    $("rebootUpdate").hidden = !r.reboot;
+  } catch (e) {
+    $("updateInfo").textContent += `
+Failed: ${e.message}`;
+  } finally {
+    $("installUpdate").disabled = false;
+  }
+};
+$("rebootUpdate").onclick = () => window.top.wors ? window.top.wors.reboot() : window.top.location.reload();
+$("autoUpdate").onchange = async () => {
+  const v = $("autoUpdate").value;
+  let css = await fs.read("/etc/kernel.css").catch(() => ":root {\n}\n");
+  css = AUTO_RE.test(css) ? css.replace(AUTO_RE, `--auto-update: ${v};`) : css.replace(/:root\s*\{/, `:root {
+  /* Updates: notify | install | off */
+  --auto-update: ${v};
+`);
+  await fs.write("/etc/kernel.css", css);
+};
 
 })().catch(error => console.error('WOrS application failed', error));
