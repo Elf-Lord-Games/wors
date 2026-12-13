@@ -19,6 +19,14 @@
     label.opt { display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid var(--wors-border); border-radius: 8px; cursor: pointer; flex: 1; min-width: 200px; }
     label.opt small { display: block; color: var(--wors-muted); }
     .saved { font-size: 12px; color: var(--wors-ok); }
+    /* Phone width: the sidebar becomes a row of tabs along the top. */
+    @media (max-width: 600px) {
+      .layout { flex-direction: column; }
+      nav { width: auto; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--wors-border); padding: 4px 6px; scrollbar-width: none; }
+      nav button { flex: none; white-space: nowrap; }
+      label.opt { min-width: 0; flex-basis: 100%; }
+      #phoneMode { flex: 1; min-width: 0; }
+    }
   </style>
 </head>
 <body>
@@ -50,6 +58,15 @@
       <div class="row">
         <label class="opt"><input type="radio" name="mode" value="bundled"> <span><b>Bundled (recommended)</b><small>Every installed app ships its own copy of WOrS, like Electron apps do. 2.4 GB each.</small></span></label>
         <label class="opt"><input type="radio" name="mode" value="shared"> <span><b>Shared</b><small>Apps share one kernel. Fast and small, but not the WOrS way.</small></span></label>
+      </div>
+      <div class="row">
+        <label for="phoneMode">📱 Phone mode</label>
+        <select id="phoneMode">
+          <option value="auto">Automatic (small touch screens)</option>
+          <option value="on">On: home screen, one app at a time</option>
+          <option value="off">Off: windows, always</option>
+        </select>
+        <span class="muted">Saved as <code>--phone-mode</code> below. <code>?mobile=1</code> or <code>?mobile=0</code> in the address bar overrides it for one tab.</span>
       </div>
       <textarea id="kernelCss" spellcheck="false" aria-label="/etc/kernel.css"></textarea>
       <div class="row"><span id="kernelSaved" class="saved"></span></div>

@@ -662,7 +662,10 @@ function render(list) {
     b.title = e.type === "dir" ? e.name : `${e.name}
 ${sdk_default.fmtBytes(e.size)}
 ${e.mime || ""}`;
-    b.addEventListener("click", () => select(e, b));
+    b.addEventListener("click", () => {
+      if (touch.matches && selected === e) openEntry(e);
+      else select(e, b);
+    });
     b.addEventListener("dblclick", () => openEntry(e));
     b.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") openEntry(e);
@@ -679,6 +682,7 @@ ${e.mime || ""}`;
   }
   updateButtons();
 }
+var touch = matchMedia("(pointer: coarse)");
 function select(e, el) {
   document.querySelectorAll(".item.selected").forEach((x) => x.classList.remove("selected"));
   selected = e;

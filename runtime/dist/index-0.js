@@ -766,6 +766,8 @@ var toastsEl;
 var snapEl;
 var netEl;
 var battEl;
+var trayEl;
+var kernelTrayEl;
 var ctxEl = null;
 var wins = /* @__PURE__ */ new Map();
 var zTop = 10;
@@ -786,7 +788,7 @@ async function desktop() {
   iconsEl = h("div", { class: "wors-icons", role: "list" });
   windowsEl = h("div", { class: "wors-windows" });
   snapEl = h("div", { class: "wors-snap-preview", hidden: true });
-  const desk = h("div", { id: "wors-desktop", class: "wors-desktop" }, iconsEl, windowsEl, snapEl);
+  const desk = h("div", { id: "wors-desktop", class: "wors-desktop" }, phoneHomeHeader(), iconsEl, windowsEl, snapEl);
   desk.addEventListener("pointerdown", (e) => {
     if (e.target === desk || e.target === iconsEl) {
       closeMenu();
@@ -830,13 +832,9 @@ async function desktop() {
   clockEl.addEventListener("click", () => toast((/* @__PURE__ */ new Date()).toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" }), "", "Today"));
   netEl = h("span", { class: "wors-tray-net", title: "" });
   battEl = h("span", { class: "wors-tray-battery", hidden: true });
-  const taskbar = h(
-    "div",
-    { class: "wors-taskbar", role: "toolbar" },
-    startBtn,
-    tasksEl,
-    h("div", { class: "wors-tray" }, netEl, battEl, h("span", { class: "wors-tray-kernel", title: `Kernel ${VERSION}, machine "${machine}"${HOST ? `, on ${hostLabel()}` : ""}` }, machine === "main" ? "\u{1F9E0}" : "\u{1F4E6}"), clockEl)
-  );
+  kernelTrayEl = h("span", { class: "wors-tray-kernel", title: `Kernel ${VERSION}, machine "${machine}"${HOST ? `, on ${hostLabel()}` : ""}` }, machine === "main" ? "\u{1F9E0}" : "\u{1F4E6}");
+  trayEl = h("div", { class: "wors-tray" }, netEl, battEl, kernelTrayEl, clockEl);
+  const taskbar = h("div", { class: "wors-taskbar", role: "toolbar" }, startBtn, tasksEl, trayEl);
   taskbar.addEventListener("contextmenu", (e) => {
     if (e.target === taskbar || e.target === tasksEl) {
       e.preventDefault();
@@ -850,15 +848,16 @@ async function desktop() {
     h("div", { class: "process", "data-pid": "1", "data-name": "init" }, "init")
   );
   toastsEl = h("div", { class: "wors-toasts", "aria-live": "polite" });
-  document.body.append(desk, taskbar, menuEl, procTableEl, toastsEl);
+  document.body.append(desk, taskbar, ...phoneChrome(), menuEl, procTableEl, toastsEl);
   document.addEventListener("pointerdown", (e) => {
-    if (!menuEl.contains(e.target) && !startBtn.contains(e.target)) closeMenu();
+    if (!menuEl.contains(e.target) && !startBtn.contains(e.target) && !e.target.closest(".wors-phone-search")) closeMenu();
     if (ctxEl && !ctxEl.contains(e.target)) closeCtx();
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeMenu();
       closeCtx();
+      closeRecents();
     }
     const name = hotkeyName(e);
     if (name && hotkey(name)) e.preventDefault();
@@ -878,8 +877,9 @@ async function desktop() {
     }
   });
   window.addEventListener("resize", debounce(() => {
-    for (const [, w] of wins) clampToScreen(w.el);
+    if (!phone) for (const [, w] of wins) clampToScreen(w.el);
   }, 150));
+  watchPhoneMode();
   tick();
   schedule();
   trayStatus();
@@ -997,21 +997,62 @@ function iconButton({ glyph, label, title, dataApp, open: open2, menu }) {
     h("span", { class: "wors-icon-glyph" }, glyph),
     h("span", { class: "wors-icon-label" }, label)
   );
-  b.addEventListener("click", () => {
+  let menuAt = 0;
+  const showMenu = (x, y) => {
+    if (Date.now() - menuAt < 700) return;
+    menuAt = Date.now();
+    select();
+    contextMenu(x, y, menu());
+  };
+  const select = () => {
     document.querySelectorAll(".wors-icon.wors-selected").forEach((x) => x.classList.remove("wors-selected"));
     b.classList.add("wors-selected");
+  };
+  b.addEventListener("click", () => {
+    if (!phone) return select();
+    if (Date.now() - menuAt < 700) return;
+    open2();
   });
-  b.addEventListener("dblclick", open2);
+  b.addEventListener("dblclick", () => {
+    if (!phone) open2();
+  });
   b.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") open2();
+    if (e.key === "Enter") {
+      e.preventDefault();
+      open2();
+    }
   });
   b.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    b.click();
-    contextMenu(e.clientX, e.clientY, menu());
+    showMenu(e.clientX, e.clientY);
   });
+  longPress(b, (x, y) => showMenu(x, y));
   return b;
+}
+function longPress(el, fn) {
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.pointerType === "mouse" && !phone) return;
+    const sx = e.clientX, sy = e.clientY;
+    const done = () => {
+      clearTimeout(timer);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", done);
+      el.removeEventListener("pointercancel", done);
+      el.removeEventListener("pointerleave", done);
+    };
+    const move = (ev) => {
+      if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 10) done();
+    };
+    const timer = setTimeout(() => {
+      done();
+      fn(sx, sy);
+    }, 500);
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", done);
+    el.addEventListener("pointercancel", done);
+    el.addEventListener("pointerleave", done);
+  });
 }
 function renderIcons() {
   if (!iconsEl) return;
@@ -1072,6 +1113,13 @@ ${sdk_default.fmtBytes(e.size)}`,
 }
 function launchApp(a, extra = {}) {
   closeMenu();
+  if (phone && !Object.keys(extra).length) {
+    const running = [...wins.values()].filter((w) => w.proc.name === a.name).sort((x, y) => (+y.el.style.zIndex || 0) - (+x.el.style.zIndex || 0))[0];
+    if (running) {
+      phoneStack = [...phoneStack.filter((x) => x !== running.proc.pid), running.proc.pid];
+      return showApp(running.proc.pid);
+    }
+  }
   if (wins.size >= cssMs("--max-processes", 64)) {
     toast("429 Too Many Requests: --max-processes reached. Edit /etc/kernel.css if you disagree.", "wors-toast-error");
     return;
@@ -1291,6 +1339,233 @@ async function shutdown() {
     hostPower("poweroff");
   }
 }
+var PHONE_QUERY = "(pointer: coarse) and (max-width: 700px), (pointer: coarse) and (max-height: 500px)";
+var phone = false;
+var phoneMq = null;
+var phoneStack = [];
+var statusTitleEl;
+var statusLeftEl;
+var statusRightEl;
+var recentsEl;
+var homeClockEl;
+var homeDateEl;
+var phoneTime = (d) => `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+var phoneDate = (d) => `${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][d.getDay()]}, ${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d.getMonth()]} ${d.getDate()}`;
+function phoneWanted() {
+  if (KIOSK) return false;
+  const p = (qs2.get("mobile") || "").toLowerCase();
+  if (["1", "on", "true", "yes"].includes(p)) return true;
+  if (["0", "off", "false", "no"].includes(p)) return false;
+  const v = kernelVar("--phone-mode", "auto").toLowerCase();
+  if (v === "on") return true;
+  if (v === "off") return false;
+  return !!(phoneMq && phoneMq.matches);
+}
+function watchPhoneMode() {
+  try {
+    phoneMq = matchMedia(PHONE_QUERY);
+    phoneMq.addEventListener("change", () => applyPhoneMode());
+  } catch {
+    phoneMq = null;
+  }
+  applyPhoneMode();
+}
+function applyPhoneMode() {
+  if (!trayEl) return;
+  const on2 = phoneWanted();
+  if (on2 === phone) return;
+  phone = on2;
+  closeMenu();
+  closeCtx();
+  closeRecents();
+  document.body.classList.toggle("wors-phone", on2);
+  if (on2) {
+    statusLeftEl.append(clockEl);
+    statusRightEl.append(netEl, battEl);
+    const pid2 = focusedPid();
+    phoneStack = pid2 ? [pid2] : [];
+    if (pid2) restore(pid2);
+  } else {
+    trayEl.append(netEl, battEl, kernelTrayEl, clockEl);
+    phoneStack = [];
+  }
+  phoneState();
+}
+function phoneHomeHeader() {
+  homeClockEl = h("div", { class: "wors-phone-clock", "aria-hidden": "true" }, "--:--");
+  homeDateEl = h("div", { class: "wors-phone-date" }, "");
+  const search = h("button", { class: "wors-phone-search", type: "button", "aria-haspopup": "menu" }, h("span", { "aria-hidden": "true" }, "\u{1F50E}"), "Search apps, files, the web\u2026");
+  search.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleMenu();
+  });
+  return h("div", { class: "wors-phone-home" }, h("div", {}, homeClockEl, homeDateEl), search);
+}
+function phoneChrome() {
+  statusLeftEl = h("div", { class: "wors-status-left" });
+  statusTitleEl = h("div", { class: "wors-status-title" });
+  statusRightEl = h("div", { class: "wors-status-right" });
+  const status = h("div", { class: "wors-statusbar", role: "status" }, statusLeftEl, statusTitleEl, statusRightEl);
+  const nav = (cls, label, fn) => {
+    const b = h("button", { class: `wors-nav-btn ${cls}`, type: "button", "aria-label": label, title: label }, h("span", { class: "wors-nav-glyph", "aria-hidden": "true" }));
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fn();
+    });
+    return b;
+  };
+  const navbar = h(
+    "nav",
+    { class: "wors-navbar", "aria-label": "Navigation" },
+    nav("wors-nav-back", "Back", phoneBack),
+    nav("wors-nav-home", "Home", phoneHome),
+    nav("wors-nav-recents", "Recents", () => recentsEl.hidden ? openRecents() : closeRecents())
+  );
+  recentsEl = h("div", { class: "wors-recents", role: "dialog", "aria-label": "Recent apps", hidden: true });
+  return [status, navbar, recentsEl];
+}
+function phoneState() {
+  if (!statusTitleEl) return;
+  const pid2 = phone ? focusedPid() : null;
+  const w = pid2 && wins.get(pid2);
+  document.body.classList.toggle("wors-phone-app-open", !!w);
+  statusTitleEl.textContent = w ? w.proc.title || w.proc.name : "";
+}
+function showApp(pid2) {
+  if (!wins.has(pid2)) return;
+  closeRecents();
+  closeMenu();
+  closeCtx();
+  restore(pid2);
+  focusWin(pid2);
+}
+function phoneHome() {
+  closeRecents();
+  closeMenu();
+  closeCtx();
+  for (const [, o] of wins) {
+    o.el.classList.remove("wors-focused");
+    o.task.classList.remove("wors-task-active");
+  }
+  phoneStack = [];
+  phoneState();
+}
+function phoneBack() {
+  if (ctxEl) return closeCtx();
+  if (!menuEl.hidden) return closeMenu();
+  if (!recentsEl.hidden) return closeRecents();
+  const pid2 = focusedPid();
+  if (!pid2) return;
+  phoneStack = phoneStack.filter((x) => x !== pid2);
+  phoneBackTo();
+}
+function phoneBackTo() {
+  while (phoneStack.length && !wins.has(phoneStack[phoneStack.length - 1])) phoneStack.pop();
+  if (phoneStack.length) showApp(phoneStack[phoneStack.length - 1]);
+  else phoneHome();
+}
+function closeRecents() {
+  if (!recentsEl || recentsEl.hidden) return;
+  recentsEl.hidden = true;
+  recentsEl.replaceChildren();
+}
+function openRecents() {
+  closeMenu();
+  closeCtx();
+  recentsEl.hidden = false;
+  renderRecents();
+}
+function renderRecents() {
+  const current = focusedPid();
+  const order = [...wins.values()].sort((a, b) => (+b.el.style.zIndex || 0) - (+a.el.style.zIndex || 0));
+  const list = h("div", { class: "wors-recents-list", role: "list" });
+  for (const w of order) list.append(recentCard(w, w.proc.pid === current));
+  const clear = h("button", { class: "wors-recents-clear", type: "button" }, "Close all");
+  clear.addEventListener("click", () => {
+    for (const pid2 of [...wins.keys()]) closeWin(pid2);
+    phoneHome();
+  });
+  recentsEl.replaceChildren(
+    h(
+      "div",
+      { class: "wors-recents-head" },
+      h("div", { class: "wors-recents-heading" }, "Recent apps"),
+      h("div", { class: "wors-recents-hint" }, order.length ? `${order.length} running \xB7 swipe up to close` : "")
+    ),
+    order.length ? list : h("div", { class: "wors-recents-empty" }, "Nothing is running. This is the most efficient your phone will ever be."),
+    order.length ? h("div", { class: "wors-recents-foot" }, clear) : null
+  );
+  const cur = list.querySelector(".wors-recent-current");
+  if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
+}
+function recentCard(w, isCurrent) {
+  const pid2 = w.proc.pid;
+  const title = w.proc.title || w.proc.name;
+  const close = h("button", { class: "wors-recent-close", type: "button", "aria-label": `Close ${title}`, title: `Close (SIGTERM to pid ${pid2})` }, "\xD7");
+  const open2 = h(
+    "button",
+    { class: "wors-recent-open", type: "button", "aria-label": `Open ${title}` },
+    h("span", { class: "wors-recent-glyph", "aria-hidden": "true" }, w.proc.icon || "\u{1F5D4}"),
+    h("span", { class: "wors-recent-meta" }, `pid ${pid2}${w.proc.bundled ? " \xB7 bundled WOrS, 2.4 GB" : ""}`)
+  );
+  const card = h(
+    "div",
+    { class: "wors-recent" + (isCurrent ? " wors-recent-current" : ""), role: "listitem", "data-pid": pid2 },
+    h("div", { class: "wors-recent-bar" }, h("span", { "aria-hidden": "true" }, w.proc.icon || "\u{1F5D4}"), h("span", { class: "wors-recent-title" }, title), close),
+    open2
+  );
+  const dismiss = () => {
+    card.classList.add("wors-recent-gone");
+    setTimeout(() => closeWin(pid2), 180);
+  };
+  close.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dismiss();
+  });
+  let swiped = 0;
+  open2.addEventListener("click", () => {
+    if (Date.now() - swiped > 400) {
+      phoneStack = [pid2];
+      showApp(pid2);
+    }
+  });
+  card.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.target === close) return;
+    const sx = e.clientX, sy = e.clientY;
+    let dragging = false, dy = 0;
+    const move = (ev) => {
+      dy = Math.min(0, ev.clientY - sy);
+      if (!dragging) {
+        if (Math.abs(ev.clientY - sy) < 10 || Math.abs(ev.clientY - sy) < Math.abs(ev.clientX - sx)) return;
+        dragging = true;
+        card.classList.add("wors-recent-dragging");
+        try {
+          card.setPointerCapture(ev.pointerId);
+        } catch {
+        }
+      }
+      card.style.transform = `translateY(${dy}px)`;
+      card.style.opacity = String(Math.max(0.2, 1 + dy / 300));
+    };
+    const up = () => {
+      card.removeEventListener("pointermove", move);
+      card.removeEventListener("pointerup", up);
+      card.removeEventListener("pointercancel", up);
+      if (!dragging) return;
+      swiped = Date.now();
+      card.classList.remove("wors-recent-dragging");
+      if (dy < -90) dismiss();
+      else {
+        card.style.transform = "";
+        card.style.opacity = "";
+      }
+    };
+    card.addEventListener("pointermove", move);
+    card.addEventListener("pointerup", up);
+    card.addEventListener("pointercancel", up);
+  });
+  return card;
+}
 function focusedPid() {
   let best = null;
   for (const [pid2, w] of wins) if (w.el.classList.contains("wors-focused")) best = pid2;
@@ -1498,6 +1773,12 @@ function openWindow(p) {
   makeDraggable(w, titlebar);
   makeResizable(w, resize);
   if (KIOSK || p.args && p.args.maximized) el.classList.add("wors-maximized");
+  if (phone) {
+    closeRecents();
+    closeMenu();
+    closeCtx();
+    phoneStack = [...phoneStack.filter((x) => x !== p.pid), p.pid];
+  }
   focusWin(p.pid);
   saveSession();
 }
@@ -1511,6 +1792,10 @@ function focusWin(pid2) {
   w.el.classList.add("wors-focused");
   w.task.classList.add("wors-task-active");
   w.el.style.zIndex = ++zTop;
+  if (phone) {
+    if (w.minimized) restore(pid2);
+    phoneState();
+  }
 }
 function minimize(pid2) {
   const w = wins.get(pid2);
@@ -1539,11 +1824,18 @@ function closeWin(pid2) {
 function removeWindow(pid2) {
   const w = wins.get(pid2);
   if (!w) return;
+  const wasFront = w.el.classList.contains("wors-focused");
   w.el.classList.add("wors-closing");
   w.task.remove();
   w.procEl.remove();
   wins.delete(pid2);
   setTimeout(() => w.el.remove(), 160);
+  phoneStack = phoneStack.filter((x) => x !== pid2);
+  if (phone) {
+    if (wasFront) phoneBackTo();
+    if (recentsEl && !recentsEl.hidden) renderRecents();
+    phoneState();
+  }
   saveSession();
 }
 function snapRect(zone) {
@@ -1653,13 +1945,14 @@ function makeResizable(w, handle) {
   });
 }
 function sessionData() {
+  const geom = (el) => phone ? { left: parseFloat(el.style.left) || 0, top: parseFloat(el.style.top) || 0, width: parseFloat(el.style.width) || 820, height: parseFloat(el.style.height) || 540 } : { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight };
   return [...wins.values()].sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0)).map((w) => ({
     name: w.proc.name,
     title: w.proc.title,
     icon: w.proc.icon,
     entry: w.proc.entry,
     bundled: !!w.proc.bundled,
-    args: { ...w.proc.args || {}, geom: { left: w.el.offsetLeft, top: w.el.offsetTop, width: w.el.offsetWidth, height: w.el.offsetHeight }, maximized: w.el.classList.contains("wors-maximized") }
+    args: { ...w.proc.args || {}, geom: geom(w.el), maximized: w.el.classList.contains("wors-maximized") }
   })).filter((s) => s.name !== "Notepad" || s.args && s.args.path);
 }
 async function saveSessionNow() {
@@ -1706,6 +1999,7 @@ function onKernelMessage(msg) {
           w.titleText.textContent = msg.proc.title;
           w.task.querySelector(".wors-task-label").textContent = msg.proc.title;
           w.task.title = msg.proc.title;
+          if (phone) phoneState();
         }
       }
       break;
@@ -1715,7 +2009,7 @@ function onKernelMessage(msg) {
       if (paths.some((p) => p === "/apps" || p.startsWith("/apps/") || p === "/")) refreshApps();
       if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + "/") || DESKTOP_DIR.startsWith(p + "/"))) refreshDesktopFiles();
       if (paths.includes("/etc/user.css")) loadCss("wors-user-css", "/etc/user.css");
-      if (paths.includes("/etc/kernel.css")) loadCss("wors-kernel-css", "/etc/kernel.css");
+      if (paths.includes("/etc/kernel.css")) loadCss("wors-kernel-css", "/etc/kernel.css").then(applyPhoneMode);
       if (paths.some((p) => p.startsWith("/home/user"))) fileIndex = null;
       break;
     }
@@ -1759,8 +2053,14 @@ async function tick() {
   try {
     const r = await req("GET", "sys/time");
     const j = await r.json();
-    clockEl.textContent = new Date(j.now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const now = new Date(j.now);
+    clockEl.textContent = phone ? phoneTime(now) : now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     clockEl.title = `GET /sys/time -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`;
+    if (phone && homeClockEl) {
+      if (homeClockEl.textContent !== clockEl.textContent) homeClockEl.textContent = clockEl.textContent;
+      const d = phoneDate(now);
+      if (homeDateEl.textContent !== d) homeDateEl.textContent = d;
+    }
   } catch {
     clockEl.textContent = "--:--";
     clockEl.title = "The time API is down, so time has stopped.";
@@ -1796,7 +2096,7 @@ Press any key to reboot.`;
     el.addEventListener("click", go, { once: true });
   }, 600);
 }
-window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu };
+window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu, phone: () => phone, home: () => phoneHome(), recents: () => openRecents() };
 if (typeof __publish === "function") __publish(window.wors);
 boot().catch((e) => {
   if (e && e.message === "halt") return;

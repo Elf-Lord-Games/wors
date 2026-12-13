@@ -49,6 +49,21 @@
     .wors-browser-menu hr { border: 0; border-top: 1px solid var(--wors-border); margin: 4px 0; }
     .icon-btn { min-width: 32px; }
     #star.on { color: gold; }
+    /* Phone width: the address bar gets its own row, like every phone browser's. */
+    @media (max-width: 600px) {
+      .toolbar { flex-wrap: wrap; }
+      #url { order: -1; flex: 1 1 100%; }
+      .toolbar .icon-btn { flex: 1; }
+      #fwd, #home { display: none; }
+      .wors-browser-tab { width: 150px; flex-basis: 150px; }
+      .wors-browser-menu { left: 6px; right: 6px; top: 100px; min-width: 0; }
+      .wors-browser-page { padding: 16px; }
+    }
+    @media (max-width: 700px) and (pointer: coarse) {
+      .wors-browser-tab-close { width: 32px; height: 32px; min-height: 0 !important; }
+      .wors-browser-bookmarks button { min-height: 36px; }
+      .wors-browser-menu button { min-height: 44px; }
+    }
   </style>
 </head>
 <body>

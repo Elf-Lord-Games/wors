@@ -79,7 +79,7 @@ test('boots the QuickJS kernel and desktop, then opens Terminal', async ({ page 
 });
 
 test('runs under a GitHub Pages-style subpath and preserves the filesystem across reload', async ({ page }) => {
-  await page.goto('http://127.0.0.1:8001/wors/');
+  await page.goto(`http://127.0.0.1:${Number(process.env.WORS_TEST_PORT || 8000) + 1}/wors/`);
   await page.keyboard.press('Space');
   await page.getByRole('button', { name: /sign in/i }).click();
   await page.getByRole('button', { name: 'Allow', exact: true }).click();

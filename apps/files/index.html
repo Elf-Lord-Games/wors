@@ -23,6 +23,14 @@
     body:not(.in-trash) .toolbar.trashbar { display: none; }
     body.in-trash .toolbar.normalbar { display: none; }
     .wors-context { position: fixed; }
+    /* Phone width: the places sidebar becomes a strip of tabs, so the files get the screen. */
+    @media (max-width: 600px) {
+      .main { flex-direction: column; }
+      .places { width: auto; flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--wors-border); padding: 4px 6px; gap: 2px; scrollbar-width: none; flex: none; }
+      .places button { flex: none; }
+      .places .sep { width: 1px; height: auto; margin: 6px 2px; flex: none; }
+      .grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
+    }
   </style>
 </head>
 <body>
