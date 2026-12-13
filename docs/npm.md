@@ -97,7 +97,22 @@ replaces is an empty object, so code that only mentions it still loads.
 ### How much of npm works
 
 `node scripts/npm-survey.mjs` installs the most-downloaded packages in a real WOrS
-and imports each one. SURVEY_RESULTS
+and imports each one. On December 13, 2026, with the
+200 most-downloaded packages that npm's search turns up:
+
+| Of the 62 that installed in both runs | Before CommonJS etc. | After |
+| ------------------------------------- | -------------------- | ----- |
+| Import and work                       | 19 (31%)             | 47 (76%) |
+
+The rest are mostly things that only make sense in Node: eslint, esbuild, glob
+(it reads the disk with `fs`), `@esbuild/linux-x64` (a native binary), plus one
+package that is only TypeScript types. React, chalk, debug and the Radix UI
+primitives went from not working to working.
+
+Why only 62 of 200: npm's registry sits behind Cloudflare, which stops answering a
+headless browser after it has installed about 65 packages in a row, for minutes at
+a time. A person installing things won't meet it. The script retries, then records
+those as `install-failed`; run it again later for the rest.
 
 ## Making a WOrS app package
 
