@@ -81,7 +81,7 @@ export declare const proc: {
   update(pid: number, patch: Partial<Pick<Process, 'title'>> & Record<string, unknown>): Promise<Process>;
 };
 
-export type SystemApp = 'terminal' | 'files' | 'notepad' | 'code' | 'browser' | 'taskmgr' | 'settings' | 'photos' | 'media' | 'store';
+export type SystemApp = 'terminal' | 'files' | 'notepad' | 'code' | 'browser' | 'taskmgr' | 'settings' | 'photos' | 'media' | 'store' | 'assistant';
 
 export declare function setTitle(title: string): Promise<void>;
 export declare function exit(): Promise<void>;

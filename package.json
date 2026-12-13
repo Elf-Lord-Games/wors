@@ -1,6 +1,6 @@
 {
   "name": "wors",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "WOrS, the Web Operating System: an OS where every syscall is an HTTP request. `npx wors` to boot it.",
   "keywords": [
     "operating-system",

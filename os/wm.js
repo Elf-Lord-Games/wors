@@ -363,7 +363,7 @@ async function refreshApps() {
     if (e.type !== 'file' || !e.name.endsWith('.wapp')) continue;
     try { loaded.push({ path: `/apps/${e.name}`, ...(await fs.readJson(`/apps/${e.name}`)) }); } catch { /* broken wapp, skip */ }
   }
-  const order = ['Files', 'Terminal', 'Browser', 'App Store', 'Notepad', 'Code', 'Photos', 'Media Player', 'Task Manager', 'Settings'];
+  const order = ['Files', 'Terminal', 'Browser', 'App Store', 'Notepad', 'Code', 'Photos', 'Media Player', 'Task Manager', 'Settings', 'Assistant'];
   loaded.sort((a, b) => {
     const ia = order.indexOf(a.name), ib = order.indexOf(b.name);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.name.localeCompare(b.name);
@@ -599,6 +599,14 @@ function focusedPid() {
   return best;
 }
 
+/** Alt+A: bring the Assistant to the front, or start one. There is only one Assistant. */
+function summonAssistant() {
+  const open = [...wins.values()].find((w) => /apps\/assistant\/index\.html/.test(w.proc.entry || ''));
+  if (!open) return W.run('assistant');
+  restore(open.proc.pid); focusWin(open.proc.pid);
+  try { open.frame.focus(); open.frame.contentWindow.postMessage({ wors: 'assistant-focus' }, '*'); } catch { /* */ }
+}
+
 /** Returns true if the hotkey was handled. Apps call this via parent.wors.hotkey. */
 function hotkey(name, fromPid) {
   const pid = fromPid || focusedPid();
@@ -611,6 +619,7 @@ function hotkey(name, fromPid) {
     case 'snap-right': if (pid) snapTo(pid, 'right'); return true;
     case 'terminal': W.run('terminal'); return true;
     case 'files': W.run('files'); return true;
+    case 'assistant': summonAssistant(); return true;
     case 'cycle': {
       const order = [...wins.values()].filter((w) => !w.minimized).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
       if (order.length) { const w = order[0]; restore(w.proc.pid); focusWin(w.proc.pid); try { w.frame.focus(); } catch { /* */ } }
