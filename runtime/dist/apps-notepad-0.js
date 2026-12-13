@@ -106,10 +106,14 @@ async function registry() {
 }
 async function get(url2, what, init = {}) {
   let r;
-  try {
-    r = await fetch(url2, { cache: "no-store", ...init });
-  } catch (e) {
-    throw fail(503, `${what}: the registry is unreachable (${e.message})`);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      r = await fetch(url2, { cache: "no-store", ...init });
+      if (r.status !== 429 && r.status < 500 || attempt >= 4) break;
+    } catch (e) {
+      if (attempt >= 4) throw fail(503, `${what}: the registry is unreachable (${e.message})`);
+    }
+    await new Promise((ok) => setTimeout(ok, 500 * 2 ** attempt));
   }
   if (r.status === 404) throw fail(404, `${what} is not in the npm registry. (Typo? Squatter? Left-pad incident?)`);
   if (!r.ok) throw fail(502, `${what}: the registry answered ${r.status} ${r.statusText}`);
@@ -135,7 +139,7 @@ function pickVersion(doc, range) {
 var td = new TextDecoder();
 async function untgz(tgz) {
   const tar = await new Response(tgz.stream().pipeThrough(new DecompressionStream("gzip"))).blob();
-  const files = [];
+  const files2 = [];
   let off = 0, longName = null, paxPath = null;
   while (off + 512 <= tar.size) {
     const h = new Uint8Array(await tar.slice(off, off + 512).arrayBuffer());
@@ -166,9 +170,9 @@ async function untgz(tgz) {
     else if (longName) name = longName;
     paxPath = longName = null;
     if (type !== 0 && type !== 48 && type !== 55) continue;
-    files.push({ name, blob: tar.slice(data, data + size) });
+    files2.push({ name, blob: tar.slice(data, data + size) });
   }
-  return files;
+  return files2;
 }
 async function verify(blob, dist, name) {
   const subtle = globalThis.crypto && globalThis.crypto.subtle;
@@ -198,9 +202,22 @@ async function readWorld() {
   }
 }
 var writeWorld = (w) => fs.write(WORLD, JSON.stringify(w, null, 2), { parents: true });
+var unalias = (range) => String(range).startsWith("npm:") ? parseSpec(range.slice(4)) : null;
+async function writeHard(path2, blob) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.write(path2, blob, { parents: true });
+    } catch (e) {
+      if (e.status || attempt >= 3) throw e;
+      await new Promise((ok) => setTimeout(ok, 300 * 2 ** attempt));
+    }
+  }
+}
 async function place(ctx, name, range, root, top) {
   const dir = `${root}/${name}`;
-  const doc = await packument(ctx, name);
+  const alias = unalias(range);
+  if (alias) range = alias.range;
+  const doc = await packument(ctx, alias ? alias.name : name);
   const v = pickVersion(doc, range);
   const existing = await readPkg(dir);
   if (existing && (existing.version === v.version || !top && satisfies(existing.version, range))) {
@@ -213,27 +230,45 @@ async function place(ctx, name, range, root, top) {
   ctx.log(`GET ${dist.tarball}`);
   const tgz = await (await get(dist.tarball, `${name}@${v.version}`)).blob();
   const checked = await verify(tgz, dist, `${name}@${v.version}`);
-  const files = await untgz(tgz);
+  const files2 = await untgz(tgz);
   if (existing) await fs.rm(dir, { recursive: true });
   let pkg = null;
-  for (const f of files) {
+  for (const f of files2) {
     const rel = f.name.replace(/^\/*[^/]+\//, "");
     if (!rel || rel.split("/").includes("..")) continue;
-    await fs.write(`${dir}/${rel}`, f.blob, { parents: true });
+    await writeHard(`${dir}/${rel}`, f.blob);
     if (rel === "package.json") pkg = JSON.parse(await f.blob.text());
   }
   pkg = pkg || { name, version: v.version };
   ctx.added.push({ name, version: v.version, dir, size: tgz.size, integrity: checked });
   ctx.log(`+ ${name}@${v.version}  ${fmtBytes(tgz.size)}  integrity: ${checked}${v.deprecated ? `  (deprecated: ${v.deprecated})` : ""}`);
-  for (const [dep, depRange] of Object.entries(v.dependencies || {})) {
+  const rels = new Set(files2.map((f) => f.name.replace(/^\/*[^/]+\//, "")));
+  const built = top && !pkg.wors && !rels.has("index.html") && APP_DIRS.slice(1).some((d) => d !== "public/" && rels.has(`${d}index.html`));
+  if (built && (Object.keys(v.dependencies || {}).length || Object.keys(v.peerDependencies || {}).length)) {
+    ctx.log(`  ${name} ships a built site, with its dependencies bundled in: not installing them`);
+    return { name, version: v.version, dir, pkg, fresh: true };
+  }
+  const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
+  const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
+  for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
     const topDir = `${ROOT}/${dep}`;
     const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
-    if (claimed && satisfies(claimed, depRange)) continue;
+    if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
     await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
   }
   return { name, version: v.version, dir, pkg, fresh: true };
 }
 var slugOf = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+async function rootRelative(file) {
+  const html = await fs.read(file);
+  const here = file.slice(0, file.lastIndexOf("/"));
+  const refs = /* @__PURE__ */ new Set();
+  for (const m of html.matchAll(/\b(?:src|href|content)=["'](\/(?!\/)[^"'?#]*)/gi)) refs.add(m[1]);
+  const ours = /* @__PURE__ */ new Set();
+  for (const ref of refs) if (ref !== "/" && await fs.exists(here + ref)) ours.add(ref);
+  const out = html.replace(/\b((?:src|href|content)=["'])(\/(?!\/)[^"'?#]*)/gi, (m, attr, ref) => ours.has(ref) ? `${attr}.${ref}` : m);
+  if (out !== html) await fs.write(file, out);
+}
 async function appFor(name) {
   for (const e of await fs.list("/apps").catch(() => [])) {
     if (!e.name.endsWith(".wapp")) continue;
@@ -245,16 +280,32 @@ async function appFor(name) {
   }
   return null;
 }
+var APP_DIRS = ["", "dist/", "build/", "public/", "www/", "app/", "site/", "out/"];
+function appEntryIn(paths) {
+  const have = new Set([...paths].map((p) => String(p).replace(/^\/+/, "")));
+  for (const d of APP_DIRS) if (have.has(`${d}index.html`)) return `${d}index.html`;
+  return null;
+}
+var UNBUILT = /%PUBLIC_URL%|<script[^>]+src=["'][^"']*\.(tsx?|jsx|vue|svelte)["']|<script[^>]+src=["']\/?src\/main\.[jt]s["']/i;
 async function makeApp(pkg, dir) {
   let w = pkg.wors;
   if (w === true) w = {};
   if (typeof w === "string") w = { entry: w };
   if (!w || typeof w !== "object") {
-    if (!await fs.exists(`${dir}/index.html`)) return null;
-    w = {};
+    let found = null;
+    for (const d of APP_DIRS) {
+      const p = `${dir}/${d}index.html`;
+      if (await fs.exists(p) && !UNBUILT.test(await fs.read(p))) {
+        found = `${d}index.html`;
+        break;
+      }
+    }
+    if (!found) return null;
+    w = { entry: found };
   }
   const entry = String(w.entry || "index.html").replace(/^\.?\/+/, "");
   if (!await fs.exists(`${dir}/${entry}`)) throw fail(422, `${pkg.name}'s package.json says its WOrS entry is ${entry}, and the package has no such file`);
+  if (/\.html?$/i.test(entry)) await rootRelative(`${dir}/${entry}`);
   const appName = String(w.name || pkg.name);
   const path2 = await appFor(pkg.name) || `/apps/${slugOf(appName)}.wapp`;
   const other = await fs.readJson(path2).catch(() => null);
@@ -264,12 +315,7 @@ async function makeApp(pkg, dir) {
     const file = `${dir}/${entry}`;
     const html = await fs.read(file);
     if (!/type=["']?importmap/i.test(html)) {
-      const imports = {};
-      for (const d of deps) {
-        imports[d] = `${prefix}node_modules/${d}`;
-        imports[d + "/"] = `${prefix}node_modules/${d}/`;
-      }
-      const tag = `<script type="importmap">${JSON.stringify({ imports })}<\/script>`;
+      const tag = `<script type="importmap">${JSON.stringify(await importMap())}<\/script>`;
       await fs.write(file, /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}
 ${tag}`) : tag + "\n" + html);
     }
@@ -374,16 +420,82 @@ async function search(text, { size = 20 } = {}) {
     keywords: o.package.keywords || []
   }));
 }
+var KNOWN_APPS = [
+  // Checked by scripts/npm-survey.mjs --apps: installs, opens, works from /node_modules.
+  { name: "@jeremyckahn/farmhand", title: "Farmhand", icon: "\u{1F9D1}\u200D\u{1F33E}", note: "A farming game. Plant, harvest, sell, repeat." }
+];
+var LISTING = "https://data.jsdelivr.com/v1/packages/npm/";
+async function files(name, version = "latest") {
+  const r = await get(`${LISTING}${name}@${version}?structure=flat`, `jsDelivr's list of ${name}'s files`);
+  return ((await r.json()).files || []).map((f) => f.name);
+}
+async function discover(text = "", { size = 40, onProgress = () => {
+} } = {}) {
+  const words = String(text || "").trim();
+  const reg = await registry();
+  if (reg !== DEFAULT_REGISTRY) throw fail(501, `finding apps reads jsDelivr's copy of the public registry, and /etc/npmrc points at ${reg}. Use npm search.`);
+  const known = new Map(KNOWN_APPS.map((k) => [k.name, k]));
+  const hits = [];
+  const add = (h) => {
+    if (!hits.some((x) => x.name === h.name)) hits.push(h);
+  };
+  for (const h of await search(words ? `${words} keywords:wors-app` : "keywords:wors-app", { size })) add(h);
+  if (!words) for (const k of KNOWN_APPS) add({ name: k.name, version: "latest", description: k.note, keywords: [] });
+  else for (const h of await search(words, { size })) add(h);
+  const out = [];
+  let checked = 0;
+  const queue = [...hits];
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    for (let h = queue.shift(); h; h = queue.shift()) {
+      const k = known.get(h.name);
+      const made = h.keywords.includes("wors-app");
+      let entry = null;
+      try {
+        entry = appEntryIn(await files(h.name, h.version));
+      } catch {
+      }
+      onProgress(++checked, hits.length);
+      if (!entry && !made) continue;
+      out.push({ name: h.name, version: h.version, description: h.description, entry, why: made ? "wors" : k ? "checked" : "page", title: k?.title, icon: k?.icon });
+    }
+  }));
+  const rank = { wors: 0, checked: 1, page: 2 };
+  return out.sort((a, b) => rank[a.why] - rank[b.why] || hits.indexOf(hits.find((h) => h.name === a.name)) - hits.indexOf(hits.find((h) => h.name === b.name)));
+}
 var url = (spec) => `${prefix}node_modules/${spec}`;
 async function importMap() {
   const imports = {};
+  const scopes = {};
   for (const p of await ls()) {
     imports[p.name] = url(p.name);
     imports[p.name + "/"] = url(p.name) + "/";
   }
-  return { imports };
+  const scope = (dir) => scopes[`${prefix}fs${dir}/`] ||= {};
+  const walk2 = async (root, at) => {
+    for (const e of await fs.list(root).catch(() => [])) {
+      if (e.type !== "dir" || e.name.startsWith(".")) continue;
+      const names = e.name.startsWith("@") ? (await fs.list(`${root}/${e.name}`).catch(() => [])).map((x) => `${e.name}/${x.name}`) : [e.name];
+      for (const name of names) {
+        const dir = `${root}/${name}`;
+        const pkg = await readPkg(dir);
+        if (!pkg) continue;
+        const route = `${at}${name}`;
+        if (root !== ROOT) {
+          const s = scope(root.slice(0, -"/node_modules".length));
+          s[name] = url(route);
+          s[name + "/"] = url(route) + "/";
+        }
+        if (pkg.imports && typeof pkg.imports === "object") {
+          for (const k of Object.keys(pkg.imports)) if (k.startsWith("#") && !k.includes("*")) scope(dir)[k] = url(`${route}/%23${k.slice(1)}`);
+        }
+        await walk2(`${dir}/node_modules`, `${route}/node_modules/`);
+      }
+    }
+  };
+  await walk2(ROOT, "");
+  return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, uninstall, ls, search, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 
 // os/sdk.js
 var VERSION = "0.5.0";
@@ -759,12 +871,12 @@ function crc32(buf) {
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
   return (c ^ 4294967295) >>> 0;
 }
-async function zip(files) {
+async function zip(files2) {
   const te = new TextEncoder();
   const parts = [];
   const central = [];
   let offset = 0;
-  for (const f of files) {
+  for (const f of files2) {
     const data = new Uint8Array(await f.blob.arrayBuffer());
     const crc = crc32(data);
     let comp = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
@@ -806,8 +918,8 @@ async function zip(files) {
   const cdSize = central.reduce((a, b) => a + b.length, 0);
   const end = new DataView(new ArrayBuffer(22));
   end.setUint32(0, 101010256, true);
-  end.setUint16(8, files.length, true);
-  end.setUint16(10, files.length, true);
+  end.setUint16(8, files2.length, true);
+  end.setUint16(10, files2.length, true);
   end.setUint32(12, cdSize, true);
   end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
@@ -831,13 +943,13 @@ function forwardHotkeys() {
     }
   }, true);
 }
-async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true } = {}) {
+async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = true } = {}) {
   const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
-  const names = files.map((f) => f.name.replace(/^\/+/, ""));
+  const names = files2.map((f) => f.name.replace(/^\/+/, ""));
   const tops = new Set(names.map((n) => n.split("/")[0]));
   let strip = "";
   if (tops.size === 1 && names.every((n) => n.includes("/"))) strip = [...tops][0] + "/";
-  const rel = files.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
+  const rel = files2.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
   const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
   if (!index) throw new Error("no index.html found: a web app needs one");
   const root = `/apps/${slug}`;

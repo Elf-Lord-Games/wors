@@ -138,7 +138,18 @@ export async function registry() {
 
 async function get(url, what, init = {}) {
   let r;
-  try { r = await fetch(url, { cache: 'no-store', ...init }); } catch (e) { throw fail(503, `${what}: the registry is unreachable (${e.message})`); }
+  // The registry rate-limits bursts (a big install is hundreds of requests),
+  // and its 429 has no CORS header, so the browser reports "Failed to fetch".
+  // Back off and try again before believing it's down.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      r = await fetch(url, { cache: 'no-store', ...init });
+      if ((r.status !== 429 && r.status < 500) || attempt >= 4) break;
+    } catch (e) {
+      if (attempt >= 4) throw fail(503, `${what}: the registry is unreachable (${e.message})`);
+    }
+    await new Promise((ok) => setTimeout(ok, 500 * 2 ** attempt));
+  }
   if (r.status === 404) throw fail(404, `${what} is not in the npm registry. (Typo? Squatter? Left-pad incident?)`);
   if (!r.ok) throw fail(502, `${what}: the registry answered ${r.status} ${r.statusText}`);
   return r;
@@ -220,9 +231,24 @@ async function readPkg(dir) { try { return JSON.parse(await fs.read(`${dir}/pack
 async function readWorld() { try { return { explicit: {}, added: {}, ...JSON.parse(await fs.read(WORLD)) }; } catch { return { explicit: {}, added: {} }; } }
 const writeWorld = (w) => fs.write(WORLD, JSON.stringify(w, null, 2), { parents: true });
 
+// "npm:real-name@range": an alias. The package is installed under the alias's name.
+const unalias = (range) => (String(range).startsWith('npm:') ? parseSpec(range.slice(4)) : null);
+
+/** fs.write, again if the service worker was restarted under it (a big install is thousands of writes). */
+async function writeHard(path, blob) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await fs.write(path, blob, { parents: true }); } catch (e) {
+      if (e.status || attempt >= 3) throw e; // a real answer from the kernel: don't argue with it
+      await new Promise((ok) => setTimeout(ok, 300 * 2 ** attempt));
+    }
+  }
+}
+
 async function place(ctx, name, range, root, top) {
   const dir = `${root}/${name}`;
-  const doc = await packument(ctx, name);
+  const alias = unalias(range);
+  if (alias) range = alias.range;
+  const doc = await packument(ctx, alias ? alias.name : name);
   const v = pickVersion(doc, range);
   const existing = await readPkg(dir);
   if (existing && (existing.version === v.version || (!top && satisfies(existing.version, range)))) {
@@ -242,16 +268,28 @@ async function place(ctx, name, range, root, top) {
     // Tarballs keep everything in one top folder (usually "package/").
     const rel = f.name.replace(/^\/*[^/]+\//, '');
     if (!rel || rel.split('/').includes('..')) continue;
-    await fs.write(`${dir}/${rel}`, f.blob, { parents: true });
+    await writeHard(`${dir}/${rel}`, f.blob);
     if (rel === 'package.json') pkg = JSON.parse(await f.blob.text());
   }
   pkg = pkg || { name, version: v.version };
   ctx.added.push({ name, version: v.version, dir, size: tgz.size, integrity: checked });
   ctx.log(`+ ${name}@${v.version}  ${fmtBytes(tgz.size)}  integrity: ${checked}${v.deprecated ? `  (deprecated: ${v.deprecated})` : ''}`);
-  for (const [dep, depRange] of Object.entries(v.dependencies || {})) {
+  // A site that ships its build (dist/index.html and friends, no "wors" field)
+  // already has its dependencies bundled in. Installing them again would be
+  // hundreds of packages for nothing, so don't.
+  const rels = new Set(files.map((f) => f.name.replace(/^\/*[^/]+\//, '')));
+  const built = top && !pkg.wors && !rels.has('index.html') && APP_DIRS.slice(1).some((d) => d !== 'public/' && rels.has(`${d}index.html`));
+  if (built && (Object.keys(v.dependencies || {}).length || Object.keys(v.peerDependencies || {}).length)) {
+    ctx.log(`  ${name} ships a built site, with its dependencies bundled in: not installing them`);
+    return { name, version: v.version, dir, pkg, fresh: true };
+  }
+  // Peer dependencies too, as npm 7+ does: a React component library needs React.
+  const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
+  const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
+  for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
     const topDir = `${ROOT}/${dep}`;
     const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
-    if (claimed && satisfies(claimed, depRange)) continue;
+    if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
     // Flat like npm 3+: at the top if that spot is free, nested if it's taken.
     await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
   }
@@ -259,6 +297,23 @@ async function place(ctx, name, range, root, top) {
 }
 
 const slugOf = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app';
+
+/**
+ * Sites built for the root of a domain say src="/assets/app.js". In WOrS the
+ * page lives in /node_modules/<pkg>/dist/, so "/" is the wrong place. Point
+ * every root-relative reference that names a file the package has back at
+ * the package.
+ */
+async function rootRelative(file) {
+  const html = await fs.read(file);
+  const here = file.slice(0, file.lastIndexOf('/'));
+  const refs = new Set();
+  for (const m of html.matchAll(/\b(?:src|href|content)=["'](\/(?!\/)[^"'?#]*)/gi)) refs.add(m[1]);
+  const ours = new Set();
+  for (const ref of refs) if (ref !== '/' && await fs.exists(here + ref)) ours.add(ref);
+  const out = html.replace(/\b((?:src|href|content)=["'])(\/(?!\/)[^"'?#]*)/gi, (m, attr, ref) => (ours.has(ref) ? `${attr}.${ref}` : m));
+  if (out !== html) await fs.write(file, out);
+}
 
 /** Find the .wapp an npm package installed, if any. */
 async function appFor(name) {
@@ -269,31 +324,53 @@ async function appFor(name) {
   return null;
 }
 
+/*
+ * Most web apps on npm never heard of WOrS: they just ship their built site,
+ * at the top or in a build folder. These are where to look, best first.
+ */
+export const APP_DIRS = ['', 'dist/', 'build/', 'public/', 'www/', 'app/', 'site/', 'out/'];
+
+/** The page a package's file list suggests running, or null. paths: 'dist/index.html' style, or with a leading slash. */
+export function appEntryIn(paths) {
+  const have = new Set([...paths].map((p) => String(p).replace(/^\/+/, '')));
+  for (const d of APP_DIRS) if (have.has(`${d}index.html`)) return `${d}index.html`;
+  return null;
+}
+
+/** Source, not a build: a page that only works after a bundler has been at it. */
+const UNBUILT = /%PUBLIC_URL%|<script[^>]+src=["'][^"']*\.(tsx?|jsx|vue|svelte)["']|<script[^>]+src=["']\/?src\/main\.[jt]s["']/i;
+
 /** If a package is a web app, put it on the desktop. Returns the .wapp path, or null for a library. */
 async function makeApp(pkg, dir) {
   let w = pkg.wors;
   if (w === true) w = {};
   if (typeof w === 'string') w = { entry: w };
   if (!w || typeof w !== 'object') {
-    if (!(await fs.exists(`${dir}/index.html`))) return null;
-    w = {};
+    // No "wors" field: a built site in a usual place still counts.
+    let found = null;
+    for (const d of APP_DIRS) {
+      const p = `${dir}/${d}index.html`;
+      if (await fs.exists(p) && !UNBUILT.test(await fs.read(p))) { found = `${d}index.html`; break; }
+    }
+    if (!found) return null;
+    w = { entry: found };
   }
   const entry = String(w.entry || 'index.html').replace(/^\.?\/+/, '');
   if (!(await fs.exists(`${dir}/${entry}`))) throw fail(422, `${pkg.name}'s package.json says its WOrS entry is ${entry}, and the package has no such file`);
+  if (/\.html?$/i.test(entry)) await rootRelative(`${dir}/${entry}`);
   const appName = String(w.name || pkg.name);
   const path = (await appFor(pkg.name)) || `/apps/${slugOf(appName)}.wapp`;
   const other = await fs.readJson(path).catch(() => null);
   if (other && !other.npm) throw fail(409, `${path} already exists and wasn't installed by npm. Uninstall ${other.name} first.`);
-  // Bare imports in the app (import x from 'its-dependency') resolve through the
-  // kernel's node_modules route, with an import map we add to its page.
+  // Bare imports in the app (import x from 'its-dependency', and whatever that
+  // imports) resolve through the kernel's node_modules route, with an import
+  // map we add to its page.
   const deps = Object.keys(pkg.dependencies || {});
   if (deps.length && /\.html?$/i.test(entry)) {
     const file = `${dir}/${entry}`;
     const html = await fs.read(file);
     if (!/type=["']?importmap/i.test(html)) {
-      const imports = {};
-      for (const d of deps) { imports[d] = `${prefix}node_modules/${d}`; imports[d + '/'] = `${prefix}node_modules/${d}/`; }
-      const tag = `<script type="importmap">${JSON.stringify({ imports })}</script>`;
+      const tag = `<script type="importmap">${JSON.stringify(await importMap())}</script>`;
       await fs.write(file, /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}\n${tag}`) : tag + '\n' + html);
     }
   }
@@ -397,15 +474,92 @@ export async function search(text, { size = 20 } = {}) {
   }));
 }
 
+/*
+ * Finding apps. Hardly anything on npm says "wors-app" yet, so look at what
+ * packages contain instead: jsDelivr lists any npm package's files (with CORS),
+ * and a package with a built index.html is a web app WOrS can run, whatever
+ * its author meant it for. Without words, the curated list of npm apps WOrS
+ * has been checked against comes first.
+ */
+export const KNOWN_APPS = [
+  // Checked by scripts/npm-survey.mjs --apps: installs, opens, works from /node_modules.
+  { name: '@jeremyckahn/farmhand', title: 'Farmhand', icon: '🧑‍🌾', note: 'A farming game. Plant, harvest, sell, repeat.' },
+];
+const LISTING = 'https://data.jsdelivr.com/v1/packages/npm/';
+
+/** The files in a published package, from jsDelivr. */
+export async function files(name, version = 'latest') {
+  const r = await get(`${LISTING}${name}@${version}?structure=flat`, `jsDelivr's list of ${name}'s files`);
+  return ((await r.json()).files || []).map((f) => f.name);
+}
+
+/**
+ * Search npm for things WOrS can run as apps. Resolves to
+ * [{ name, version, description, entry, why }], where why is 'wors' (made for
+ * WOrS), 'checked' (on WOrS's list of npm apps that work) or 'page' (ships a
+ * built web page; untested, but probably).
+ */
+export async function discover(text = '', { size = 40, onProgress = () => {} } = {}) {
+  const words = String(text || '').trim();
+  const reg = await registry();
+  if (reg !== DEFAULT_REGISTRY) throw fail(501, `finding apps reads jsDelivr's copy of the public registry, and /etc/npmrc points at ${reg}. Use npm search.`);
+  const known = new Map(KNOWN_APPS.map((k) => [k.name, k]));
+  const hits = [];
+  const add = (h) => { if (!hits.some((x) => x.name === h.name)) hits.push(h); };
+  for (const h of await search(words ? `${words} keywords:wors-app` : 'keywords:wors-app', { size })) add(h);
+  if (!words) for (const k of KNOWN_APPS) add({ name: k.name, version: 'latest', description: k.note, keywords: [] });
+  else for (const h of await search(words, { size })) add(h);
+  const out = [];
+  let checked = 0;
+  // A few at a time: one listing request per package.
+  const queue = [...hits];
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    for (let h = queue.shift(); h; h = queue.shift()) {
+      const k = known.get(h.name);
+      const made = h.keywords.includes('wors-app');
+      let entry = null;
+      try { entry = appEntryIn(await files(h.name, h.version)); } catch { /* not listed: skip */ }
+      onProgress(++checked, hits.length);
+      if (!entry && !made) continue;
+      out.push({ name: h.name, version: h.version, description: h.description, entry, why: made ? 'wors' : k ? 'checked' : 'page', title: k?.title, icon: k?.icon });
+    }
+  }));
+  const rank = { wors: 0, checked: 1, page: 2 };
+  return out.sort((a, b) => rank[a.why] - rank[b.why] || hits.indexOf(hits.find((h) => h.name === a.name)) - hits.indexOf(hits.find((h) => h.name === b.name)));
+}
+
 /** The URL to import an installed package from (the kernel redirects it to the right file). */
 export const url = (spec) => `${prefix}node_modules/${spec}`;
 
-/** An import map for every installed package, for a page you write yourself. */
+/**
+ * An import map for every installed package, for a page you write yourself.
+ * Scopes cover the rest of how Node resolves: a package installed nested
+ * (node_modules/a/node_modules/b, because a needs another version of b) is
+ * what a's files get, and a package's own "#name" imports work inside it.
+ */
 export async function importMap() {
   const imports = {};
+  const scopes = {};
   for (const p of await ls()) { imports[p.name] = url(p.name); imports[p.name + '/'] = url(p.name) + '/'; }
-  return { imports };
+  const scope = (dir) => (scopes[`${prefix}fs${dir}/`] ||= {});
+  const walk = async (root, at) => {
+    for (const e of await fs.list(root).catch(() => [])) {
+      if (e.type !== 'dir' || e.name.startsWith('.')) continue;
+      const names = e.name.startsWith('@') ? (await fs.list(`${root}/${e.name}`).catch(() => [])).map((x) => `${e.name}/${x.name}`) : [e.name];
+      for (const name of names) {
+        const dir = `${root}/${name}`;
+        const pkg = await readPkg(dir);
+        if (!pkg) continue;
+        const route = `${at}${name}`; // its node_modules route, e.g. a/node_modules/b
+        if (root !== ROOT) { const s = scope(root.slice(0, -'/node_modules'.length)); s[name] = url(route); s[name + '/'] = url(route) + '/'; }
+        if (pkg.imports && typeof pkg.imports === 'object') for (const k of Object.keys(pkg.imports)) if (k.startsWith('#') && !k.includes('*')) scope(dir)[k] = url(`${route}/%23${k.slice(1)}`);
+        await walk(`${dir}/node_modules`, `${route}/node_modules/`);
+      }
+    }
+  };
+  await walk(ROOT, '');
+  return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
 
-export const npm = { install, uninstall, ls, search, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+export const npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 export default npm;
