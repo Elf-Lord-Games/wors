@@ -23,7 +23,7 @@
  *                        with its own (edited) kernel. See docs/self-hosting.md.
  */
 
-const KERNEL_VERSION = '0.4.3';
+const KERNEL_VERSION = '0.5.0';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 const SERVER = `WOrS-kernel/${KERNEL_VERSION}`;
 
@@ -443,6 +443,7 @@ const SYSTEM_APPS = [
   { file: 'photos', name: 'Photos', icon: '🖼️', entry: 'apps/photos/index.html', size: '7 KB', opens: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico'] },
   { file: 'media', name: 'Media Player', icon: '🎵', entry: 'apps/media/index.html', size: '8 KB', opens: ['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'opus', 'mp4', 'webm', 'ogv', 'mov', 'mkv'] },
   { file: 'store', name: 'App Store', icon: '🛍️', entry: 'apps/store/index.html', size: '11 KB' },
+  { file: 'assistant', name: 'Assistant', icon: '🤖', entry: 'apps/assistant/index.html', size: '24 KB (plus one datacenter)' },
 ];
 
 const HOME_DIRS = ['/home/user/Desktop', '/home/user/Documents', '/home/user/Downloads', '/home/user/Pictures', '/home/user/Music', '/home/user/Videos', '/home/user/.Trash', '/var/lib'];

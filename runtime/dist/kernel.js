@@ -1,6 +1,6 @@
 (() => {
   // os/kernel.js
-  var KERNEL_VERSION = "0.4.3";
+  var KERNEL_VERSION = "0.5.0";
   var SCOPE_PATH = new URL(self.registration.scope).pathname;
   var SERVER = `WOrS-kernel/${KERNEL_VERSION}`;
   self.addEventListener("install", () => self.skipWaiting());
@@ -447,7 +447,8 @@ Things to try:
     { file: "settings", name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html", size: "14 KB" },
     { file: "photos", name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html", size: "7 KB", opens: ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"] },
     { file: "media", name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html", size: "8 KB", opens: ["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "mp4", "webm", "ogv", "mov", "mkv"] },
-    { file: "store", name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html", size: "11 KB" }
+    { file: "store", name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html", size: "11 KB" },
+    { file: "assistant", name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html", size: "24 KB (plus one datacenter)" }
   ];
   var HOME_DIRS = ["/home/user/Desktop", "/home/user/Documents", "/home/user/Downloads", "/home/user/Pictures", "/home/user/Music", "/home/user/Videos", "/home/user/.Trash", "/var/lib"];
   async function ensureBasics(m) {

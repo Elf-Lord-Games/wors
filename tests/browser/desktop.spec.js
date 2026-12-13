@@ -97,4 +97,7 @@ test('runs under a GitHub Pages-style subpath and preserves the filesystem acros
   const input = terminal.getByRole('textbox', { name: 'Command', exact: true });
   await input.fill('arm-hello subpath'); await input.press('Enter');
   await expect(terminal.locator('#term')).toContainText('argument: subpath');
+  await page.keyboard.press('Alt+a');
+  const assistant = page.frameLocator('iframe[src*="apps/assistant/index.html"]');
+  await expect(assistant.getByRole('textbox', { name: 'Message' })).toBeVisible();
 });
