@@ -71,6 +71,7 @@ Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To mak
 - **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs, back and forward, history, bookmarks and downloads, all kept in the WOrS filesystem (`~/.config/browser/`, `~/Downloads`). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) (change it with `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
 - **Task Manager**: processes, fake memory usage, real disk usage, and every machine (kernel) that's running, including the ones apps left behind.
 - **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), wallpaper, kernel config, storage, backup to .zip and restore, and factory reset.
+- **Assistant**: an AI agent that operates the OS for you. See [The Assistant](#the-assistant).
 
 The desktop has the things you'd expect: a start menu that searches apps and files, right-click menus, window snapping (drag to an edge, or Alt+arrows), and your windows come back after a reboot (`/var/lib/session.json`).
 
@@ -78,9 +79,45 @@ The desktop has the things you'd expect: a start menu that searches apps and fil
 | --- | --- |
 | Ctrl+Space | Open the start menu and search |
 | Alt+T / Alt+E | Terminal / Files |
+| Alt+A | Summon the Assistant |
 | Alt+Left / Right / Up / Down | Snap left / right, maximize, restore |
 | Alt+Q | Close the window |
 | Alt+` | Switch windows |
+
+## The Assistant
+
+It's 2026, so every piece of software has to have an AI agent built in, and an operating system without one is legally a toaster. WOrS's is called **Assistant** (🤖, Alt+A), named the way every other WOrS app is named: after what it is.
+
+It runs on whatever model you pick from the menu at the top of its window, and works out of the box without any of them:
+
+| Provider | Account? | Notes |
+|---|---|---|
+| **ELIZA** (the default) | No | Runs in the window, with no network and no model. About 30 sentence patterns (`list my desktop`, `open notepad`, `write "hi" to note.txt`, `delete note.txt`, `run ls -l /etc`, `is there an update?`) become the same tool calls a real model would make, with the same confirmation cards. Anything else gets the 1966 treatment. It is not very bright, and it's honest about it. |
+| [Pollinations](https://pollinations.ai) | No | `openai-fast`. Free and anonymous, with unpublished limits and a prompt cap of about 16,000 characters, so long chats run out of room. |
+| [Kilo Gateway](https://kilo.ai) free models | No | The `:free` models (Nemotron and friends), about 200 requests an hour per IP. Kilo may route free models to providers that log prompts. |
+| [Google Gemini](https://aistudio.google.com/apikey) | Free key | The free tier of the Gemini API. Google may use free-tier prompts to improve its products. |
+| [OpenRouter](https://openrouter.ai/settings/keys) free models | Free key | Models ending in `:free` that support tools. Daily limits. |
+| Claude | Paid key | Claude Sonnet 5.5 (default) or Opus 5.5, from a [Claude API key](https://console.anthropic.com/settings/keys). The one that actually knows what it's doing. |
+
+The no-account services are opt-in: choosing one shows what it will see (everything you type, and every file, command output and process list the Assistant reads for you) and where it goes, and nothing is sent until you say "use it anyway". On a `429 Too Many Requests` from a free service, the Assistant waits as long as `Retry-After` says (up to a minute) and tries again, three times. Every provider is called from the browser with `fetch()` and server-sent events (there's no server to hide behind; for Claude that means sending `anthropic-dangerous-direct-browser-access: true`, the most honest header name in this repository). Claude gets the Messages API; the others get the OpenAI-style Chat Completions API, translated both ways, so you can switch providers in the middle of a chat and the new one sees the whole conversation.
+
+Keys are saved in your WOrS filesystem: `~/.config/assistant/api-key` for Claude, `~/.config/assistant/<provider>-key` for the rest. A key is sent only to its own provider, in a header, never in a URL or a log. Anything that can read your files can read them, as with `~/.ssh` anywhere else, and Settings > Back up includes them. Which provider and model you picked, and which free services you opted into, are in `~/.config/assistant/settings.json`.
+
+Its tools are WOrS syscalls, and every result it gets back starts with the HTTP status line the kernel answered with, so it gets a real `404 Not Found` when it guesses a path wrong:
+
+| Tool | Syscalls | Asks you first? |
+|---|---|---|
+| `list_directory`, `read_file` | `GET fs/<path>` | No |
+| `write_file`, `make_directory` | `PUT` / `MKCOL fs/<path>` | Only to replace an existing file |
+| `move` | `MOVE fs/<path>` | Only if the destination exists |
+| `delete` | `MOVE` to `~/.Trash`, or a real `DELETE` | Always |
+| `list_processes`, `kill_process` | `GET` / `DELETE sys/proc/<pid>` | Killing, always |
+| `open`, `launch_app` | `POST sys/proc` (the SDK's `open` and `run`) | No |
+| `run_command` | Opens a Terminal, runs one `wsh` line, and reads the output back from `~/.cache/assistant/` (IPC is a `PUT` and a `GET`) | Unless every command in it only looks (`ls`, `cat`, `grep`, `ps`, ...) and nothing is redirected |
+| `syscall` | Any method, any path | Anything but `GET`/`HEAD`, and anything with `X-WOrS-Sudo` |
+| `power` | Shut down or reboot | Always |
+
+Confirmation cards show the exact requests that will be sent, with Deny focused. If you deny, the model gets `403 Forbidden`. Other errors are status codes too: a bad key is the API's `401`, a refusal is `451 Unavailable For Legal Reasons`, and an agent that goes round in circles stops with `508 Loop Detected`. Like everything else, it restyles from `/etc/user.css` (every class starts with `assistant-`). Conversations live only in the window; New chat forgets them.
 
 ## WOrS, the desktop app
 
@@ -183,7 +220,7 @@ npm run serve
 ```
 
 Then open `http://127.0.0.1:8000`. `npm run test:browser` exercises boot, OAuth,
-the desktop, ARM executables, pipes, redirects, cancellation, Files and Notepad.
+the desktop, ARM executables, pipes, redirects, cancellation, Files, Notepad, and the Assistant (in ELIZA mode, and against fake Claude, Pollinations and Gemini APIs, so no key or network is needed).
 On Windows it uses installed Edge; elsewhere run `npx playwright install chromium`
 first. Nothing is downloaded by WOrS at runtime. The engine's WASM bytes are
 bundled locally, so GitHub Pages and the bootable image both work.

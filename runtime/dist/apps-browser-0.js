@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.4.2";
+var VERSION = "0.5.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -169,7 +169,8 @@ var SYSTEM = {
   settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
   photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
   media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
-  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" }
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -428,7 +429,7 @@ async function zip(files2) {
 function hotkeyName(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
-  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files" }[e.code] || null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant" }[e.code] || null;
 }
 function forwardHotkeys() {
   if (window.parent === window) return;

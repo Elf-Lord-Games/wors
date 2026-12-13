@@ -14,6 +14,9 @@ const hist = JSON.parse(localStorage.getItem('wors-term-history') || '[]');
 let histPos = hist.length;
 let busy = false;
 let armController = null;
+// When the Assistant runs a command, it reads the output back from a file.
+// Inter-process communication is a PUT and a GET, like everything else here.
+let capture = null;
 document.addEventListener('keydown', e => {
   if (e.ctrlKey && e.key === 'c' && armController) { e.preventDefault(); armController.abort(); }
 });
@@ -24,6 +27,10 @@ function print(text = '', cls = '') {
   const d = document.createElement('div');
   d.className = 'term-line ' + cls;
   d.textContent = text;
+  if (capture && cls !== 'term-http') {
+    capture.lines.push(text);
+    if (cls === 'term-err') capture.errors++;
+  }
   term.insertBefore(d, inputLine);
   term.scrollTop = term.scrollHeight;
   return d;
@@ -776,7 +783,27 @@ const COMMANDS = {
   print('');
   renderPrompt();
   input.focus();
-  if (W.args.run) {
+  if (W.args.run && W.args.report) {
+    // Run for the Assistant: same command, same window, then PUT the output
+    // where it asked for it.
+    const echo = print('', '');
+    echo.append(promptEl.cloneNode(true), W.args.run);
+    const started = performance.now();
+    capture = { lines: [], errors: 0 };
+    inputLine.style.visibility = 'hidden';
+    busy = true;
+    try { await execLine(W.args.run); } catch (e) { print(String((e && e.message) || e), 'term-err'); } finally {
+      busy = false;
+      inputLine.style.visibility = '';
+      renderPrompt();
+    }
+    const { lines, errors } = capture;
+    capture = null;
+    const report = { command: W.args.run, cwd, output: lines.join('\n'), failed: errors > 0, ms: Math.round(performance.now() - started) };
+    await fs.write(norm(W.args.report), JSON.stringify(report), { parents: true })
+      .catch((e) => print(`wsh: could not report back to ${W.args.report}: ${e.status || ''} ${e.message}`, 'term-err'));
+    input.focus();
+  } else if (W.args.run) {
     input.value = W.args.run;
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
   }

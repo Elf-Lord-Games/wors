@@ -1,6 +1,6 @@
 (async () => {
 // os/sdk.js
-var VERSION = "0.4.2";
+var VERSION = "0.5.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
 var qs = new URLSearchParams(location.search);
 var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
@@ -169,7 +169,8 @@ var SYSTEM = {
   settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
   photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
   media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
-  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" }
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -428,7 +429,7 @@ async function zip(files) {
 function hotkeyName(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
-  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files" }[e.code] || null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant" }[e.code] || null;
 }
 function forwardHotkeys() {
   if (window.parent === window) return;
@@ -5193,6 +5194,7 @@ var hist = JSON.parse(localStorage.getItem("wors-term-history") || "[]");
 var histPos = hist.length;
 var busy = false;
 var armController = null;
+var capture = null;
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key === "c" && armController) {
     e.preventDefault();
@@ -5203,6 +5205,10 @@ function print(text = "", cls = "") {
   const d = document.createElement("div");
   d.className = "term-line " + cls;
   d.textContent = text;
+  if (capture && cls !== "term-http") {
+    capture.lines.push(text);
+    if (cls === "term-err") capture.errors++;
+  }
   term.insertBefore(d, inputLine);
   term.scrollTop = term.scrollHeight;
   return d;
@@ -6122,7 +6128,28 @@ Edit, then reload it (or run \`hack\` again).`;
   print("");
   renderPrompt();
   input.focus();
-  if (sdk_default.args.run) {
+  if (sdk_default.args.run && sdk_default.args.report) {
+    const echo = print("", "");
+    echo.append(promptEl.cloneNode(true), sdk_default.args.run);
+    const started = performance.now();
+    capture = { lines: [], errors: 0 };
+    inputLine.style.visibility = "hidden";
+    busy = true;
+    try {
+      await execLine(sdk_default.args.run);
+    } catch (e) {
+      print(String(e && e.message || e), "term-err");
+    } finally {
+      busy = false;
+      inputLine.style.visibility = "";
+      renderPrompt();
+    }
+    const { lines, errors } = capture;
+    capture = null;
+    const report = { command: sdk_default.args.run, cwd, output: lines.join("\n"), failed: errors > 0, ms: Math.round(performance.now() - started) };
+    await fs.write(norm(sdk_default.args.report), JSON.stringify(report), { parents: true }).catch((e) => print(`wsh: could not report back to ${sdk_default.args.report}: ${e.status || ""} ${e.message}`, "term-err"));
+    input.focus();
+  } else if (sdk_default.args.run) {
     input.value = sdk_default.args.run;
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
   }
