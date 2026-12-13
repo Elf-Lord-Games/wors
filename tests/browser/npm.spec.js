@@ -63,7 +63,7 @@ function packages() {
     'page-app': [{ version: '2.0.0', deps: { 'cjs-lib': '^1.0.0' }, files: {
       'package.json': JSON.stringify({ name: 'page-app', version: '2.0.0', description: 'A web page.', dependencies: { 'cjs-lib': '^1.0.0' } }),
       'index.js': 'module.exports = {};\n',
-      'dist/index.html': '<!DOCTYPE html><html><head><link rel="stylesheet" href="/assets/app.css"></head><body><h1 id="out">...</h1><script type="module" src="/assets/app.js"></script></body></html>',
+      'dist/index.html': "<!DOCTYPE html><html><head><link rel='stylesheet' href='/assets/app.css'></head><body><h1 id='out'>...</h1><script type='module' src='/assets/app.js'></script></body></html>",
       'dist/assets/app.css': 'h1 { color: rebeccapurple; }\n',
       'dist/assets/app.js': "document.getElementById('out').textContent = 'PAGE APP, bundled';\n",
     } }],
@@ -265,8 +265,8 @@ test('npm finds and runs apps that never heard of WOrS, and imports CommonJS', a
   const wapp = await page.evaluate(() => fetch('/fs/apps/page-app.wapp').then((r) => r.json()));
   expect(wapp.entry).toBe('fs:/node_modules/page-app/dist/index.html');
   const html = await page.evaluate(() => fetch('/fs/node_modules/page-app/dist/index.html').then((r) => r.text()));
-  expect(html).toContain('src="./assets/app.js"');
-  expect(html).toContain('href="./assets/app.css"');
+  expect(html).toContain("src='./assets/app.js'");
+  expect(html).toContain("href='./assets/app.css'");
   // And it runs.
   const app = await context.newPage();
   await app.goto('/fs/node_modules/page-app/dist/index.html');

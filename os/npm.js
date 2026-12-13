@@ -299,7 +299,7 @@ async function place(ctx, name, range, root, top) {
 const slugOf = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app';
 
 /**
- * Sites built for the root of a domain say src="/assets/app.js". In WOrS the
+ * Sites built for the root of a domain say src='/assets/app.js'. In WOrS the
  * page lives in /node_modules/<pkg>/dist/, so "/" is the wrong place. Point
  * every root-relative reference that names a file the package has back at
  * the package.
