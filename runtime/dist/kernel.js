@@ -57,6 +57,9 @@
     const [keys, vals] = await Promise.all([P(s.getAllKeys(range)), P(s.getAll(range))]);
     return keys.map((k, i) => [k, vals[i]]);
   }
+  async function idbRangeKeys(store, lo, hi) {
+    return P((await db()).transaction(store).objectStore(store).getAllKeys(IDBKeyRange.bound(lo, hi)));
+  }
   async function idbKeys(store) {
     return P((await db()).transaction(store).objectStore(store).getAllKeys());
   }
@@ -158,11 +161,16 @@
   }
   async function listDir(m, path) {
     const pre = fkey(m, path === "/" ? "/" : path + "/");
-    const rows = await idbAll("files", pre, pre + "\uFFFF");
-    const out = [];
-    for (const [k, n] of rows) {
+    const children = (await idbRangeKeys("files", pre, pre + "\uFFFF")).filter((k) => {
       const rel = k.slice(pre.length);
-      if (!rel || rel.includes("/")) continue;
+      return rel && !rel.includes("/");
+    });
+    const s = (await db()).transaction("files").objectStore("files");
+    const nodes = await Promise.all(children.map((k) => P(s.get(k))));
+    const out = [];
+    for (let i = 0; i < children.length; i++) {
+      const rel = children[i].slice(pre.length), n = nodes[i];
+      if (!n) continue;
       out.push({ name: rel, type: n.type, size: n.size || 0, mtime: n.mtime, mime: n.type === "file" ? mimeFor(rel, n.mime) : null });
     }
     out.sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1);
@@ -255,7 +263,7 @@
     if (method === "DELETE") {
       if (path === "/") return err(403, "rm -rf / is not supported. We checked. Twice.", m);
       if (isProtected(path) && !hasSudo(req)) return err(403, `EACCES: permission denied, '${path}' (try sudo)`, m);
-      const nodes = await subtree(m, path);
+      const nodes = await idbGet("files", fkey(m, path)) ? [[path], ...(await idbRangeKeys("files", fkey(m, path === "/" ? "/" : path + "/"), fkey(m, (path === "/" ? "/" : path + "/") + "\uFFFF"))).map((k) => [k.slice(m.length + 1)])] : [];
       if (!nodes.length) return err(404, `ENOENT: no such file or directory, '${path}'`, m);
       if (nodes.length > 1 && req.headers.get("Depth") !== "infinity") {
         return err(409, `ENOTEMPTY: directory not empty, '${path}' (send "Depth: infinity", or use rm -r)`, m);
@@ -448,7 +456,11 @@ Things to try:
     { file: "photos", name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html", size: "7 KB", opens: ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"] },
     { file: "media", name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html", size: "8 KB", opens: ["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "mp4", "webm", "ogv", "mov", "mkv"] },
     { file: "store", name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html", size: "11 KB" },
-    { file: "assistant", name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html", size: "24 KB (plus one datacenter)" }
+    { file: "assistant", name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html", size: "24 KB (plus one datacenter)" },
+    { file: "calendar", name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html", size: "17 KB", opens: ["ics"] },
+    { file: "clock", name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html", size: "15 KB" },
+    { file: "weather", name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html", size: "12 KB (the sky not included)" },
+    { file: "contacts", name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html", size: "13 KB", opens: ["vcf"] }
   ];
   var HOME_DIRS = ["/home/user/Desktop", "/home/user/Documents", "/home/user/Downloads", "/home/user/Pictures", "/home/user/Music", "/home/user/Videos", "/home/user/.Trash", "/var/lib"];
   async function ensureBasics(m) {

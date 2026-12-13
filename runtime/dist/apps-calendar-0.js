@@ -1,0 +1,1161 @@
+(async () => {
+// os/sdk.js
+var VERSION = "0.5.0";
+var base = new URL("../", globalThis.__worsSdkURL).href;
+var qs = new URLSearchParams(location.search);
+var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
+var pid = parseInt(qs.get("pid") || "0", 10) || null;
+var args = {};
+try {
+  args = JSON.parse(qs.get("args") || "{}");
+} catch {
+  args = {};
+}
+var prefix = base + (machine === "main" ? "" : `vm/${machine}/`);
+var enc = (p) => p.split("/").map(encodeURIComponent).join("/");
+var traceListeners = /* @__PURE__ */ new Set();
+function onTrace(fn) {
+  traceListeners.add(fn);
+  return () => traceListeners.delete(fn);
+}
+var sudoNext = false;
+function sudo(on2 = true) {
+  sudoNext = on2;
+}
+var SysError = class extends Error {
+  constructor(r, message) {
+    super(message);
+    this.status = r.status;
+    this.statusText = r.statusText;
+    this.response = r;
+  }
+};
+async function req(method, path, { body, headers = {} } = {}) {
+  const h2 = { ...headers };
+  let b = body;
+  if (b !== void 0 && b !== null && typeof b === "object" && !(b instanceof Blob) && !(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b) && !(b instanceof FormData)) {
+    b = JSON.stringify(b);
+    h2["Content-Type"] = h2["Content-Type"] || "application/json";
+  }
+  if (sudoNext) h2["X-WOrS-Sudo"] = "please";
+  const url = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
+  const t0 = performance.now();
+  let res;
+  try {
+    res = await fetch(url, { method, body: b, headers: h2, cache: "no-store" });
+  } catch (e) {
+    const r2 = { status: 0, statusText: "Network Error", ok: false, method, url, ms: performance.now() - t0, error: e };
+    traceListeners.forEach((fn) => fn(r2));
+    throw new SysError(r2, `${method} ${url}: ${e.message}`);
+  }
+  const blob = await res.blob();
+  const r = {
+    status: res.status,
+    statusText: res.statusText,
+    ok: res.ok,
+    method,
+    url,
+    path: url.startsWith(prefix) ? "/" + url.slice(prefix.length) : url,
+    ms: performance.now() - t0,
+    headers: res.headers,
+    blob,
+    text: () => blob.text(),
+    json: async () => JSON.parse(await blob.text())
+  };
+  traceListeners.forEach((fn) => fn(r));
+  return r;
+}
+async function errorMessage(r) {
+  try {
+    const j = await r.json();
+    if (j && j.error) return j.error;
+  } catch {
+  }
+  return `${r.status} ${r.statusText}`;
+}
+async function must(promise) {
+  const r = await promise;
+  if (!r.ok) throw new SysError(r, await errorMessage(r));
+  return r;
+}
+var fs = {
+  url: (p) => prefix + "fs" + enc(norm(p)),
+  async stat(p) {
+    const r = await req("HEAD", "fs" + enc(norm(p)));
+    if (!r.ok) return null;
+    return { type: r.headers.get("X-WOrS-Type") || "file", size: +(r.headers.get("Content-Length") || 0), mtime: r.headers.get("Last-Modified") };
+  },
+  async list(p) {
+    return (await must(req("GET", "fs" + enc(norm(p)), { headers: { Accept: "application/json" } }))).json();
+  },
+  async read(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).text();
+  },
+  async readBlob(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).blob;
+  },
+  async readJson(p) {
+    return JSON.parse(await fs.read(p));
+  },
+  async write(p, data, { parents = false } = {}) {
+    const headers = {};
+    if (parents) headers["X-WOrS-Parents"] = "1";
+    if (typeof data === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
+    return must(req("PUT", "fs" + enc(norm(p)), { body: data instanceof Blob || typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data, null, 2), headers }));
+  },
+  async mkdir(p, { parents = false } = {}) {
+    return must(req("MKCOL", "fs" + enc(norm(p)), { headers: parents ? { "X-WOrS-Parents": "1" } : {} }));
+  },
+  async rm(p, { recursive = false } = {}) {
+    return must(req("DELETE", "fs" + enc(norm(p)), { headers: recursive ? { Depth: "infinity" } : {} }));
+  },
+  async move(from, to) {
+    return must(req("MOVE", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async copy(from, to) {
+    return must(req("COPY", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async exists(p) {
+    return !!await fs.stat(p);
+  }
+};
+function norm(p, cwd = "/") {
+  const parts = [];
+  const full = (p || "").startsWith("/") ? p : cwd + "/" + (p || "");
+  for (const s of full.replace(/^~(?=\/|$)/, "/home/user").split("/")) {
+    if (!s || s === ".") continue;
+    if (s === "..") parts.pop();
+    else parts.push(s);
+  }
+  return "/" + parts.join("/");
+}
+var proc = {
+  async list() {
+    return (await must(req("GET", "sys/proc"))).json();
+  },
+  async get(p) {
+    return (await must(req("GET", `sys/proc/${p}`))).json();
+  },
+  async spawn(spec) {
+    return (await must(req("POST", "sys/proc", { body: { ppid: pid || 1, ...spec } }))).json();
+  },
+  async kill(p, signal = "TERM") {
+    return (await must(req("DELETE", `sys/proc/${p}?signal=${encodeURIComponent(signal)}`))).json();
+  },
+  async update(p, patch) {
+    return (await must(req("PATCH", `sys/proc/${p}`, { body: patch }))).json();
+  }
+};
+async function setTitle(title) {
+  if (pid) await proc.update(pid, { title });
+  document.title = title;
+}
+async function exit() {
+  if (pid) await proc.kill(pid, "TERM").catch(() => {
+  });
+}
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
+async function launch(wappPath, extra = {}) {
+  const w = await fs.readJson(wappPath);
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+}
+var SYSTEM = {
+  terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
+  files: { name: "Files", icon: "\u{1F4C1}", entry: "apps/files/index.html" },
+  notepad: { name: "Notepad", icon: "\u{1F4DD}", entry: "apps/notepad/index.html" },
+  code: { name: "Code", icon: "\u{1F9D1}\u200D\u{1F4BB}", entry: "apps/code/index.html" },
+  browser: { name: "Browser", icon: "\u{1F310}", entry: "apps/browser/index.html" },
+  taskmgr: { name: "Task Manager", icon: "\u{1F4CA}", entry: "apps/taskmgr/index.html" },
+  settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
+  photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
+  media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" },
+  calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
+  clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
+  weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
+};
+function run(app, a = {}) {
+  const s = SYSTEM[app];
+  if (!s) throw new Error(`no such system app: ${app}`);
+  return proc.spawn({ ...s, title: s.name, args: a });
+}
+var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+var CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
+var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
+function handlersFor(p) {
+  const list = [];
+  if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
+  if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
+  if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
+  if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
+  if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
+  if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
+  if (TEXT_EXT.test(p) || !list.length) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (TEXT_EXT.test(p) && !list.some(([n]) => n === "Code")) list.push(["Code", () => run("code", { path: p })]);
+  return list;
+}
+var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+async function open(target) {
+  if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
+  const p = norm(target);
+  const st = await fs.stat(p);
+  if (!st) throw new Error(`404: ${p}: no such file or directory`);
+  if (st.type === "dir") return run("files", { path: p });
+  if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
+    const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
+    if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+  }
+  return handlersFor(p)[0][1]();
+}
+async function notify(title, body = "", icon = "\u{1F514}") {
+  return req("POST", "sys/notify", { body: { title, body, icon } });
+}
+var TRASH = "/home/user/.Trash";
+var TRASH_INFO = `${TRASH}/.trashinfo.json`;
+async function trashInfo() {
+  try {
+    return await fs.readJson(TRASH_INFO);
+  } catch {
+    return {};
+  }
+}
+async function trash(p) {
+  p = norm(p);
+  if (p === TRASH || p.startsWith(TRASH + "/")) return fs.rm(p, { recursive: true });
+  if (!await fs.exists(TRASH)) await fs.mkdir(TRASH, { parents: true });
+  const base_ = p.split("/").pop();
+  let name = base_;
+  for (let i = 2; await fs.exists(`${TRASH}/${name}`); i++) name = `${base_} (${i})`;
+  await fs.move(p, `${TRASH}/${name}`);
+  const info = await trashInfo();
+  info[name] = { from: p, deleted: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return name;
+}
+async function restoreFromTrash(name) {
+  const info = await trashInfo();
+  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const parent = to.slice(0, to.lastIndexOf("/")) || "/";
+  if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
+  await fs.move(`${TRASH}/${name}`, to);
+  delete info[name];
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return to;
+}
+async function emptyTrash() {
+  for (const e of await fs.list(TRASH).catch(() => [])) await fs.rm(`${TRASH}/${e.name}`, { recursive: true });
+}
+async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = false } = {}) {
+  const out = [];
+  async function go(d, depth) {
+    let list;
+    try {
+      list = await fs.list(d);
+    } catch {
+      return;
+    }
+    for (const e of list) {
+      if (skipHidden && e.name.startsWith(".")) continue;
+      const p = d === "/" ? "/" + e.name : `${d}/${e.name}`;
+      if (e.type === "dir") {
+        if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
+        if (depth < maxDepth) await go(p, depth + 1);
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+    }
+  }
+  await go(norm(dir), 0);
+  return out;
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+var handlers = /* @__PURE__ */ new Set();
+function on(fn) {
+  handlers.add(fn);
+  return () => handlers.delete(fn);
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const msg = e.data;
+    if (!msg || !msg.wors) return;
+    handlers.forEach((fn) => fn(msg));
+  });
+  navigator.serviceWorker.startMessages();
+}
+function applyTheme(appName) {
+  if (appName) document.body.dataset.app = appName;
+  document.body.classList.add("wors-app");
+  let link = document.getElementById("wors-user-css");
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.id = "wors-user-css";
+    document.head.appendChild(link);
+  }
+  const reload = () => {
+    link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
+  };
+  reload();
+  on((m) => {
+    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+  });
+  on((m) => {
+    if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
+  });
+  forwardHotkeys();
+}
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do {
+    n /= 1024;
+    i++;
+  } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
+}
+var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+async function unzip(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 101010256) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("not a zip file");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const out = [];
+  const td = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
+    const method = dv.getUint16(off + 10, true);
+    const csize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const local = dv.getUint32(off + 42, true);
+    const name = td.decode(buf.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/")) continue;
+    const lNameLen = dv.getUint16(local + 26, true);
+    const lExtraLen = dv.getUint16(local + 28, true);
+    const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    out.push({ name, blob: new Blob([bytes]) });
+  }
+  return out;
+}
+var CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 4294967295;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+  return (c ^ 4294967295) >>> 0;
+}
+async function zip(files) {
+  const te = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const crc = crc32(data);
+    let comp = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    let method = 8;
+    if (comp.length >= data.length) {
+      comp = data;
+      method = 0;
+    }
+    const name = te.encode(f.name);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 67324752, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 2048, true);
+    lh.setUint16(8, method, true);
+    lh.setUint16(10, 0, true);
+    lh.setUint16(12, 33, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true);
+    lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, comp);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 33639248, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 2048, true);
+    ch.setUint16(10, method, true);
+    ch.setUint16(12, 0, true);
+    ch.setUint16(14, 33, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, comp.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 101010256, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+function hotkeyName(e) {
+  if (e.ctrlKey && e.code === "Space") return "launcher";
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant" }[e.code] || null;
+}
+function forwardHotkeys() {
+  if (window.parent === window) return;
+  document.addEventListener("keydown", (e) => {
+    const name = hotkeyName(e);
+    if (!name) return;
+    try {
+      if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } catch {
+    }
+  }, true);
+}
+async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true } = {}) {
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const names = files.map((f) => f.name.replace(/^\/+/, ""));
+  const tops = new Set(names.map((n) => n.split("/")[0]));
+  let strip = "";
+  if (tops.size === 1 && names.every((n) => n.includes("/"))) strip = [...tops][0] + "/";
+  const rel = files.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
+  const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
+  if (!index) throw new Error("no index.html found: a web app needs one");
+  const root = `/apps/${slug}`;
+  if (await fs.exists(root)) await fs.rm(root, { recursive: true });
+  for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
+  const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
+  const wapp = {
+    name: appName,
+    icon,
+    entry: `fs:${root}/${index.path}`,
+    bundled,
+    size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
+    installed: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } = {}) {
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const wapp = { name: appName, icon, entry: url, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
+function ask(message, value = "") {
+  return new Promise((resolve) => {
+    if (!document.getElementById("wors-ask-style")) {
+      const style = document.createElement("style");
+      style.id = "wors-ask-style";
+      style.textContent = `
+:where(.wors-ask) { border: 1px solid rgba(255,255,255,.15); border-radius: 12px; padding: 18px; min-width: min(380px, 90vw);
+  background: #1e1f33; color: #e8e8f0; font: 14px system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+:where(.wors-ask)::backdrop { background: rgba(0,0,0,.35); }
+:where(.wors-ask-message) { display: block; white-space: pre-line; margin-bottom: 10px; }
+:where(.wors-ask-input) { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2);
+  background: #12131f; color: inherit; font: inherit; }
+:where(.wors-ask-buttons) { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+:where(.wors-ask button) { padding: 6px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: #2b2d48; color: inherit; font: inherit; cursor: pointer; }
+:where(.wors-ask .wors-ask-ok) { background: #6c5ce7; border-color: #6c5ce7; color: #fff; }`;
+      document.head.append(style);
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "wors-ask";
+    dialog.innerHTML = '<form method="dialog"><label><span class="wors-ask-message"></span><input class="wors-ask-input" spellcheck="false"></label><div class="wors-ask-buttons"><button type="button" class="wors-ask-cancel">Cancel</button><button value="ok" class="wors-ask-ok">OK</button></div></form>';
+    dialog.querySelector(".wors-ask-message").textContent = message;
+    const input = dialog.querySelector(".wors-ask-input");
+    input.value = value;
+    dialog.querySelector(".wors-ask-cancel").addEventListener("click", () => dialog.close("cancel"));
+    dialog.addEventListener("close", () => {
+      const ok = dialog.returnValue === "ok";
+      dialog.remove();
+      resolve(ok ? input.value : null);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    input.select();
+  });
+}
+var WOrS = {
+  VERSION,
+  base,
+  machine,
+  pid,
+  args,
+  prefix,
+  req,
+  fs,
+  proc,
+  norm,
+  run,
+  open,
+  launch,
+  handlersFor,
+  on,
+  onTrace,
+  sudo,
+  setTitle,
+  exit,
+  applyTheme,
+  fmtBytes,
+  esc,
+  unzip,
+  zip,
+  installFiles,
+  installUrl,
+  SysError,
+  enc,
+  notify,
+  trash,
+  restoreFromTrash,
+  emptyTrash,
+  TRASH,
+  walk,
+  download,
+  hotkeyName,
+  IMAGE_EXT,
+  MEDIA_EXT,
+  CODE_EXT,
+  update,
+  ask
+};
+globalThis.WOrS = WOrS;
+var sdk_default = WOrS;
+
+// apps/calendar/ics.js
+var pad = (n, w = 2) => String(n).padStart(w, "0");
+var ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+var hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function parseLocal(s) {
+  const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
+  if (!m) return /* @__PURE__ */ new Date(NaN);
+  return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0));
+}
+var addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes());
+function lines(text) {
+  const out = [];
+  for (const raw of String(text).replace(/\r\n?/g, "\n").replace(/\n[ \t]/g, "").split("\n")) {
+    if (!raw.trim()) continue;
+    const colon = raw.search(/:(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+    if (colon < 0) continue;
+    const [name, ...params] = raw.slice(0, colon).split(";");
+    const p = {};
+    for (const kv of params) {
+      const i = kv.indexOf("=");
+      if (i > 0) p[kv.slice(0, i).toUpperCase()] = kv.slice(i + 1).replace(/^"|"$/g, "");
+    }
+    out.push({ name: name.toUpperCase(), params: p, value: raw.slice(colon + 1), raw });
+  }
+  return out;
+}
+var unescapeText = (s) => String(s).replace(/\\(n|N|,|;|\\)/g, (_, c) => c === "n" || c === "N" ? "\n" : c);
+var escapeText = (s) => String(s).replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+function fold(line) {
+  const out = [];
+  while (line.length > 74) {
+    out.push(line.slice(0, 74));
+    line = " " + line.slice(74);
+  }
+  out.push(line);
+  return out.join("\r\n");
+}
+function icsDate(v, params) {
+  const m = String(v).match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/);
+  if (!m) return null;
+  if (!m[4] || params.VALUE === "DATE") return { value: `${m[1]}-${m[2]}-${m[3]}`, allDay: true };
+  let d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  if (m[7]) d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+  return { value: `${ymd(d)}T${hm(d)}`, allDay: false };
+}
+var toIcsDate = (s, allDay) => allDay ? s.slice(0, 10).replace(/-/g, "") : s.replace(/[-:]/g, "").slice(0, 13) + "00";
+var KNOWN = /* @__PURE__ */ new Set(["UID", "SUMMARY", "DTSTART", "DTEND", "DURATION", "LOCATION", "DESCRIPTION", "RRULE", "DTSTAMP", "BEGIN", "END"]);
+function parseICS(text) {
+  const events2 = [];
+  let ev = null;
+  let depth = 0;
+  for (const l of lines(text)) {
+    if (l.name === "BEGIN" && l.value.toUpperCase() === "VEVENT") {
+      ev = { uid: "", title: "", start: "", end: "", allDay: false, location: "", notes: "", repeat: "", extra: [] };
+      depth = 0;
+      continue;
+    }
+    if (!ev) continue;
+    if (l.name === "BEGIN") {
+      depth++;
+      ev.extra.push(l.raw);
+      continue;
+    }
+    if (l.name === "END" && l.value.toUpperCase() !== "VEVENT") {
+      depth--;
+      ev.extra.push(l.raw);
+      continue;
+    }
+    if (l.name === "END") {
+      if (ev.start) events2.push(ev);
+      ev = null;
+      continue;
+    }
+    if (depth > 0) {
+      ev.extra.push(l.raw);
+      continue;
+    }
+    switch (l.name) {
+      case "UID":
+        ev.uid = l.value;
+        break;
+      case "SUMMARY":
+        ev.title = unescapeText(l.value);
+        break;
+      case "LOCATION":
+        ev.location = unescapeText(l.value);
+        break;
+      case "DESCRIPTION":
+        ev.notes = unescapeText(l.value);
+        break;
+      case "DTSTART": {
+        const d = icsDate(l.value, l.params);
+        if (d) {
+          ev.start = d.value;
+          ev.allDay = d.allDay;
+        }
+        break;
+      }
+      case "DTEND": {
+        const d = icsDate(l.value, l.params);
+        if (d) ev.end = d.value;
+        break;
+      }
+      case "DURATION":
+        ev.duration = l.value;
+        break;
+      case "RRULE": {
+        const f = l.value.match(/FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)/i);
+        ev.repeat = f ? f[1].toUpperCase() : "";
+        ev.rrule = l.value;
+        break;
+      }
+      default:
+        if (!KNOWN.has(l.name)) ev.extra.push(l.raw);
+    }
+  }
+  for (const e of events2) {
+    if (!e.uid) e.uid = newUid();
+    if (!e.end && e.duration) {
+      const m = e.duration.match(/P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?/);
+      if (m) {
+        const s = parseLocal(e.start);
+        const d = new Date(s.getTime() + ((+(m[1] || 0) * 7 + +(m[2] || 0)) * 24 * 60 + +(m[3] || 0) * 60 + +(m[4] || 0)) * 6e4);
+        e.end = e.allDay ? ymd(d) : `${ymd(d)}T${hm(d)}`;
+      }
+    }
+    if (!e.end) e.end = e.allDay ? ymd(addDays(parseLocal(e.start), 1)) : e.start;
+    delete e.duration;
+  }
+  return events2;
+}
+function toICS(events2) {
+  const now = /* @__PURE__ */ new Date();
+  const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
+  const out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//WOrS//Calendar 1.0//EN", "CALSCALE:GREGORIAN", "X-WR-CALNAME:WOrS"];
+  for (const e of events2) {
+    out.push("BEGIN:VEVENT", `UID:${e.uid}`, `DTSTAMP:${stamp}`);
+    out.push(e.allDay ? `DTSTART;VALUE=DATE:${toIcsDate(e.start, true)}` : `DTSTART:${toIcsDate(e.start)}`);
+    if (e.end) out.push(e.allDay ? `DTEND;VALUE=DATE:${toIcsDate(e.end, true)}` : `DTEND:${toIcsDate(e.end)}`);
+    out.push(fold(`SUMMARY:${escapeText(e.title || "(untitled)")}`));
+    if (e.location) out.push(fold(`LOCATION:${escapeText(e.location)}`));
+    if (e.notes) out.push(fold(`DESCRIPTION:${escapeText(e.notes)}`));
+    if (e.repeat) out.push(e.rrule && e.rrule.toUpperCase().includes(`FREQ=${e.repeat}`) ? `RRULE:${e.rrule}` : `RRULE:FREQ=${e.repeat}`);
+    for (const x of e.extra || []) out.push(x);
+    out.push("END:VEVENT");
+  }
+  out.push("END:VCALENDAR");
+  return out.join("\r\n") + "\r\n";
+}
+var newUid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}@wors`;
+function occurrences(events2, from, to) {
+  const out = [];
+  for (const ev of events2) {
+    const s0 = parseLocal(ev.start);
+    let e0 = parseLocal(ev.end || ev.start);
+    if (isNaN(s0)) continue;
+    if (isNaN(e0) || e0 < s0) e0 = s0;
+    const len = e0 - s0;
+    const rule = ev.repeat ? Object.fromEntries((ev.rrule || `FREQ=${ev.repeat}`).split(";").map((kv) => kv.split("=")).map(([k, v]) => [k.toUpperCase(), v])) : null;
+    const step = rule ? Math.max(1, +(rule.INTERVAL || 1)) : 0;
+    const count = rule && rule.COUNT ? +rule.COUNT : Infinity;
+    const until = rule && rule.UNTIL ? parseLocal(rule.UNTIL.replace(/^(\d{4})(\d{2})(\d{2}).*/, "$1-$2-$3T23:59")) : null;
+    for (let i = 0, n = 0; n < 2e3; i += step || 1, n++) {
+      if (i / (step || 1) >= count) break;
+      let s;
+      if (!rule) s = s0;
+      else if (ev.repeat === "DAILY") s = addDays(s0, i);
+      else if (ev.repeat === "WEEKLY") s = addDays(s0, 7 * i);
+      else if (ev.repeat === "MONTHLY") {
+        s = new Date(s0.getFullYear(), s0.getMonth() + i, s0.getDate(), s0.getHours(), s0.getMinutes());
+        if (s.getDate() !== s0.getDate()) {
+          if (!rule) break;
+          continue;
+        }
+      } else s = new Date(s0.getFullYear() + i, s0.getMonth(), s0.getDate(), s0.getHours(), s0.getMinutes());
+      if (until && s > until) break;
+      if (s >= to) break;
+      const e = new Date(s.getTime() + len);
+      if (e > from || len === 0 && s >= from) out.push({ ev, start: s, end: e });
+      if (!rule) break;
+    }
+  }
+  return out.sort((a, b) => b.ev.allDay - a.ev.allDay || a.start - b.start || String(a.ev.title).localeCompare(String(b.ev.title)));
+}
+function parseVCF(text) {
+  const cards = [];
+  let c = null;
+  for (const l of lines(text)) {
+    const name = l.name.replace(/^ITEM\d+\./, "");
+    if (name === "BEGIN" && l.value.toUpperCase() === "VCARD") {
+      c = { name: "", first: "", last: "", org: "", title: "", phones: [], emails: [], address: "", birthday: "", url: "", notes: "", extra: [] };
+      continue;
+    }
+    if (!c) continue;
+    if (name === "END") {
+      cards.push(c);
+      c = null;
+      continue;
+    }
+    const type = (l.params.TYPE || "").toLowerCase().split(",").filter((t) => !["internet", "pref", "voice"].includes(t))[0] || "";
+    switch (name) {
+      case "FN":
+        c.name = unescapeText(l.value);
+        break;
+      case "N": {
+        const [last = "", first = ""] = l.value.split(";").map(unescapeText);
+        c.last = last;
+        c.first = first;
+        break;
+      }
+      case "ORG":
+        c.org = unescapeText(l.value.split(";")[0]);
+        break;
+      case "TITLE":
+        c.title = unescapeText(l.value);
+        break;
+      case "TEL":
+        c.phones.push({ type, value: l.value.replace(/^tel:/i, "") });
+        break;
+      case "EMAIL":
+        c.emails.push({ type, value: l.value });
+        break;
+      case "ADR":
+        c.address = l.value.split(";").map(unescapeText).filter(Boolean).join(", ");
+        break;
+      case "BDAY":
+        c.birthday = normBday(l.value);
+        break;
+      case "URL":
+        c.url = l.value;
+        break;
+      case "NOTE":
+        c.notes = unescapeText(l.value);
+        break;
+      case "VERSION":
+      case "PRODID":
+      case "REV":
+        break;
+      default:
+        c.extra.push(l.raw);
+    }
+  }
+  for (const card of cards) if (!card.name) card.name = [card.first, card.last].filter(Boolean).join(" ") || card.org || card.emails[0]?.value || "(no name)";
+  return cards;
+}
+function normBday(v) {
+  const s = String(v).trim();
+  let m = s.match(/^(\d{4})-?(\d{2})-?(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^--(\d{2})-?(\d{2})/);
+  return m ? `--${m[1]}-${m[2]}` : "";
+}
+
+// apps/calendar/calendar.js
+sdk_default.applyTheme("calendar");
+var $ = (id) => document.getElementById(id);
+var h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k);
+  return el;
+};
+var DEFAULT = "/home/user/Calendar/calendar.ics";
+var CONTACTS = "/home/user/Contacts";
+var file = sdk_default.args.path ? norm(sdk_default.args.path) : DEFAULT;
+var events = [];
+var birthdays = [];
+var cursor = /* @__PURE__ */ new Date();
+cursor.setDate(1);
+var selected = ymd(/* @__PURE__ */ new Date());
+var view = "month";
+var editing = null;
+var lastSaved = "";
+sdk_default.onTrace((r) => {
+  if (r.path && r.path.startsWith("/fs")) $("status").textContent = `${r.method} ${r.path} -> ${r.status} ${r.statusText}`;
+});
+$("file").textContent = file;
+sdk_default.setTitle(file === DEFAULT ? "Calendar" : `Calendar: ${file.split("/").pop()}`).catch(() => {
+});
+var loads = 0;
+async function load() {
+  const mine = ++loads;
+  let found = [];
+  const bdays = [];
+  try {
+    const text = await fs.read(file);
+    lastSaved = text;
+    found = parseICS(text);
+  } catch (e) {
+    if (e.status !== 404) {
+      $("status").textContent = `${e.status || ""} ${e.message}`;
+    }
+  }
+  try {
+    for (const entry of await fs.list(CONTACTS)) {
+      if (!/\.vcf$/i.test(entry.name)) continue;
+      for (const c of parseVCF(await fs.read(`${CONTACTS}/${entry.name}`))) {
+        if (!c.birthday) continue;
+        const md = c.birthday.slice(-5);
+        const year = /^\d{4}/.test(c.birthday) ? +c.birthday.slice(0, 4) : 2e3;
+        bdays.push({ uid: `bday-${entry.name}`, title: `\u{1F382} ${c.name}`, start: `${year}-${md}`, end: ymd(addDays(parseLocal(`${year}-${md}`), 1)), allDay: true, repeat: "YEARLY", birthday: true, contact: `${CONTACTS}/${entry.name}` });
+      }
+    }
+  } catch {
+  }
+  if (mine !== loads) return;
+  events = found;
+  birthdays = bdays;
+  render();
+}
+async function save() {
+  const text = toICS(events);
+  try {
+    await fs.write(file, text, { parents: true });
+    lastSaved = text;
+  } catch (e) {
+    alert(`${e.status} ${e.statusText}: ${e.message}`);
+  }
+}
+var fmtTime = (d) => {
+  const hh = d.getHours();
+  return `${hh % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${hh < 12 ? "AM" : "PM"}`;
+};
+var fmtDay = (d) => `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}${d.getFullYear() !== (/* @__PURE__ */ new Date()).getFullYear() ? ", " + d.getFullYear() : ""}`;
+function when(o) {
+  if (o.ev.allDay) {
+    const days = Math.round((o.end - o.start) / 864e5);
+    return days > 1 ? `All day, ${days} days` : "All day";
+  }
+  return o.end > o.start ? `${fmtTime(o.start)} \u2013 ${fmtTime(o.end)}` : fmtTime(o.start);
+}
+var all = () => events.concat(birthdays);
+function render() {
+  $("month").textContent = view === "month" ? `${MONTHS[cursor.getMonth()]} ${cursor.getFullYear()}` : "Upcoming";
+  $("monthView").hidden = view !== "month";
+  $("agendaView").hidden = view !== "agenda";
+  $("vMonth").classList.toggle("active", view === "month");
+  $("vAgenda").classList.toggle("active", view === "agenda");
+  if (view === "month") renderMonth();
+  else renderAgenda();
+  renderSide();
+}
+function renderMonth() {
+  const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+  const start = addDays(first, -((first.getDay() + 6) % 7));
+  const end = addDays(start, 42);
+  const occ = occurrences(all(), start, end);
+  const today = ymd(/* @__PURE__ */ new Date());
+  $("dow").replaceChildren(...[1, 2, 3, 4, 5, 6, 0].map((d) => h("div", {}, DAYS[d].slice(0, 3))));
+  const cells = [];
+  for (let i = 0; i < 42; i++) {
+    const day = addDays(start, i);
+    const key = ymd(day);
+    const next = addDays(day, 1);
+    const todays = occ.filter((o) => o.start < next && (o.end > day || o.end - o.start === 0 && o.start >= day));
+    const max = 3;
+    cells.push(h(
+      "button",
+      {
+        type: "button",
+        class: `day${day.getMonth() !== cursor.getMonth() ? " other" : ""}${key === today ? " today" : ""}${key === selected ? " sel" : ""}`,
+        "data-date": key,
+        "aria-label": `${fmtDay(day)}, ${todays.length} event${todays.length === 1 ? "" : "s"}`,
+        onclick: () => {
+          selected = key;
+          editing = null;
+          render();
+        },
+        ondblclick: () => {
+          selected = key;
+          startNew();
+        }
+      },
+      h("span", { class: "n" }, String(day.getDate())),
+      todays.slice(0, max).map((o) => h(
+        "div",
+        { class: `chip${o.ev.allDay ? " all" : ""}${o.ev.birthday ? " bday" : ""}`, title: `${o.ev.title} (${when(o)})` },
+        o.ev.allDay ? o.ev.title : `${fmtTime(o.start).replace(":00", "").replace(" ", "").toLowerCase()} ${o.ev.title}`
+      )),
+      todays.length > max ? h("div", { class: "more" }, `+${todays.length - max} more`) : null
+    ));
+  }
+  $("grid").replaceChildren(...cells);
+}
+function eventCard(o) {
+  return h(
+    "div",
+    {
+      class: "ev",
+      tabindex: "0",
+      role: "button",
+      onclick: () => edit(o.ev),
+      onkeydown: (e) => {
+        if (e.key === "Enter") edit(o.ev);
+      }
+    },
+    h("div", { class: "t" }, when(o) + (o.ev.repeat ? ` \xB7 repeats ${o.ev.repeat.toLowerCase()}` : "")),
+    h("div", { class: "title" }, o.ev.title || "(untitled)"),
+    o.ev.location ? h("div", { class: "loc" }, "\u{1F4CD} " + o.ev.location) : null
+  );
+}
+function renderAgenda() {
+  const from = parseLocal(ymd(/* @__PURE__ */ new Date()));
+  const occ = occurrences(all(), from, addDays(from, 60));
+  const box = $("agendaView");
+  box.replaceChildren();
+  if (!occ.length) {
+    box.append(h("p", { class: "empty" }, "Nothing in the next 60 days. Either you are very free or very disorganised. Both are valid."));
+    return;
+  }
+  let last = "";
+  for (const o of occ) {
+    const day = o.start < from ? from : o.start;
+    const key = ymd(day);
+    if (key !== last) {
+      box.append(h("h3", {}, key === ymd(from) ? `Today \xB7 ${fmtDay(day)}` : fmtDay(day)));
+      last = key;
+    }
+    box.append(eventCard(o));
+  }
+}
+function renderSide() {
+  const side = $("side");
+  if (editing) return renderForm(side);
+  const day = parseLocal(selected);
+  const occ = occurrences(all(), day, addDays(day, 1));
+  side.replaceChildren(
+    h("h2", {}, fmtDay(day)),
+    ...occ.length ? occ.map(eventCard) : [h("p", { class: "empty" }, "No events. A rare and beautiful thing.")],
+    h("div", { class: "buttons" }, h("button", { type: "button", class: "primary", onclick: startNew }, "+ New event"))
+  );
+}
+function startNew() {
+  const now = /* @__PURE__ */ new Date();
+  const hour = Math.min(22, now.getHours() + 1);
+  editing = { uid: newUid(), title: "", start: `${selected}T${String(hour).padStart(2, "0")}:00`, end: `${selected}T${String(hour + 1).padStart(2, "0")}:00`, allDay: false, location: "", notes: "", repeat: "", extra: [], isNew: true };
+  render();
+  setTimeout(() => document.querySelector('#side input[name="title"]')?.focus(), 0);
+}
+function edit(ev) {
+  if (ev.birthday) {
+    sdk_default.run("contacts", { path: ev.contact });
+    return;
+  }
+  editing = { ...ev };
+  render();
+}
+function renderForm(side) {
+  const e = editing;
+  const sd = e.start.slice(0, 10);
+  const st = e.start.slice(11, 16) || "09:00";
+  const ed = e.allDay ? ymd(addDays(parseLocal(e.end || e.start), -1)) : (e.end || e.start).slice(0, 10);
+  const et = (e.end || "").slice(11, 16) || st;
+  const input = (name, attrs = {}) => h("input", { name, ...attrs });
+  const form = h(
+    "form",
+    { "aria-label": "Event" },
+    h("label", {}, "Title", input("title", { value: e.title, placeholder: "Lunch with the kernel", required: true })),
+    h("label", { class: "check" }, input("allDay", { type: "checkbox", checked: !!e.allDay }), "All day"),
+    h(
+      "div",
+      { class: "row" },
+      h("label", {}, "Starts", input("sd", { type: "date", value: sd, required: true })),
+      h("label", { class: "time" }, "at", input("st", { type: "time", value: st }))
+    ),
+    h(
+      "div",
+      { class: "row" },
+      h("label", {}, "Ends", input("ed", { type: "date", value: ed < sd ? sd : ed })),
+      h("label", { class: "time" }, "at", input("et", { type: "time", value: et }))
+    ),
+    h("label", {}, "Repeats", h(
+      "select",
+      { name: "repeat" },
+      ...[["", "Never"], ["DAILY", "Every day"], ["WEEKLY", "Every week"], ["MONTHLY", "Every month"], ["YEARLY", "Every year"]].map(([v, t]) => h("option", { value: v, selected: (e.repeat || "") === v }, t))
+    )),
+    h("label", {}, "Location", input("location", { value: e.location || "", placeholder: "Optional" })),
+    h("label", {}, "Notes", h("textarea", { name: "notes" }, e.notes || "")),
+    h(
+      "div",
+      { class: "buttons" },
+      h("button", { type: "submit", class: "primary" }, e.isNew ? "Add" : "Save"),
+      h("button", { type: "button", onclick: () => {
+        editing = null;
+        render();
+      } }, "Cancel"),
+      e.isNew ? null : h("button", { type: "button", class: "danger", onclick: remove }, "Delete")
+    )
+  );
+  const syncTimes = () => form.querySelectorAll(".time").forEach((l) => {
+    l.hidden = form.allDay.checked;
+  });
+  form.allDay.addEventListener("change", syncTimes);
+  syncTimes();
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = form.elements;
+    const allDay = f.allDay.checked;
+    let start = allDay ? f.sd.value : `${f.sd.value}T${f.st.value || "09:00"}`;
+    let endDate = f.ed.value || f.sd.value;
+    if (endDate < f.sd.value) endDate = f.sd.value;
+    let end = allDay ? ymd(addDays(parseLocal(endDate), 1)) : `${endDate}T${f.et.value || f.st.value || "10:00"}`;
+    if (!allDay && end < start) end = start;
+    const updated = { ...e, title: f.title.value.trim() || "(untitled)", allDay, start, end, repeat: f.repeat.value, location: f.location.value.trim(), notes: f.notes.value };
+    if (updated.repeat !== e.repeat) delete updated.rrule;
+    delete updated.isNew;
+    const i = events.findIndex((x) => x.uid === e.uid);
+    if (i >= 0) events[i] = updated;
+    else events.push(updated);
+    selected = start.slice(0, 10);
+    const d = parseLocal(selected);
+    cursor = new Date(d.getFullYear(), d.getMonth(), 1);
+    editing = null;
+    render();
+    await save();
+  });
+  side.replaceChildren(h("h2", {}, e.isNew ? "New event" : "Edit event"), form);
+}
+async function remove() {
+  const e = editing;
+  if (!confirm(`Delete "${e.title}"${e.repeat ? " and every repeat of it" : ""}?`)) return;
+  events = events.filter((x) => x.uid !== e.uid);
+  editing = null;
+  render();
+  await save();
+}
+var move = (n) => {
+  cursor = new Date(cursor.getFullYear(), cursor.getMonth() + n, 1);
+  render();
+};
+$("prev").onclick = () => move(-1);
+$("next").onclick = () => move(1);
+$("today").onclick = () => {
+  const t = /* @__PURE__ */ new Date();
+  cursor = new Date(t.getFullYear(), t.getMonth(), 1);
+  selected = ymd(t);
+  editing = null;
+  render();
+};
+$("new").onclick = startNew;
+$("vMonth").onclick = () => {
+  view = "month";
+  render();
+};
+$("vAgenda").onclick = () => {
+  view = "agenda";
+  render();
+};
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, textarea, select")) return;
+  if (e.key === "ArrowLeft" && view === "month") move(-1);
+  else if (e.key === "ArrowRight" && view === "month") move(1);
+  else if (e.key === "n" || e.key === "N") {
+    e.preventDefault();
+    startNew();
+  } else if (e.key === "t") $("today").click();
+  else if (e.key === "Escape" && editing) {
+    editing = null;
+    render();
+  }
+});
+sdk_default.on((m) => {
+  if (m.type !== "fs-change" || m.machine !== sdk_default.machine) return;
+  const paths = [m.path, m.to].filter(Boolean);
+  if (paths.some((p) => p === file || p.startsWith(CONTACTS))) {
+    fs.read(file).catch(() => "").then((t) => {
+      if (t !== lastSaved || paths.some((p) => p.startsWith(CONTACTS))) load();
+    });
+  }
+});
+await load();
+
+})().catch(error => console.error('WOrS application failed', error));

@@ -934,7 +934,8 @@ function onKernelMessage(msg) {
     }
     case 'fs-change': {
       const paths = [msg.path, msg.to].filter(Boolean);
-      if (paths.some((p) => p === '/apps' || p.startsWith('/apps/') || p === '/')) refreshApps();
+      // .wapp files only: installing an app writes hundreds of files into /apps/<name>/.
+      if (paths.some((p) => p === '/apps' || /^\/apps\/[^/]+\.wapp$/.test(p) || p === '/')) refreshApps();
       if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + '/') || DESKTOP_DIR.startsWith(p + '/'))) refreshDesktopFiles();
       if (paths.includes('/etc/user.css')) loadCss('wors-user-css', '/etc/user.css');
       if (paths.includes('/etc/kernel.css')) loadCss('wors-kernel-css', '/etc/kernel.css');

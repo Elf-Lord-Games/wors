@@ -13,7 +13,7 @@ for (const name of [
   'performance', 'console', 'URL', 'URLSearchParams', 'Blob', 'File', 'FormData', 'Headers',
   'Request', 'Response', 'TextEncoder', 'TextDecoder', 'Event', 'CustomEvent', 'MouseEvent', 'KeyboardEvent',
   'DOMParser', 'CompressionStream', 'DecompressionStream', 'ReadableStream', 'WritableStream',
-  'AbortController', 'Image', 'FileReader',
+  'AbortController', 'Image', 'FileReader', 'Intl',
 ]) if (name in window) bindings[name] = window[name];
 for (const name of [
   'fetch', 'getComputedStyle', 'getSelection', 'alert', 'confirm', 'prompt', 'open',

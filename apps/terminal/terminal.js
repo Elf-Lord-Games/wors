@@ -3,6 +3,8 @@
 import W, { fs, proc, req, norm, VERSION } from '../../os/sdk.js';
 import * as gh from '../../os/gh.js';
 import { runARM } from '../../os/arm/run.js';
+import { INSTALLABLE } from '../store/installable.js';
+import { install as installApp, slugOf, sourceId } from '../store/install.js';
 
 W.applyTheme('terminal');
 
@@ -299,7 +301,8 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a> <b>   cp <a> <b>
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
-Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
+Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   notify <title> [body]
+Apps       store   store ls   store install <app>   uninstall <app>   (store install downloads it to /apps/<app>/)
 ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
            ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
            Pipes, redirects and Ctrl+C work.
@@ -665,7 +668,26 @@ const COMMANDS = {
     const list = await W.walk(P(dir), { includeDirs: true });
     return list.filter((f) => !re || re.test(f.path.split('/').pop())).map((f) => f.path).join('\n');
   },
-  async store() { await W.run('store'); return 'Opened App Store.'; },
+  async store([sub, ...rest]) {
+    if (!sub) { await W.run('store'); return 'Opened App Store.'; }
+    const installed = new Set();
+    for (const e of await fs.list('/apps').catch(() => [])) if (e.name.endsWith('.wapp')) installed.add(e.name.slice(0, -5));
+    if (sub === 'ls' || sub === 'list') {
+      return INSTALLABLE.map((a) => `${installed.has(slugOf(a)) ? '✓' : ' '} ${pad(slugOf(a), 14)} ${pad(a.size || '', 9)} ${pad(a.license, 11)} ${a.name}: ${a.desc.split('. ')[0].replace(/\.$/, '')}`).join('\n')
+        + '\n\nstore install <app> downloads one into /apps/<app>/. The App Store also has websites; type `store` to browse.';
+    }
+    if (sub === 'install') {
+      const want = rest.join(' ').toLowerCase();
+      if (!want) throw new Error('usage: store install <app>   (store ls lists them)');
+      const app = INSTALLABLE.find((a) => slugOf(a) === want || a.name.toLowerCase() === want);
+      if (!app) throw Object.assign(new Error(`${want}: no such app in the store (store ls lists them)`), { status: 404, statusText: 'Not Found' });
+      const bundled = !/--wapp-mode:\s*shared/.test(await fs.read('/etc/kernel.css').catch(() => ''));
+      const line = print(`${app.name}: asking for the file list of ${sourceId(app.install)}…`, 'term-dim');
+      const p = await installApp(app, { bundled, onProgress: (x) => { line.textContent = `${app.name}: ${x.done}/${x.total} files, ${W.fmtBytes(x.bytes)} of ${W.fmtBytes(x.totalBytes)} (via ${x.via})`; } });
+      return `Installed ${app.name} (${app.license}) -> ${p}. Run it with: open ${slugOf(app)}`;
+    }
+    throw new Error('usage: store [ls | install <app>]');
+  },
 
   /* ---- developing WOrS in WOrS (docs/self-hosting.md) ---- */
 

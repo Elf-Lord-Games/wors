@@ -66,7 +66,7 @@ function toHttpError(e) {
 const str = (description) => ({ type: 'string', description });
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
 const PATH = str('Absolute WOrS path. ~ means /home/user.');
-const APPS = ['terminal', 'files', 'notepad', 'code', 'browser', 'taskmgr', 'settings', 'photos', 'media', 'store', 'assistant'];
+const APPS = ['terminal', 'files', 'notepad', 'code', 'browser', 'taskmgr', 'settings', 'photos', 'media', 'store', 'assistant', 'calendar', 'clock', 'weather', 'contacts'];
 
 const TOOLS = [
   { name: 'list_directory', description: 'List a directory (GET fs/<path>). Returns one line per entry: type, size, name.', input_schema: object({ path: PATH }) },
@@ -324,7 +324,7 @@ The filesystem:
 Syscalls (paths are relative to WOrS):
 GET/HEAD/PUT/DELETE/MKCOL/MOVE/COPY fs/<path>; GET sys/proc, POST sys/proc {name, entry, args}, DELETE sys/proc/<pid>; GET sys/time, sys/uname, sys/meminfo, sys/dmesg, sys/machines; POST sys/notify {title, body} shows a notification; GET sys/update answers 426 Upgrade Required if a newer WOrS exists, POST sys/update (sudo) installs it; POST sys/panic panics the kernel; POST sys/reset (sudo) is a factory reset; GET dev/null, dev/zero, dev/random.
 
-System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store. Notepad and code take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch update gh code hack, with pipes, > and >>.
+System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts. Notepad and code take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch update gh code hack, with pipes, > and >>.
 
 Some tools ask the user before they run: deleting, killing processes, replacing files, moving over files, sudo, syscalls other than GET and HEAD, Terminal commands that change things, and power. You don't need to ask in chat first; the confirmation card does that. If a result is 403 Forbidden because the user declined, don't try the same thing another way. Ask what they want instead.
 

@@ -154,7 +154,7 @@ async function exit() {
   if (pid) await proc.kill(pid, "TERM").catch(() => {
   });
 }
-var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf)$/i;
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
 async function launch(wappPath, extra = {}) {
   const w = await fs.readJson(wappPath);
   return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
@@ -170,7 +170,11 @@ var SYSTEM = {
   photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
   media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
   store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
-  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" }
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" },
+  calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
+  clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
+  weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -186,6 +190,8 @@ function handlersFor(p) {
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
+  if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
   if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);

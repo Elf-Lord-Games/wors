@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Calendar</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    [hidden] { display: none !important; }
+    #month { font-size: 16px; font-weight: 600; margin: 0 6px; min-width: 150px; }
+    #file { font-family: var(--wors-mono); font-size: 12px; }
+    .view button.active { background: var(--wors-accent); color: var(--wors-accent-fg); border-color: transparent; }
+    .main { flex: 1; display: flex; min-height: 0; }
+    .cal { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 8px; gap: 4px; }
+    .dow, .grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+    .dow div { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--wors-muted); padding: 2px 6px; }
+    .grid { flex: 1; min-height: 0; grid-auto-rows: minmax(0, 1fr); }
+    .day { border: 1px solid var(--wors-border); border-radius: 8px; padding: 4px; background: var(--wors-surface-2); min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 2px; cursor: pointer; text-align: left; font: inherit; color: inherit; }
+    .day:hover { border-color: color-mix(in srgb, var(--wors-accent) 60%, transparent); }
+    .day.other { opacity: .45; }
+    .day.sel { outline: 2px solid var(--wors-accent); outline-offset: -1px; }
+    .day .n { font-size: 12px; font-weight: 600; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; flex: none; }
+    .day.today .n { background: var(--wors-accent); color: var(--wors-accent-fg); }
+    .chip { font-size: 11px; line-height: 1.35; padding: 0 5px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: color-mix(in srgb, var(--wors-accent) 28%, transparent); }
+    .chip.all { background: var(--wors-accent); color: var(--wors-accent-fg); }
+    .chip.bday { background: color-mix(in srgb, #ff7ad9 35%, transparent); }
+    .more { font-size: 10.5px; color: var(--wors-muted); padding-left: 4px; }
+    .side { width: 300px; flex: none; border-left: 1px solid var(--wors-border); overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .side h2 { margin: 0; font-size: 15px; }
+    .ev { border: 1px solid var(--wors-border); border-radius: 8px; padding: 8px 10px; cursor: pointer; background: var(--wors-surface-2); }
+    .ev:hover { border-color: var(--wors-accent); }
+    .ev .t { font-size: 12px; color: var(--wors-muted); }
+    .ev .title { font-weight: 600; margin: 2px 0; overflow-wrap: anywhere; }
+    .ev .loc { font-size: 12px; color: var(--wors-muted); overflow-wrap: anywhere; }
+    form { display: flex; flex-direction: column; gap: 8px; }
+    form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--wors-muted); }
+    form .row { display: flex; gap: 6px; }
+    form .row > * { flex: 1; min-width: 0; }
+    form label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--wors-fg); font-size: 13px; }
+    form textarea { min-height: 60px; resize: vertical; }
+    .buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+    .agenda { flex: 1; overflow: auto; padding: 8px 14px; }
+    .agenda h3 { font-size: 13px; color: var(--wors-muted); margin: 14px 0 6px; font-weight: 600; }
+    .agenda .ev { margin-bottom: 6px; }
+    .empty { color: var(--wors-muted); font-size: 13px; }
+    @media (max-width: 720px) {
+      .main { flex-direction: column; overflow: auto; }
+      .cal { flex: none; height: 62vh; min-height: 300px; }
+      .side { width: auto; border-left: 0; border-top: 1px solid var(--wors-border); overflow: visible; }
+      .chip { font-size: 0; height: 6px; padding: 0; border-radius: 3px; }
+      .more { display: none; }
+      #month { min-width: 0; font-size: 14px; }
+      #file, .toolbar .hide-narrow { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button id="prev" title="Previous month" aria-label="Previous month">◀</button>
+    <button id="today">Today</button>
+    <button id="next" title="Next month" aria-label="Next month">▶</button>
+    <span id="month" aria-live="polite"></span>
+    <span class="grow"></span>
+    <span class="view"><button id="vMonth" class="active">Month</button> <button id="vAgenda">Agenda</button></span>
+    <button id="new" class="primary" title="New event (N)">+ Event</button>
+  </div>
+  <div class="main">
+    <div class="cal" id="monthView">
+      <div class="dow" id="dow"></div>
+      <div class="grid" id="grid"></div>
+    </div>
+    <div class="agenda" id="agendaView" hidden></div>
+    <aside class="side" id="side" aria-label="Day"></aside>
+  </div>
+  <div class="statusbar"><span id="status">Ready.</span> <span class="muted">·</span> <span id="file" class="muted"></span></div>
+  <script type="application/wors" src="../../runtime/dist/apps-calendar-0.js" data-source="calendar.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

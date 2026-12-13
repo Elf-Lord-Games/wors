@@ -1,0 +1,1008 @@
+(async () => {
+// os/sdk.js
+var VERSION = "0.5.0";
+var base = new URL("../", globalThis.__worsSdkURL).href;
+var qs = new URLSearchParams(location.search);
+var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
+var pid = parseInt(qs.get("pid") || "0", 10) || null;
+var args = {};
+try {
+  args = JSON.parse(qs.get("args") || "{}");
+} catch {
+  args = {};
+}
+var prefix = base + (machine === "main" ? "" : `vm/${machine}/`);
+var enc = (p) => p.split("/").map(encodeURIComponent).join("/");
+var traceListeners = /* @__PURE__ */ new Set();
+function onTrace(fn) {
+  traceListeners.add(fn);
+  return () => traceListeners.delete(fn);
+}
+var sudoNext = false;
+function sudo(on2 = true) {
+  sudoNext = on2;
+}
+var SysError = class extends Error {
+  constructor(r, message) {
+    super(message);
+    this.status = r.status;
+    this.statusText = r.statusText;
+    this.response = r;
+  }
+};
+async function req(method, path, { body, headers = {} } = {}) {
+  const h2 = { ...headers };
+  let b = body;
+  if (b !== void 0 && b !== null && typeof b === "object" && !(b instanceof Blob) && !(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b) && !(b instanceof FormData)) {
+    b = JSON.stringify(b);
+    h2["Content-Type"] = h2["Content-Type"] || "application/json";
+  }
+  if (sudoNext) h2["X-WOrS-Sudo"] = "please";
+  const url = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
+  const t0 = performance.now();
+  let res;
+  try {
+    res = await fetch(url, { method, body: b, headers: h2, cache: "no-store" });
+  } catch (e) {
+    const r2 = { status: 0, statusText: "Network Error", ok: false, method, url, ms: performance.now() - t0, error: e };
+    traceListeners.forEach((fn) => fn(r2));
+    throw new SysError(r2, `${method} ${url}: ${e.message}`);
+  }
+  const blob = await res.blob();
+  const r = {
+    status: res.status,
+    statusText: res.statusText,
+    ok: res.ok,
+    method,
+    url,
+    path: url.startsWith(prefix) ? "/" + url.slice(prefix.length) : url,
+    ms: performance.now() - t0,
+    headers: res.headers,
+    blob,
+    text: () => blob.text(),
+    json: async () => JSON.parse(await blob.text())
+  };
+  traceListeners.forEach((fn) => fn(r));
+  return r;
+}
+async function errorMessage(r) {
+  try {
+    const j = await r.json();
+    if (j && j.error) return j.error;
+  } catch {
+  }
+  return `${r.status} ${r.statusText}`;
+}
+async function must(promise) {
+  const r = await promise;
+  if (!r.ok) throw new SysError(r, await errorMessage(r));
+  return r;
+}
+var fs = {
+  url: (p) => prefix + "fs" + enc(norm(p)),
+  async stat(p) {
+    const r = await req("HEAD", "fs" + enc(norm(p)));
+    if (!r.ok) return null;
+    return { type: r.headers.get("X-WOrS-Type") || "file", size: +(r.headers.get("Content-Length") || 0), mtime: r.headers.get("Last-Modified") };
+  },
+  async list(p) {
+    return (await must(req("GET", "fs" + enc(norm(p)), { headers: { Accept: "application/json" } }))).json();
+  },
+  async read(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).text();
+  },
+  async readBlob(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).blob;
+  },
+  async readJson(p) {
+    return JSON.parse(await fs.read(p));
+  },
+  async write(p, data, { parents = false } = {}) {
+    const headers = {};
+    if (parents) headers["X-WOrS-Parents"] = "1";
+    if (typeof data === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
+    return must(req("PUT", "fs" + enc(norm(p)), { body: data instanceof Blob || typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data, null, 2), headers }));
+  },
+  async mkdir(p, { parents = false } = {}) {
+    return must(req("MKCOL", "fs" + enc(norm(p)), { headers: parents ? { "X-WOrS-Parents": "1" } : {} }));
+  },
+  async rm(p, { recursive = false } = {}) {
+    return must(req("DELETE", "fs" + enc(norm(p)), { headers: recursive ? { Depth: "infinity" } : {} }));
+  },
+  async move(from, to) {
+    return must(req("MOVE", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async copy(from, to) {
+    return must(req("COPY", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async exists(p) {
+    return !!await fs.stat(p);
+  }
+};
+function norm(p, cwd = "/") {
+  const parts = [];
+  const full = (p || "").startsWith("/") ? p : cwd + "/" + (p || "");
+  for (const s of full.replace(/^~(?=\/|$)/, "/home/user").split("/")) {
+    if (!s || s === ".") continue;
+    if (s === "..") parts.pop();
+    else parts.push(s);
+  }
+  return "/" + parts.join("/");
+}
+var proc = {
+  async list() {
+    return (await must(req("GET", "sys/proc"))).json();
+  },
+  async get(p) {
+    return (await must(req("GET", `sys/proc/${p}`))).json();
+  },
+  async spawn(spec) {
+    return (await must(req("POST", "sys/proc", { body: { ppid: pid || 1, ...spec } }))).json();
+  },
+  async kill(p, signal = "TERM") {
+    return (await must(req("DELETE", `sys/proc/${p}?signal=${encodeURIComponent(signal)}`))).json();
+  },
+  async update(p, patch) {
+    return (await must(req("PATCH", `sys/proc/${p}`, { body: patch }))).json();
+  }
+};
+async function setTitle(title) {
+  if (pid) await proc.update(pid, { title });
+  document.title = title;
+}
+async function exit() {
+  if (pid) await proc.kill(pid, "TERM").catch(() => {
+  });
+}
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
+async function launch(wappPath, extra = {}) {
+  const w = await fs.readJson(wappPath);
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+}
+var SYSTEM = {
+  terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
+  files: { name: "Files", icon: "\u{1F4C1}", entry: "apps/files/index.html" },
+  notepad: { name: "Notepad", icon: "\u{1F4DD}", entry: "apps/notepad/index.html" },
+  code: { name: "Code", icon: "\u{1F9D1}\u200D\u{1F4BB}", entry: "apps/code/index.html" },
+  browser: { name: "Browser", icon: "\u{1F310}", entry: "apps/browser/index.html" },
+  taskmgr: { name: "Task Manager", icon: "\u{1F4CA}", entry: "apps/taskmgr/index.html" },
+  settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
+  photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
+  media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" },
+  calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
+  clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
+  weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
+};
+function run(app, a = {}) {
+  const s = SYSTEM[app];
+  if (!s) throw new Error(`no such system app: ${app}`);
+  return proc.spawn({ ...s, title: s.name, args: a });
+}
+var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+var CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
+var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
+function handlersFor(p) {
+  const list = [];
+  if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
+  if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
+  if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
+  if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
+  if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
+  if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
+  if (TEXT_EXT.test(p) || !list.length) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (TEXT_EXT.test(p) && !list.some(([n]) => n === "Code")) list.push(["Code", () => run("code", { path: p })]);
+  return list;
+}
+var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+async function open(target) {
+  if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
+  const p = norm(target);
+  const st = await fs.stat(p);
+  if (!st) throw new Error(`404: ${p}: no such file or directory`);
+  if (st.type === "dir") return run("files", { path: p });
+  if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
+    const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
+    if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+  }
+  return handlersFor(p)[0][1]();
+}
+async function notify(title, body = "", icon = "\u{1F514}") {
+  return req("POST", "sys/notify", { body: { title, body, icon } });
+}
+var TRASH = "/home/user/.Trash";
+var TRASH_INFO = `${TRASH}/.trashinfo.json`;
+async function trashInfo() {
+  try {
+    return await fs.readJson(TRASH_INFO);
+  } catch {
+    return {};
+  }
+}
+async function trash(p) {
+  p = norm(p);
+  if (p === TRASH || p.startsWith(TRASH + "/")) return fs.rm(p, { recursive: true });
+  if (!await fs.exists(TRASH)) await fs.mkdir(TRASH, { parents: true });
+  const base_ = p.split("/").pop();
+  let name = base_;
+  for (let i = 2; await fs.exists(`${TRASH}/${name}`); i++) name = `${base_} (${i})`;
+  await fs.move(p, `${TRASH}/${name}`);
+  const info = await trashInfo();
+  info[name] = { from: p, deleted: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return name;
+}
+async function restoreFromTrash(name) {
+  const info = await trashInfo();
+  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const parent = to.slice(0, to.lastIndexOf("/")) || "/";
+  if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
+  await fs.move(`${TRASH}/${name}`, to);
+  delete info[name];
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return to;
+}
+async function emptyTrash() {
+  for (const e of await fs.list(TRASH).catch(() => [])) await fs.rm(`${TRASH}/${e.name}`, { recursive: true });
+}
+async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = false } = {}) {
+  const out = [];
+  async function go(d, depth) {
+    let list;
+    try {
+      list = await fs.list(d);
+    } catch {
+      return;
+    }
+    for (const e of list) {
+      if (skipHidden && e.name.startsWith(".")) continue;
+      const p = d === "/" ? "/" + e.name : `${d}/${e.name}`;
+      if (e.type === "dir") {
+        if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
+        if (depth < maxDepth) await go(p, depth + 1);
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+    }
+  }
+  await go(norm(dir), 0);
+  return out;
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+var handlers = /* @__PURE__ */ new Set();
+function on(fn) {
+  handlers.add(fn);
+  return () => handlers.delete(fn);
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const msg = e.data;
+    if (!msg || !msg.wors) return;
+    handlers.forEach((fn) => fn(msg));
+  });
+  navigator.serviceWorker.startMessages();
+}
+function applyTheme(appName) {
+  if (appName) document.body.dataset.app = appName;
+  document.body.classList.add("wors-app");
+  let link = document.getElementById("wors-user-css");
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.id = "wors-user-css";
+    document.head.appendChild(link);
+  }
+  const reload = () => {
+    link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
+  };
+  reload();
+  on((m) => {
+    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+  });
+  on((m) => {
+    if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
+  });
+  forwardHotkeys();
+}
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do {
+    n /= 1024;
+    i++;
+  } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
+}
+var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+async function unzip(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 101010256) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("not a zip file");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const out = [];
+  const td = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
+    const method = dv.getUint16(off + 10, true);
+    const csize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const local = dv.getUint32(off + 42, true);
+    const name = td.decode(buf.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/")) continue;
+    const lNameLen = dv.getUint16(local + 26, true);
+    const lExtraLen = dv.getUint16(local + 28, true);
+    const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    out.push({ name, blob: new Blob([bytes]) });
+  }
+  return out;
+}
+var CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 4294967295;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+  return (c ^ 4294967295) >>> 0;
+}
+async function zip(files) {
+  const te = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const crc = crc32(data);
+    let comp = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    let method = 8;
+    if (comp.length >= data.length) {
+      comp = data;
+      method = 0;
+    }
+    const name = te.encode(f.name);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 67324752, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 2048, true);
+    lh.setUint16(8, method, true);
+    lh.setUint16(10, 0, true);
+    lh.setUint16(12, 33, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true);
+    lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, comp);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 33639248, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 2048, true);
+    ch.setUint16(10, method, true);
+    ch.setUint16(12, 0, true);
+    ch.setUint16(14, 33, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, comp.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 101010256, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+function hotkeyName(e) {
+  if (e.ctrlKey && e.code === "Space") return "launcher";
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant" }[e.code] || null;
+}
+function forwardHotkeys() {
+  if (window.parent === window) return;
+  document.addEventListener("keydown", (e) => {
+    const name = hotkeyName(e);
+    if (!name) return;
+    try {
+      if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } catch {
+    }
+  }, true);
+}
+async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true } = {}) {
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const names = files.map((f) => f.name.replace(/^\/+/, ""));
+  const tops = new Set(names.map((n) => n.split("/")[0]));
+  let strip = "";
+  if (tops.size === 1 && names.every((n) => n.includes("/"))) strip = [...tops][0] + "/";
+  const rel = files.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
+  const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
+  if (!index) throw new Error("no index.html found: a web app needs one");
+  const root = `/apps/${slug}`;
+  if (await fs.exists(root)) await fs.rm(root, { recursive: true });
+  for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
+  const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
+  const wapp = {
+    name: appName,
+    icon,
+    entry: `fs:${root}/${index.path}`,
+    bundled,
+    size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
+    installed: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } = {}) {
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const wapp = { name: appName, icon, entry: url, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
+function ask(message, value = "") {
+  return new Promise((resolve) => {
+    if (!document.getElementById("wors-ask-style")) {
+      const style = document.createElement("style");
+      style.id = "wors-ask-style";
+      style.textContent = `
+:where(.wors-ask) { border: 1px solid rgba(255,255,255,.15); border-radius: 12px; padding: 18px; min-width: min(380px, 90vw);
+  background: #1e1f33; color: #e8e8f0; font: 14px system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+:where(.wors-ask)::backdrop { background: rgba(0,0,0,.35); }
+:where(.wors-ask-message) { display: block; white-space: pre-line; margin-bottom: 10px; }
+:where(.wors-ask-input) { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2);
+  background: #12131f; color: inherit; font: inherit; }
+:where(.wors-ask-buttons) { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+:where(.wors-ask button) { padding: 6px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: #2b2d48; color: inherit; font: inherit; cursor: pointer; }
+:where(.wors-ask .wors-ask-ok) { background: #6c5ce7; border-color: #6c5ce7; color: #fff; }`;
+      document.head.append(style);
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "wors-ask";
+    dialog.innerHTML = '<form method="dialog"><label><span class="wors-ask-message"></span><input class="wors-ask-input" spellcheck="false"></label><div class="wors-ask-buttons"><button type="button" class="wors-ask-cancel">Cancel</button><button value="ok" class="wors-ask-ok">OK</button></div></form>';
+    dialog.querySelector(".wors-ask-message").textContent = message;
+    const input = dialog.querySelector(".wors-ask-input");
+    input.value = value;
+    dialog.querySelector(".wors-ask-cancel").addEventListener("click", () => dialog.close("cancel"));
+    dialog.addEventListener("close", () => {
+      const ok = dialog.returnValue === "ok";
+      dialog.remove();
+      resolve(ok ? input.value : null);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    input.select();
+  });
+}
+var WOrS = {
+  VERSION,
+  base,
+  machine,
+  pid,
+  args,
+  prefix,
+  req,
+  fs,
+  proc,
+  norm,
+  run,
+  open,
+  launch,
+  handlersFor,
+  on,
+  onTrace,
+  sudo,
+  setTitle,
+  exit,
+  applyTheme,
+  fmtBytes,
+  esc,
+  unzip,
+  zip,
+  installFiles,
+  installUrl,
+  SysError,
+  enc,
+  notify,
+  trash,
+  restoreFromTrash,
+  emptyTrash,
+  TRASH,
+  walk,
+  download,
+  hotkeyName,
+  IMAGE_EXT,
+  MEDIA_EXT,
+  CODE_EXT,
+  update,
+  ask
+};
+globalThis.WOrS = WOrS;
+var sdk_default = WOrS;
+
+// apps/calendar/ics.js
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+function lines(text) {
+  const out = [];
+  for (const raw of String(text).replace(/\r\n?/g, "\n").replace(/\n[ \t]/g, "").split("\n")) {
+    if (!raw.trim()) continue;
+    const colon = raw.search(/:(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+    if (colon < 0) continue;
+    const [name, ...params] = raw.slice(0, colon).split(";");
+    const p = {};
+    for (const kv of params) {
+      const i = kv.indexOf("=");
+      if (i > 0) p[kv.slice(0, i).toUpperCase()] = kv.slice(i + 1).replace(/^"|"$/g, "");
+    }
+    out.push({ name: name.toUpperCase(), params: p, value: raw.slice(colon + 1), raw });
+  }
+  return out;
+}
+var unescapeText = (s) => String(s).replace(/\\(n|N|,|;|\\)/g, (_, c) => c === "n" || c === "N" ? "\n" : c);
+var escapeText = (s) => String(s).replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+function fold(line) {
+  const out = [];
+  while (line.length > 74) {
+    out.push(line.slice(0, 74));
+    line = " " + line.slice(74);
+  }
+  out.push(line);
+  return out.join("\r\n");
+}
+function parseVCF(text) {
+  const cards = [];
+  let c = null;
+  for (const l of lines(text)) {
+    const name = l.name.replace(/^ITEM\d+\./, "");
+    if (name === "BEGIN" && l.value.toUpperCase() === "VCARD") {
+      c = { name: "", first: "", last: "", org: "", title: "", phones: [], emails: [], address: "", birthday: "", url: "", notes: "", extra: [] };
+      continue;
+    }
+    if (!c) continue;
+    if (name === "END") {
+      cards.push(c);
+      c = null;
+      continue;
+    }
+    const type = (l.params.TYPE || "").toLowerCase().split(",").filter((t) => !["internet", "pref", "voice"].includes(t))[0] || "";
+    switch (name) {
+      case "FN":
+        c.name = unescapeText(l.value);
+        break;
+      case "N": {
+        const [last = "", first = ""] = l.value.split(";").map(unescapeText);
+        c.last = last;
+        c.first = first;
+        break;
+      }
+      case "ORG":
+        c.org = unescapeText(l.value.split(";")[0]);
+        break;
+      case "TITLE":
+        c.title = unescapeText(l.value);
+        break;
+      case "TEL":
+        c.phones.push({ type, value: l.value.replace(/^tel:/i, "") });
+        break;
+      case "EMAIL":
+        c.emails.push({ type, value: l.value });
+        break;
+      case "ADR":
+        c.address = l.value.split(";").map(unescapeText).filter(Boolean).join(", ");
+        break;
+      case "BDAY":
+        c.birthday = normBday(l.value);
+        break;
+      case "URL":
+        c.url = l.value;
+        break;
+      case "NOTE":
+        c.notes = unescapeText(l.value);
+        break;
+      case "VERSION":
+      case "PRODID":
+      case "REV":
+        break;
+      default:
+        c.extra.push(l.raw);
+    }
+  }
+  for (const card of cards) if (!card.name) card.name = [card.first, card.last].filter(Boolean).join(" ") || card.org || card.emails[0]?.value || "(no name)";
+  return cards;
+}
+function normBday(v) {
+  const s = String(v).trim();
+  let m = s.match(/^(\d{4})-?(\d{2})-?(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^--(\d{2})-?(\d{2})/);
+  return m ? `--${m[1]}-${m[2]}` : "";
+}
+function toVCF(c) {
+  const out = ["BEGIN:VCARD", "VERSION:4.0", "PRODID:-//WOrS//Contacts 1.0//EN"];
+  out.push(fold(`FN:${escapeText(c.name || [c.first, c.last].filter(Boolean).join(" ") || "(no name)")}`));
+  out.push(`N:${escapeText(c.last || "")};${escapeText(c.first || "")};;;`);
+  if (c.org) out.push(fold(`ORG:${escapeText(c.org)}`));
+  if (c.title) out.push(fold(`TITLE:${escapeText(c.title)}`));
+  for (const p of c.phones || []) if (p.value) out.push(`TEL${p.type ? `;TYPE=${p.type}` : ""}:${p.value}`);
+  for (const e of c.emails || []) if (e.value) out.push(`EMAIL${e.type ? `;TYPE=${e.type}` : ""}:${e.value}`);
+  if (c.address) out.push(fold(`ADR:;;${escapeText(c.address)};;;;`));
+  if (c.birthday) out.push(`BDAY:${c.birthday.replace(/-/g, "").replace(/^(\d{8})$/, "$1").replace(/^(\d{4})$/, "--$1")}`);
+  if (c.url) out.push(fold(`URL:${c.url}`));
+  if (c.notes) out.push(fold(`NOTE:${escapeText(c.notes)}`));
+  for (const x of c.extra || []) out.push(x);
+  out.push("END:VCARD");
+  return out.join("\r\n") + "\r\n";
+}
+
+// apps/contacts/contacts.js
+sdk_default.applyTheme("contacts");
+var $ = (id) => document.getElementById(id);
+var h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k);
+  return el;
+};
+var DIR = "/home/user/Contacts";
+var people = [];
+var current = null;
+var editing = null;
+var importing = null;
+sdk_default.onTrace((r) => {
+  if (r.path && r.path.startsWith("/fs")) $("status").textContent = `${r.method} ${r.path} -> ${r.status} ${r.statusText}`;
+});
+var slugify = (s) => (s || "contact").normalize?.("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "-").toLowerCase().slice(0, 48) || "contact";
+var COLORS = ["#e8505b", "#f7a440", "#3fb68b", "#3d8bfd", "#8f6cf0", "#e264c4", "#14a8b8", "#7a8a2e"];
+function avatar(name, big = false) {
+  const initials = String(name).split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
+  let n = 0;
+  for (const ch of String(name)) n = n * 31 + ch.charCodeAt(0) >>> 0;
+  return h("span", { class: `avatar${big ? " big" : ""}`, style: `background:${COLORS[n % COLORS.length]}`, "aria-hidden": "true" }, initials);
+}
+var sortKey = (c) => (c.last || c.name || "").toLowerCase() + " " + (c.first || "").toLowerCase();
+var bdayText = (b) => {
+  const m = b.match(/^(\d{4}|-)-?(\d{2})-(\d{2})$/);
+  if (!m) return b;
+  return `${MONTHS[+m[2] - 1]} ${+m[3]}${/^\d{4}$/.test(m[1]) ? ", " + m[1] : ""}`;
+};
+var loads = 0;
+async function load() {
+  const mine = ++loads;
+  const found = [];
+  try {
+    for (const e of await fs.list(DIR)) {
+      if (e.type !== "file" || !/\.vcf$/i.test(e.name)) continue;
+      const p = `${DIR}/${e.name}`;
+      try {
+        const [card] = parseVCF(await fs.read(p));
+        if (card) found.push({ path: p, card });
+      } catch {
+      }
+    }
+  } catch (e) {
+    if (e.status !== 404) $("status").textContent = `${e.status} ${e.message}`;
+  }
+  if (mine !== loads) return;
+  people = found;
+  people.sort((a, b) => sortKey(a.card).localeCompare(sortKey(b.card)));
+  renderList();
+  renderDetail();
+}
+function renderList() {
+  const q = $("q").value.trim().toLowerCase();
+  const shown = people.filter(({ card: c }) => !q || [c.name, c.org, c.notes, ...c.phones.map((p) => p.value), ...c.emails.map((e) => e.value)].join(" ").toLowerCase().includes(q));
+  const out = [];
+  let letter = "";
+  for (const { path, card } of shown) {
+    const L = (sortKey(card).trim()[0] || "#").toUpperCase();
+    if (L !== letter && !q) {
+      out.push(h("div", { class: "letter" }, L));
+      letter = L;
+    }
+    out.push(h("button", {
+      type: "button",
+      role: "listitem",
+      class: `person${path === current ? " sel" : ""}`,
+      onclick: () => {
+        current = path;
+        editing = null;
+        importing = null;
+        renderList();
+        renderDetail();
+      }
+    }, avatar(card.name), h("span", { class: "who" }, h("div", { class: "nm" }, card.name), h("div", { class: "sub" }, card.org || card.emails[0]?.value || card.phones[0]?.value || ""))));
+  }
+  if (!people.length) out.push(h("p", { class: "empty" }, "Nobody here yet."));
+  else if (!shown.length) out.push(h("p", { class: "empty" }, `No one matches "${q}".`));
+  $("people").replaceChildren(...out);
+}
+function renderDetail() {
+  const d = $("detail");
+  $("main").classList.toggle("showing", !!(current || editing || importing));
+  if (importing) return renderImport(d);
+  if (editing) return renderForm(d);
+  const person = people.find((p) => p.path === current);
+  if (!person) {
+    d.replaceChildren(h(
+      "div",
+      { class: "empty" },
+      h("div", { style: "font-size:48px" }, "\u{1F4C7}"),
+      h("p", {}, people.length ? "Pick someone from the list." : "Your address book is empty, which is either peaceful or concerning."),
+      h("p", {}, `Contacts are vCard files in ${DIR}, one per person.`)
+    ));
+    return;
+  }
+  const c = person.card;
+  const rows = [];
+  for (const p of c.phones) rows.push([p.type || "phone", h("a", { href: `tel:${p.value}` }, p.value)]);
+  for (const e of c.emails) rows.push([e.type ? `${e.type} email` : "email", h("a", { href: `mailto:${e.value}`, target: "_blank" }, e.value)]);
+  if (c.address) rows.push(["address", c.address]);
+  if (c.birthday) rows.push(["birthday", bdayText(c.birthday)]);
+  if (c.url) rows.push(["website", h("a", { href: "#", onclick: (ev) => {
+    ev.preventDefault();
+    sdk_default.open(/^https?:/i.test(c.url) ? c.url : "https://" + c.url);
+  } }, c.url)]);
+  if (c.notes) rows.push(["notes", h("div", { class: "notes" }, c.notes)]);
+  d.replaceChildren(
+    h("div", { class: "head" }, avatar(c.name, true), h("div", {}, h("h1", {}, c.name), h("div", { class: "sub" }, [c.title, c.org].filter(Boolean).join(", ")))),
+    rows.length ? h("dl", {}, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])) : h("p", { class: "muted" }, "No details. Just a name, floating in the void."),
+    h(
+      "div",
+      { class: "buttons" },
+      h("button", { type: "button", class: "primary", onclick: () => {
+        editing = JSON.parse(JSON.stringify(c));
+        editing.path = person.path;
+        renderDetail();
+      } }, "Edit"),
+      c.birthday ? h("button", { type: "button", onclick: () => sdk_default.run("calendar") }, "Calendar") : null,
+      h("button", { type: "button", onclick: () => sdk_default.run("notepad", { path: person.path }) }, "Show .vcf"),
+      h("button", { type: "button", class: "danger", onclick: () => remove(person) }, "Delete")
+    )
+  );
+}
+function renderForm(d) {
+  const c = editing;
+  const multi = (kind, list, types, placeholder) => {
+    const box = h("div", { class: "multi", "data-kind": kind });
+    const add = (item = { type: types[0], value: "" }) => {
+      const line = h(
+        "div",
+        { class: "line" },
+        h("select", { "aria-label": `${kind} type` }, ...types.map((t) => h("option", { value: t, selected: t === item.type }, t || "other"))),
+        h("input", { value: item.value, placeholder, "aria-label": kind, type: kind === "email" ? "email" : "text" }),
+        h("button", { type: "button", "aria-label": `Remove ${kind}`, onclick: () => line.remove() }, "\xD7")
+      );
+      box.insertBefore(line, box.lastChild);
+    };
+    box.append(h("button", { type: "button", onclick: () => add() }, `+ ${kind}`));
+    for (const item of list.length ? list : [{ type: types[0], value: "" }]) add(item);
+    return box;
+  };
+  const input = (name, value, attrs = {}) => h("input", { name, value: value || "", ...attrs });
+  const bday = /^\d{4}-\d{2}-\d{2}$/.test(c.birthday || "") ? c.birthday : "";
+  const form = h(
+    "form",
+    { "aria-label": "Contact" },
+    h("div", { class: "row" }, h("label", {}, "First name", input("first", c.first, { autocomplete: "off" })), h("label", {}, "Last name", input("last", c.last, { autocomplete: "off" }))),
+    h("div", { class: "row" }, h("label", {}, "Company", input("org", c.org)), h("label", {}, "Job title", input("title", c.title))),
+    h("label", {}, "Phone", multi("phone", c.phones, ["cell", "home", "work", ""], "+1 555 0100")),
+    h("label", {}, "Email", multi("email", c.emails, ["home", "work", ""], "name@example.com")),
+    h("label", {}, "Address", input("address", c.address)),
+    h("div", { class: "row" }, h("label", {}, "Birthday", input("birthday", bday, { type: "date" })), h("label", {}, "Website", input("url", c.url))),
+    h("label", {}, "Notes", h("textarea", { name: "notes" }, c.notes || "")),
+    h(
+      "div",
+      { class: "buttons" },
+      h("button", { type: "submit", class: "primary" }, "Save"),
+      h("button", { type: "button", onclick: () => {
+        editing = null;
+        renderDetail();
+      } }, "Cancel")
+    )
+  );
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = form.elements;
+    const lines2 = (kind) => [...form.querySelectorAll(`.multi[data-kind="${kind}"] .line`)].map((l) => ({ type: l.querySelector("select").value, value: l.querySelector("input").value.trim() })).filter((x) => x.value);
+    const first = f.first.value.trim(), last = f.last.value.trim(), org = f.org.value.trim();
+    const card = {
+      ...c,
+      first,
+      last,
+      org,
+      title: f.title.value.trim(),
+      phones: lines2("phone"),
+      emails: lines2("email"),
+      address: f.address.value.trim(),
+      url: f.url.value.trim(),
+      notes: f.notes.value,
+      birthday: f.birthday.value || (/^--/.test(c.birthday || "") ? c.birthday : "")
+    };
+    card.name = [first, last].filter(Boolean).join(" ") || org || card.emails[0]?.value || card.phones[0]?.value || "";
+    if (!card.name) {
+      alert("400 Bad Request: a contact needs at least a name, a company, an email or a phone number.");
+      return;
+    }
+    delete card.path;
+    let path = c.path;
+    if (!path) path = await freePath(card.name);
+    try {
+      await fs.write(path, toVCF(card), { parents: true });
+    } catch (e) {
+      alert(`${e.status} ${e.statusText}: ${e.message}`);
+      return;
+    }
+    editing = null;
+    current = path;
+    await load();
+  });
+  d.replaceChildren(h("div", { class: "head" }, avatar([c.first, c.last].filter(Boolean).join(" ") || c.name || "+", true), h("h1", {}, c.path ? "Edit contact" : "New contact")), form);
+  setTimeout(() => form.elements.first.focus(), 0);
+}
+async function freePath(name) {
+  const base2 = slugify(name);
+  let p = `${DIR}/${base2}.vcf`;
+  for (let i = 2; await fs.exists(p); i++) p = `${DIR}/${base2}-${i}.vcf`;
+  return p;
+}
+async function remove(person) {
+  if (!confirm(`Move ${person.card.name} to the Trash?`)) return;
+  try {
+    await sdk_default.trash(person.path);
+  } catch (e) {
+    alert(`${e.status} ${e.message}`);
+    return;
+  }
+  current = null;
+  await load();
+}
+function renderImport(d) {
+  const { path, cards } = importing;
+  d.replaceChildren(
+    h(
+      "div",
+      { class: "banner" },
+      h("span", {}, `${path.split("/").pop()} has ${cards.length} contact${cards.length === 1 ? "" : "s"}.`),
+      h("button", { type: "button", class: "primary", onclick: doImport }, `Import ${cards.length === 1 ? "it" : "all " + cards.length}`),
+      h("button", { type: "button", onclick: () => {
+        importing = null;
+        renderDetail();
+      } }, "Cancel")
+    ),
+    h("div", {}, ...cards.map((c) => h("div", { class: "person" }, avatar(c.name), h("span", { class: "who" }, h("div", { class: "nm" }, c.name), h("div", { class: "sub" }, c.emails[0]?.value || c.phones[0]?.value || "")))))
+  );
+}
+async function doImport() {
+  let n = 0;
+  for (const card of importing.cards) {
+    const path = await freePath(card.name);
+    await fs.write(path, toVCF(card), { parents: true });
+    n++;
+  }
+  $("status").textContent = `Imported ${n} contact${n === 1 ? "" : "s"} into ${DIR}.`;
+  importing = null;
+  await load();
+}
+async function openVcf(path) {
+  path = norm(path);
+  if (path.startsWith(DIR + "/")) {
+    current = path;
+    await load();
+    return;
+  }
+  try {
+    const cards = parseVCF(await fs.read(path));
+    if (!cards.length) {
+      alert(`415 Unsupported Media Type: ${path} has no vCards in it.`);
+      return;
+    }
+    importing = { path, cards };
+    renderDetail();
+  } catch (e) {
+    alert(`${e.status || ""} ${e.message}`);
+  }
+}
+$("new").onclick = () => {
+  importing = null;
+  editing = { first: "", last: "", org: "", title: "", phones: [], emails: [], address: "", birthday: "", url: "", notes: "", extra: [] };
+  renderDetail();
+};
+$("back").onclick = () => {
+  current = null;
+  editing = null;
+  importing = null;
+  renderList();
+  renderDetail();
+};
+$("q").addEventListener("input", renderList);
+$("import").onclick = () => $("pick").click();
+$("pick").addEventListener("change", async () => {
+  const f = $("pick").files[0];
+  if (!f) return;
+  const p = `/home/user/Downloads/${f.name}`;
+  await fs.write(p, f, { parents: true });
+  $("pick").value = "";
+  await openVcf(p);
+});
+$("export").onclick = async () => {
+  if (!people.length) {
+    alert("204 No Content: there is nobody to export.");
+    return;
+  }
+  const text = people.map((p2) => toVCF(p2.card)).join("");
+  const p = "/home/user/Documents/contacts.vcf";
+  await fs.write(p, text, { parents: true });
+  $("status").textContent = `Exported ${people.length} contacts to ${p}.`;
+  sdk_default.download(new Blob([text], { type: "text/vcard" }), "contacts.vcf");
+};
+sdk_default.on((m) => {
+  if (m.type === "fs-change" && m.machine === sdk_default.machine && [m.path, m.to].some((p) => p && p.startsWith(DIR)) && !editing) load();
+});
+await load();
+if (sdk_default.args.path) await openVcf(sdk_default.args.path);
+
+})().catch(error => console.error('WOrS application failed', error));

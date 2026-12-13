@@ -1,0 +1,71 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseICS, toICS, occurrences, parseVCF, toVCF, parseLocal, ymd } from '../apps/calendar/ics.js';
+
+test('iCalendar round trip keeps what Calendar edits and what it does not understand', () => {
+  const src = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Someone Else//EN',
+    'BEGIN:VEVENT', 'UID:abc@example.com', 'DTSTART:20261214T093000', 'DTEND:20261214T103000',
+    'SUMMARY:Stand-up\\, again', 'LOCATION:Room 404', 'DESCRIPTION:Line one\\nLine two',
+    'RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=3', 'X-SOMETHING:kept',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT10M', 'END:VALARM',
+    'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:holiday', 'DTSTART;VALUE=DATE:20261225', 'SUMMARY:A very long title that goes on and on and on so that it has to be folded across lines', 'END:VEVENT',
+    'END:VCALENDAR', '',
+  ].join('\r\n');
+  const [a, b] = parseICS(src);
+  assert.equal(a.title, 'Stand-up, again');
+  assert.equal(a.start, '2026-12-14T09:30');
+  assert.equal(a.end, '2026-12-14T10:30');
+  assert.equal(a.notes, 'Line one\nLine two');
+  assert.equal(a.repeat, 'WEEKLY');
+  assert.ok(a.extra.includes('X-SOMETHING:kept'));
+  assert.ok(a.extra.includes('TRIGGER:-PT10M'));
+  assert.equal(b.allDay, true);
+  assert.equal(b.end, '2026-12-26');
+
+  const again = parseICS(toICS([a, b]));
+  assert.deepEqual(again.map((e) => [e.uid, e.title, e.start, e.end, e.allDay, e.location, e.notes, e.repeat, e.rrule]),
+    [a, b].map((e) => [e.uid, e.title, e.start, e.end, e.allDay, e.location, e.notes, e.repeat, e.rrule]));
+  assert.match(toICS([a]), /RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=3/);
+  assert.ok(toICS([b]).split('\r\n').every((l) => l.length <= 75), 'long lines are folded');
+});
+
+test('UTC times become local times', () => {
+  const [e] = parseICS('BEGIN:VEVENT\nDTSTART:20260601T120000Z\nSUMMARY:x\nEND:VEVENT');
+  const d = new Date(Date.UTC(2026, 5, 1, 12, 0));
+  assert.equal(e.start, `${ymd(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+});
+
+test('repeating events: interval, count, until, and the 31st of short months', () => {
+  const ev = (start, rrule) => ({ uid: start, title: 't', start, end: start, allDay: false, repeat: rrule.match(/FREQ=(\w+)/)[1], rrule, extra: [] });
+  const days = (list) => list.map((o) => ymd(o.start));
+  const from = parseLocal('2026-01-01'), to = parseLocal('2027-01-01');
+  assert.deepEqual(days(occurrences([ev('2026-03-02T09:00', 'FREQ=WEEKLY;INTERVAL=2;COUNT=3')], from, to)), ['2026-03-02', '2026-03-16', '2026-03-30']);
+  assert.deepEqual(days(occurrences([ev('2026-12-29T09:00', 'FREQ=DAILY;UNTIL=20261231')], from, to)), ['2026-12-29', '2026-12-30', '2026-12-31']);
+  // Monthly on the 31st skips months without one, like every other calendar.
+  assert.deepEqual(days(occurrences([ev('2026-01-31T09:00', 'FREQ=MONTHLY')], from, parseLocal('2026-06-01')).slice(0, 3)), ['2026-01-31', '2026-03-31', '2026-05-31']);
+  // An all-day event ends the day before its (exclusive) DTEND.
+  const allDay = { uid: 'x', title: 'trip', start: '2026-07-01', end: '2026-07-04', allDay: true, repeat: '', extra: [] };
+  assert.equal(occurrences([allDay], parseLocal('2026-07-03'), parseLocal('2026-07-04')).length, 1);
+  assert.equal(occurrences([allDay], parseLocal('2026-07-04'), parseLocal('2026-07-05')).length, 0);
+});
+
+test('vCard: parse what phones export, write it back', () => {
+  const [c, d] = parseVCF([
+    'BEGIN:VCARD', 'VERSION:3.0', 'N:Hopper;Grace;;;', 'FN:Grace Hopper', 'ORG:US Navy;COBOL', 'TEL;TYPE=CELL,VOICE:+1 555 0199',
+    'item1.EMAIL;TYPE=INTERNET,WORK:grace@example.com', 'BDAY:1906-12-09', 'NOTE:Found a moth\\, once.', 'PHOTO;ENCODING=b:AAAA', 'END:VCARD',
+    'BEGIN:VCARD', 'VERSION:4.0', 'EMAIL:someone@example.com', 'BDAY:--0704', 'END:VCARD',
+  ].join('\r\n'));
+  assert.deepEqual([c.name, c.first, c.last, c.org, c.birthday, c.notes], ['Grace Hopper', 'Grace', 'Hopper', 'US Navy', '1906-12-09', 'Found a moth, once.']);
+  assert.deepEqual(c.phones, [{ type: 'cell', value: '+1 555 0199' }]);
+  assert.deepEqual(c.emails, [{ type: 'work', value: 'grace@example.com' }]);
+  assert.equal(d.name, 'someone@example.com');
+  assert.equal(d.birthday, '--07-04');
+  const out = toVCF(c);
+  assert.match(out, /BDAY:19061209/);
+  assert.match(out, /PHOTO;ENCODING=b:AAAA/);
+  assert.match(toVCF(d), /BDAY:--0704/);
+  const [back] = parseVCF(out);
+  assert.deepEqual([back.name, back.phones, back.emails, back.birthday], [c.name, c.phones, c.emails, c.birthday]);
+});

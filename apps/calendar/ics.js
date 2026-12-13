@@ -1,0 +1,210 @@
+/*
+ * Just enough iCalendar (RFC 5545) and vCard (RFC 6350) to keep a calendar in
+ * a text file that other calendars can also read. Times are stored as local
+ * "floating" times, because your computer is a browser tab and has no idea
+ * which timezone it's in either.
+ */
+
+export const pad = (n, w = 2) => String(n).padStart(w, '0');
+export const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** "2026-12-13" or "2026-12-13T09:30" -> a local Date. */
+export function parseLocal(s) {
+  const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
+  if (!m) return new Date(NaN);
+  return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0));
+}
+export const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes());
+
+/** Unfold, then split "NAME;P=V:value" lines. */
+function lines(text) {
+  const out = [];
+  for (const raw of String(text).replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n')) {
+    if (!raw.trim()) continue;
+    const colon = raw.search(/:(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+    if (colon < 0) continue;
+    const [name, ...params] = raw.slice(0, colon).split(';');
+    const p = {};
+    for (const kv of params) { const i = kv.indexOf('='); if (i > 0) p[kv.slice(0, i).toUpperCase()] = kv.slice(i + 1).replace(/^"|"$/g, ''); }
+    out.push({ name: name.toUpperCase(), params: p, value: raw.slice(colon + 1), raw });
+  }
+  return out;
+}
+export const unescapeText = (s) => String(s).replace(/\\(n|N|,|;|\\)/g, (_, c) => (c === 'n' || c === 'N' ? '\n' : c));
+export const escapeText = (s) => String(s).replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
+
+/** Fold to 75 octets-ish (we count characters; close enough for a joke OS, and readers are lenient). */
+function fold(line) {
+  const out = [];
+  while (line.length > 74) { out.push(line.slice(0, 74)); line = ' ' + line.slice(74); }
+  out.push(line);
+  return out.join('\r\n');
+}
+
+/** ICS date/datetime -> { value: "YYYY-MM-DD[THH:MM]", allDay } */
+function icsDate(v, params) {
+  const m = String(v).match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/);
+  if (!m) return null;
+  if (!m[4] || params.VALUE === 'DATE') return { value: `${m[1]}-${m[2]}-${m[3]}`, allDay: true };
+  let d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  if (m[7]) d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+  return { value: `${ymd(d)}T${hm(d)}`, allDay: false };
+}
+const toIcsDate = (s, allDay) => (allDay ? s.slice(0, 10).replace(/-/g, '') : s.replace(/[-:]/g, '').slice(0, 13) + '00');
+
+const KNOWN = new Set(['UID', 'SUMMARY', 'DTSTART', 'DTEND', 'DURATION', 'LOCATION', 'DESCRIPTION', 'RRULE', 'DTSTAMP', 'BEGIN', 'END']);
+
+export function parseICS(text) {
+  const events = [];
+  let ev = null;
+  let depth = 0;
+  for (const l of lines(text)) {
+    if (l.name === 'BEGIN' && l.value.toUpperCase() === 'VEVENT') { ev = { uid: '', title: '', start: '', end: '', allDay: false, location: '', notes: '', repeat: '', extra: [] }; depth = 0; continue; }
+    if (!ev) continue;
+    if (l.name === 'BEGIN') { depth++; ev.extra.push(l.raw); continue; }
+    if (l.name === 'END' && l.value.toUpperCase() !== 'VEVENT') { depth--; ev.extra.push(l.raw); continue; }
+    if (l.name === 'END') { if (ev.start) events.push(ev); ev = null; continue; }
+    if (depth > 0) { ev.extra.push(l.raw); continue; } // VALARM and friends: keep, don't understand
+    switch (l.name) {
+      case 'UID': ev.uid = l.value; break;
+      case 'SUMMARY': ev.title = unescapeText(l.value); break;
+      case 'LOCATION': ev.location = unescapeText(l.value); break;
+      case 'DESCRIPTION': ev.notes = unescapeText(l.value); break;
+      case 'DTSTART': { const d = icsDate(l.value, l.params); if (d) { ev.start = d.value; ev.allDay = d.allDay; } break; }
+      case 'DTEND': { const d = icsDate(l.value, l.params); if (d) ev.end = d.value; break; }
+      case 'DURATION': ev.duration = l.value; break;
+      case 'RRULE': { const f = l.value.match(/FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)/i); ev.repeat = f ? f[1].toUpperCase() : ''; ev.rrule = l.value; break; }
+      default: if (!KNOWN.has(l.name)) ev.extra.push(l.raw);
+    }
+  }
+  for (const e of events) {
+    if (!e.uid) e.uid = newUid();
+    if (!e.end && e.duration) {
+      const m = e.duration.match(/P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?/);
+      if (m) {
+        const s = parseLocal(e.start);
+        const d = new Date(s.getTime() + ((+(m[1] || 0) * 7 + +(m[2] || 0)) * 24 * 60 + +(m[3] || 0) * 60 + +(m[4] || 0)) * 60000);
+        e.end = e.allDay ? ymd(d) : `${ymd(d)}T${hm(d)}`;
+      }
+    }
+    if (!e.end) e.end = e.allDay ? ymd(addDays(parseLocal(e.start), 1)) : e.start;
+    delete e.duration;
+  }
+  return events;
+}
+
+export function toICS(events) {
+  const now = new Date();
+  const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
+  const out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//WOrS//Calendar 1.0//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:WOrS'];
+  for (const e of events) {
+    out.push('BEGIN:VEVENT', `UID:${e.uid}`, `DTSTAMP:${stamp}`);
+    out.push(e.allDay ? `DTSTART;VALUE=DATE:${toIcsDate(e.start, true)}` : `DTSTART:${toIcsDate(e.start)}`);
+    if (e.end) out.push(e.allDay ? `DTEND;VALUE=DATE:${toIcsDate(e.end, true)}` : `DTEND:${toIcsDate(e.end)}`);
+    out.push(fold(`SUMMARY:${escapeText(e.title || '(untitled)')}`));
+    if (e.location) out.push(fold(`LOCATION:${escapeText(e.location)}`));
+    if (e.notes) out.push(fold(`DESCRIPTION:${escapeText(e.notes)}`));
+    if (e.repeat) out.push(e.rrule && e.rrule.toUpperCase().includes(`FREQ=${e.repeat}`) ? `RRULE:${e.rrule}` : `RRULE:FREQ=${e.repeat}`);
+    for (const x of e.extra || []) out.push(x);
+    out.push('END:VEVENT');
+  }
+  out.push('END:VCALENDAR');
+  return out.join('\r\n') + '\r\n';
+}
+
+export const newUid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}@wors`;
+
+/**
+ * Occurrences of events between two local dates (inclusive start, exclusive end),
+ * as { ev, start: Date, end: Date }. Repeats honour FREQ and INTERVAL, COUNT and UNTIL.
+ */
+export function occurrences(events, from, to) {
+  const out = [];
+  for (const ev of events) {
+    const s0 = parseLocal(ev.start);
+    let e0 = parseLocal(ev.end || ev.start);
+    if (isNaN(s0)) continue;
+    if (isNaN(e0) || e0 < s0) e0 = s0;
+    const len = e0 - s0;
+    const rule = ev.repeat ? Object.fromEntries((ev.rrule || `FREQ=${ev.repeat}`).split(';').map((kv) => kv.split('=')).map(([k, v]) => [k.toUpperCase(), v])) : null;
+    const step = rule ? Math.max(1, +(rule.INTERVAL || 1)) : 0;
+    const count = rule && rule.COUNT ? +rule.COUNT : Infinity;
+    const until = rule && rule.UNTIL ? parseLocal(rule.UNTIL.replace(/^(\d{4})(\d{2})(\d{2}).*/, '$1-$2-$3T23:59')) : null;
+    for (let i = 0, n = 0; n < 2000; i += step || 1, n++) {
+      if (i / (step || 1) >= count) break;
+      let s;
+      if (!rule) s = s0;
+      else if (ev.repeat === 'DAILY') s = addDays(s0, i);
+      else if (ev.repeat === 'WEEKLY') s = addDays(s0, 7 * i);
+      else if (ev.repeat === 'MONTHLY') { s = new Date(s0.getFullYear(), s0.getMonth() + i, s0.getDate(), s0.getHours(), s0.getMinutes()); if (s.getDate() !== s0.getDate()) { if (!rule) break; continue; } }
+      else s = new Date(s0.getFullYear() + i, s0.getMonth(), s0.getDate(), s0.getHours(), s0.getMinutes());
+      if (until && s > until) break;
+      if (s >= to) break;
+      const e = new Date(s.getTime() + len);
+      // An all-day event's end is exclusive; a timed event that starts and ends at once still counts for its day.
+      if (e > from || (len === 0 && s >= from)) out.push({ ev, start: s, end: e });
+      if (!rule) break;
+    }
+  }
+  return out.sort((a, b) => (b.ev.allDay - a.ev.allDay) || (a.start - b.start) || String(a.ev.title).localeCompare(String(b.ev.title)));
+}
+
+/* ------------------------------------------------------------------ vCard */
+
+/** Parse every VCARD in a .vcf into plain objects. */
+export function parseVCF(text) {
+  const cards = [];
+  let c = null;
+  for (const l of lines(text)) {
+    const name = l.name.replace(/^ITEM\d+\./, '');
+    if (name === 'BEGIN' && l.value.toUpperCase() === 'VCARD') { c = { name: '', first: '', last: '', org: '', title: '', phones: [], emails: [], address: '', birthday: '', url: '', notes: '', extra: [] }; continue; }
+    if (!c) continue;
+    if (name === 'END') { cards.push(c); c = null; continue; }
+    const type = (l.params.TYPE || '').toLowerCase().split(',').filter((t) => !['internet', 'pref', 'voice'].includes(t))[0] || '';
+    switch (name) {
+      case 'FN': c.name = unescapeText(l.value); break;
+      case 'N': { const [last = '', first = ''] = l.value.split(';').map(unescapeText); c.last = last; c.first = first; break; }
+      case 'ORG': c.org = unescapeText(l.value.split(';')[0]); break;
+      case 'TITLE': c.title = unescapeText(l.value); break;
+      case 'TEL': c.phones.push({ type, value: l.value.replace(/^tel:/i, '') }); break;
+      case 'EMAIL': c.emails.push({ type, value: l.value }); break;
+      case 'ADR': c.address = l.value.split(';').map(unescapeText).filter(Boolean).join(', '); break;
+      case 'BDAY': c.birthday = normBday(l.value); break;
+      case 'URL': c.url = l.value; break;
+      case 'NOTE': c.notes = unescapeText(l.value); break;
+      case 'VERSION': case 'PRODID': case 'REV': break;
+      default: c.extra.push(l.raw);
+    }
+  }
+  for (const card of cards) if (!card.name) card.name = [card.first, card.last].filter(Boolean).join(' ') || card.org || card.emails[0]?.value || '(no name)';
+  return cards;
+}
+
+/** "19900513", "1990-05-13", "--0513" -> "1990-05-13" or "--05-13". */
+export function normBday(v) {
+  const s = String(v).trim();
+  let m = s.match(/^(\d{4})-?(\d{2})-?(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^--(\d{2})-?(\d{2})/);
+  return m ? `--${m[1]}-${m[2]}` : '';
+}
+
+export function toVCF(c) {
+  const out = ['BEGIN:VCARD', 'VERSION:4.0', 'PRODID:-//WOrS//Contacts 1.0//EN'];
+  out.push(fold(`FN:${escapeText(c.name || [c.first, c.last].filter(Boolean).join(' ') || '(no name)')}`));
+  out.push(`N:${escapeText(c.last || '')};${escapeText(c.first || '')};;;`);
+  if (c.org) out.push(fold(`ORG:${escapeText(c.org)}`));
+  if (c.title) out.push(fold(`TITLE:${escapeText(c.title)}`));
+  for (const p of c.phones || []) if (p.value) out.push(`TEL${p.type ? `;TYPE=${p.type}` : ''}:${p.value}`);
+  for (const e of c.emails || []) if (e.value) out.push(`EMAIL${e.type ? `;TYPE=${e.type}` : ''}:${e.value}`);
+  if (c.address) out.push(fold(`ADR:;;${escapeText(c.address)};;;;`));
+  if (c.birthday) out.push(`BDAY:${c.birthday.replace(/-/g, '').replace(/^(\d{8})$/, '$1').replace(/^(\d{4})$/, '--$1')}`);
+  if (c.url) out.push(fold(`URL:${c.url}`));
+  if (c.notes) out.push(fold(`NOTE:${escapeText(c.notes)}`));
+  for (const x of c.extra || []) out.push(x);
+  out.push('END:VCARD');
+  return out.join('\r\n') + '\r\n';
+}

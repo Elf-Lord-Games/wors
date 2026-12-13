@@ -31,18 +31,18 @@ var SysError = class extends Error {
   }
 };
 async function req(method, path, { body, headers = {} } = {}) {
-  const h = { ...headers };
+  const h2 = { ...headers };
   let b = body;
   if (b !== void 0 && b !== null && typeof b === "object" && !(b instanceof Blob) && !(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b) && !(b instanceof FormData)) {
     b = JSON.stringify(b);
-    h["Content-Type"] = h["Content-Type"] || "application/json";
+    h2["Content-Type"] = h2["Content-Type"] || "application/json";
   }
-  if (sudoNext) h["X-WOrS-Sudo"] = "please";
+  if (sudoNext) h2["X-WOrS-Sudo"] = "please";
   const url = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
   const t0 = performance.now();
   let res;
   try {
-    res = await fetch(url, { method, body: b, headers: h, cache: "no-store" });
+    res = await fetch(url, { method, body: b, headers: h2, cache: "no-store" });
   } catch (e) {
     const r2 = { status: 0, statusText: "Network Error", ok: false, method, url, ms: performance.now() - t0, error: e };
     traceListeners.forEach((fn) => fn(r2));
@@ -154,7 +154,7 @@ async function exit() {
   if (pid) await proc.kill(pid, "TERM").catch(() => {
   });
 }
-var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf)$/i;
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
 async function launch(wappPath, extra = {}) {
   const w = await fs.readJson(wappPath);
   return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
@@ -170,7 +170,11 @@ var SYSTEM = {
   photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
   media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
   store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
-  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" }
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" },
+  calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
+  clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
+  weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -186,6 +190,8 @@ function handlersFor(p) {
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
+  if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
   if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
@@ -606,10 +612,427 @@ var CATALOG = [
   { name: "WOrS", icon: "\u{1F300}", url: "self", category: "Computers in computers", desc: "WOrS, as an app, inside WOrS. It has its own App Store, which also has WOrS." }
 ];
 
+// apps/store/installable.js
+var INSTALLABLE = [
+  // Office
+  {
+    name: "KeeWeb",
+    icon: "\u{1F510}",
+    category: "Office",
+    license: "MIT",
+    size: "8.4 MB",
+    desc: "A password manager for KeePass (.kdbx) files. Encrypted, offline, and on plain http it warns you about plain http, which is fair.",
+    install: { gh: "keeweb/keeweb", ref: "ddd73ad740ee2a51c8c4bfb7b4617db5e076f3f3" }
+  },
+  {
+    name: "Luckysheet",
+    icon: "\u{1F4CA}",
+    category: "Office",
+    license: "MIT",
+    size: "10.6 MB",
+    desc: "An Excel-like spreadsheet: formulas, charts, pivot tables, conditional formatting. Opens on a demo workbook; your edits stay in its local cache.",
+    install: { npm: "luckysheet", version: "2.1.13", path: "dist" }
+  },
+  {
+    name: "ZenPen",
+    icon: "\u{1F58B}\uFE0F",
+    category: "Office",
+    license: "MIT",
+    size: "0.1 MB",
+    desc: "A minimalist writing zone. Bold, italics, quotes, a word count, light or dark, and nothing else to distract you, including features.",
+    install: { gh: "tholman/zenpen", ref: "b39f57bbf505890bc6371700a1c532c58d1a59c0" }
+  },
+  // Create
+  {
+    name: "miniPaint",
+    icon: "\u{1F3A8}",
+    category: "Create",
+    license: "MIT",
+    size: "7.2 MB",
+    desc: "An image editor with layers, filters, effects and transforms. Photoshop, if Photoshop weighed 7 MB.",
+    install: { gh: "viliusle/miniPaint", ref: "586e07065b06894077c3474466dc7f46a28af6c6" }
+  },
+  {
+    name: "JS Paint",
+    icon: "\u{1F58C}\uFE0F",
+    category: "Create",
+    license: "MIT",
+    size: "41.7 MB",
+    desc: "MS Paint, remade for the web, with extras. Too big for jsDelivr, so it comes straight from GitHub: about 3,000 files.",
+    install: { gh: "1j01/jspaint", ref: "53be67ab8c47cc0d2168899e7481bc04839c4c81", exclude: ["cypress/", "discord-activity/", "package-lock.json", "package.json"] }
+  },
+  {
+    name: "Piskel",
+    icon: "\u{1F47E}",
+    category: "Create",
+    license: "Apache-2.0",
+    size: "11.6 MB",
+    desc: "A pixel-art and sprite animation editor, with onion skinning, layers and GIF export.",
+    install: { gh: "piskelapp/piskel", ref: "f8c61cfe0c5487cb5604b18342d5e972f64766dc", exclude: ["dev/", "chromebook_alert/", "chromebook_no_alert/", "transparent_bg_color/"] }
+  },
+  {
+    name: "AudioMass",
+    icon: "\u{1F39A}\uFE0F",
+    category: "Create",
+    license: "MIT",
+    size: "16.4 MB",
+    desc: "A waveform audio editor: cut, paste, fade, normalise, add effects, record, export.",
+    install: { gh: "pkalogiros/AudioMass", ref: "21f5ee1362a47be6f0dbe6e4969a15e43d21b044", path: "src" }
+  },
+  // Read
+  {
+    name: "Foliate",
+    icon: "\u{1F4DA}",
+    category: "Read",
+    license: "MIT",
+    size: "5.3 MB",
+    desc: "An e-book reader for EPUB, MOBI, KF8, FB2 and CBZ. Drop a book on it or pick a file.",
+    install: { gh: "johnfactotum/foliate-js", ref: "78914aef4466eb960965702401634c2cb348e9b1", entry: "reader.html", exclude: ["tests/"] }
+  },
+  // Develop
+  {
+    name: "CyberChef",
+    icon: "\u{1F9EA}",
+    category: "Develop",
+    license: "Apache-2.0",
+    size: "50.2 MB",
+    desc: "The Cyber Swiss Army Knife: 500 operations to encode, decode, hash, compress and analyse data. The offline edition of the website version below.",
+    install: { gh: "gchq/CyberChef", ref: "925af727ca0e1acda6b0ae7885b3f545be91bf73", exclude: ["BundleAnalyzerReport.html", "sitemap.xml"] }
+  },
+  // Play
+  {
+    name: "2048",
+    icon: "\u{1F522}",
+    category: "Play",
+    license: "MIT",
+    size: "0.6 MB",
+    desc: "Slide the tiles, join the numbers, lose an afternoon.",
+    install: { gh: "gabrielecirulli/2048", ref: "478b6ec346e3787f589e4af751378d06ded4cbbc" }
+  },
+  {
+    name: "Tetris",
+    icon: "\u{1F9F1}",
+    category: "Play",
+    license: "MIT",
+    size: "70 KB",
+    desc: "Falling blocks in one HTML file and a canvas. Press Space.",
+    install: { gh: "jakesgordon/javascript-tetris", ref: "e5c0c42f7dac0f3514a55eff656c6e22e95d68ed" }
+  },
+  {
+    name: "A Dark Room",
+    icon: "\u{1F525}",
+    category: "Play",
+    license: "MPL-2.0",
+    size: "10.3 MB",
+    desc: "A minimalist text adventure. The fire is dead. The room is freezing. It gets much bigger than that.",
+    install: { gh: "doublespeakgames/adarkroom", ref: "1fada4620b6c66bd07bf15a3f1eb8223df8bc1d7" }
+  },
+  {
+    name: "Pac-Man",
+    icon: "\u{1F7E1}",
+    category: "Play",
+    license: "GPL-3.0",
+    size: "24.8 MB",
+    desc: "Pac-Man, Ms. Pac-Man and Cookie-Man, with a mode that teaches how the ghosts think.",
+    install: { gh: "masonicGIT/pacman", ref: "7407174c1d6a38be8cd230577489e39e0873145b" }
+  },
+  {
+    name: "Floppy Bird",
+    icon: "\u{1F426}",
+    category: "Play",
+    license: "Apache-2.0",
+    size: "0.4 MB",
+    desc: "A certain flapping-bird game from 2014, recreated in HTML. Just as unfair as the original.",
+    install: { gh: "nebez/floppybird", ref: "efd2c7f740299688e524e57bfa3f635c9b857f82" }
+  }
+];
+
+// apps/store/install.js
+var JSDELIVR = "https://cdn.jsdelivr.net";
+var JSDELIVR_DATA = "https://data.jsdelivr.com/v1/packages";
+var GITHUB_API = "https://api.github.com";
+var GITHUB_RAW = "https://raw.githubusercontent.com";
+var ALWAYS_SKIP = [/(^|\/)\.[^/]+/, /(^|\/)node_modules\//, /\.(map|gz|br|zip)$/i];
+var InstallError = class extends Error {
+  constructor(status, statusText, message) {
+    super(`${status} ${statusText}: ${message}`);
+    this.status = status;
+    this.statusText = statusText;
+  }
+};
+var slugOf = (app) => app.slug || app.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+var trimSlashes = (p) => String(p || "").replace(/^\/+|\/+$/g, "");
+function sourceId(src) {
+  const path = trimSlashes(src.path);
+  return src.gh ? `gh:${src.gh}@${src.ref}${path ? "/" + path : ""}` : `npm:${src.npm}@${src.version}${path ? "/" + path : ""}`;
+}
+function sourceUrl(src) {
+  const path = trimSlashes(src.path);
+  return src.gh ? `https://github.com/${src.gh}/tree/${src.ref}${path ? "/" + path : ""}` : `https://www.npmjs.com/package/${src.npm}/v/${src.version}`;
+}
+async function getJson(url, what) {
+  let r;
+  try {
+    r = await fetch(url);
+  } catch (e) {
+    throw new InstallError(503, "Service Unavailable", `couldn't reach ${new URL(url).host} for ${what} (are you offline?)`);
+  }
+  const text = await r.text();
+  if (!r.ok) {
+    let detail = "";
+    try {
+      detail = JSON.parse(text).message || "";
+    } catch {
+    }
+    throw new InstallError(r.status, r.statusText || "Error", `${what}${detail ? ": " + detail : ""}`);
+  }
+  return JSON.parse(text);
+}
+function wanted(rel, src) {
+  if (!rel) return false;
+  if (ALWAYS_SKIP.some((re) => re.test(rel))) return false;
+  for (const x of src.exclude || []) {
+    if (x.endsWith("/") ? rel.startsWith(x) : rel === x || rel.startsWith(x + "/")) return false;
+  }
+  return true;
+}
+async function listFiles(src) {
+  const base2 = trimSlashes(src.path);
+  const pre = base2 ? base2 + "/" : "";
+  const kind2 = src.gh ? "gh" : "npm";
+  const name = src.gh || src.npm;
+  const ref = src.gh ? src.ref : src.version;
+  const pick = (all) => all.filter((f) => f.path.startsWith(pre)).map((f) => ({ ...f, rel: f.path.slice(pre.length) })).filter((f) => wanted(f.rel, src));
+  const jsd = (p) => `${JSDELIVR}/${kind2}/${name}@${ref}/${enc(p)}`;
+  const raw = (p) => `${GITHUB_RAW}/${src.gh}/${ref}/${enc(p)}`;
+  try {
+    const j = await getJson(`${JSDELIVR_DATA}/${kind2}/${name}@${ref}?structure=flat`, `the file list of ${name}@${ref}`);
+    const files2 = pick(j.files.map((f) => ({ path: f.name.replace(/^\//, ""), size: f.size })));
+    return { via: "jsDelivr", files: files2.map((f) => ({ path: f.rel, size: f.size, urls: src.gh ? [jsd(f.path), raw(f.path)] : [jsd(f.path)] })) };
+  } catch (e) {
+    if (!src.gh || e.status !== 403) throw e;
+  }
+  const tree = await getJson(`${GITHUB_API}/repos/${src.gh}/git/trees/${ref}?recursive=1`, `the file tree of ${src.gh}@${ref.slice(0, 12)}`);
+  if (tree.truncated) throw new InstallError(507, "Insufficient Storage", `${src.gh} has too many files for GitHub to list in one go`);
+  const files = pick(tree.tree.filter((t) => t.type === "blob").map((t) => ({ path: t.path, size: t.size || 0 })));
+  return { via: "GitHub", files: files.map((f) => ({ path: f.rel, size: f.size, urls: [raw(f.path)] })) };
+}
+async function download2(file) {
+  let last;
+  for (const url of file.urls) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let r;
+      try {
+        r = await fetch(url);
+      } catch (e) {
+        last = new InstallError(503, "Service Unavailable", `couldn't download ${file.path}`);
+        continue;
+      }
+      if (r.ok) return r.blob();
+      last = new InstallError(r.status, r.statusText || "Error", `couldn't download ${file.path}`);
+      if (r.status < 500 && r.status !== 429) break;
+    }
+  }
+  throw last;
+}
+async function install(app, { bundled: bundled2 = true, onProgress = () => {
+}, concurrency = 6 } = {}) {
+  const src = app.install;
+  const slug = slugOf(app);
+  const root = `/apps/${slug}`;
+  const entry = trimSlashes(src.entry || "index.html");
+  const { via, files } = await listFiles(src);
+  if (!files.length) throw new InstallError(404, "Not Found", `no files at ${sourceId(src)}`);
+  if (!files.some((f) => f.path === entry)) throw new InstallError(404, "Not Found", `${entry} isn't in ${sourceId(src)}, so there's nothing to open`);
+  const totalBytes = files.reduce((a, f) => a + f.size, 0);
+  const progress = { done: 0, total: files.length, bytes: 0, totalBytes, file: "", via };
+  onProgress({ ...progress });
+  if (await fs.exists(root)) await fs.rm(root, { recursive: true });
+  const queue = files.slice();
+  try {
+    const worker = async () => {
+      while (queue.length) {
+        const f = queue.shift();
+        const blob = await download2(f);
+        await fs.write(`${root}/${f.path}`, blob, { parents: true });
+        progress.done++;
+        progress.bytes += f.size;
+        progress.file = f.path;
+        onProgress({ ...progress });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker));
+  } catch (e) {
+    queue.length = 0;
+    await fs.rm(root, { recursive: true }).catch(() => {
+    });
+    throw e;
+  }
+  const wapp = {
+    name: app.name,
+    icon: app.icon || "\u{1F4E6}",
+    entry: `fs:${root}/${entry}`,
+    bundled: bundled2,
+    size: bundled2 ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB (${fmtBytes(totalBytes)} of app, the rest is WOrS)` : fmtBytes(totalBytes),
+    installed: (/* @__PURE__ */ new Date()).toISOString(),
+    description: app.desc,
+    store: { id: slug, source: sourceId(src), url: sourceUrl(src), license: app.license, via, files: files.length, bytes: totalBytes }
+  };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+async function uninstall(wappPath) {
+  let w = null;
+  try {
+    w = await fs.readJson(wappPath);
+  } catch {
+  }
+  await fs.rm(wappPath).catch((e) => {
+    if (e.status !== 404) throw e;
+  });
+  if (w && typeof w.entry === "string" && w.entry.startsWith("fs:/apps/")) {
+    const dir = "/apps/" + w.entry.slice("fs:/apps/".length).split("/")[0];
+    await fs.rm(dir, { recursive: true }).catch(() => {
+    });
+  }
+}
+async function installedApps() {
+  const out = [];
+  for (const e of await fs.list("/apps").catch(() => [])) {
+    if (!e.name.endsWith(".wapp")) continue;
+    try {
+      out.push({ path: `/apps/${e.name}`, wapp: await fs.readJson(`/apps/${e.name}`) });
+    } catch {
+    }
+  }
+  return out;
+}
+
+// apps/store/device.js
+var h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k);
+  return el;
+};
+function deviceSection(grid, { status, bundled: bundled2 }) {
+  let installed2 = /* @__PURE__ */ new Map();
+  const busy = /* @__PURE__ */ new Map();
+  let filter = () => true;
+  async function refresh() {
+    installed2 = /* @__PURE__ */ new Map();
+    for (const { path, wapp } of await installedApps()) {
+      if (wapp.store && wapp.store.id && typeof wapp.entry === "string" && wapp.entry.startsWith("fs:")) installed2.set(wapp.store.id, { path, wapp });
+    }
+    render2();
+  }
+  function card(app) {
+    const slug = slugOf(app);
+    const have = installed2.get(slug);
+    const outdated = have && have.wapp.store.source !== sourceId(app.install);
+    const progress = busy.get(slug);
+    const src = app.install;
+    const where = src.gh ? `github.com/${src.gh}` : `npm: ${src.npm}`;
+    const bar = h("div", { class: "progress", hidden: !progress }, h("i", { style: `width:${progress ? progress.pct : 0}%` }));
+    const actions = h("div", { class: "actions" });
+    const btn = (label, cls, fn, attrs = {}) => actions.append(h("button", { type: "button", class: cls, onclick: fn, ...attrs }, label));
+    if (progress) {
+      actions.append(h("span", { class: "size busy", role: "status" }, progress.text));
+    } else if (have) {
+      btn("Open", "primary", () => sdk_default.launch(have.path));
+      if (outdated) btn("Update", "", () => doInstall(app, "Updated"));
+      btn("Uninstall", "danger", () => doUninstall(app, have));
+      actions.append(h("span", { class: "size" }, `Installed \xB7 ${fmtBytes(have.wapp.store.bytes || 0)}`));
+    } else {
+      btn("Install", "primary", () => doInstall(app, "Installed"), { "aria-label": `Install ${app.name}` });
+      actions.append(h("span", { class: "size" }, app.size || ""));
+    }
+    return h(
+      "div",
+      { class: "card device", "data-slug": slug },
+      h("div", { class: "ico" }, app.icon),
+      h(
+        "div",
+        { class: "body" },
+        h("div", { class: "cat" }, h("span", { class: "kind kind-device" }, "\u{1F4BE} Installs on your device"), " \xB7 ", app.category),
+        h("h3", {}, app.name),
+        h("p", {}, app.desc),
+        h(
+          "div",
+          { class: "meta" },
+          h("span", { class: "pill", title: `${app.name} is distributed under the ${app.license} license by its authors.` }, app.license),
+          " ",
+          h("a", { href: "#", title: sourceId(src), onclick: (e) => {
+            e.preventDefault();
+            sdk_default.run("browser", { url: sourceUrl(src) });
+          } }, where)
+        ),
+        bar,
+        actions
+      )
+    );
+  }
+  function render2(f) {
+    if (f) filter = f;
+    const list = INSTALLABLE.filter(filter);
+    grid.replaceChildren(...list.map(card));
+    if (!list.length) grid.append(h("p", { class: "muted none" }, "No installable apps match."));
+  }
+  async function doInstall(app, verb) {
+    const slug = slugOf(app);
+    busy.set(slug, { pct: 0, text: "Asking for the file list\u2026" });
+    render2();
+    const b = await bundled2();
+    try {
+      const p = await install(app, {
+        bundled: b,
+        onProgress: (x) => {
+          const pct = x.totalBytes ? x.bytes / x.totalBytes * 100 : x.done / x.total * 100;
+          const text = `${x.done}/${x.total} files \xB7 ${fmtBytes(x.bytes)} of ${fmtBytes(x.totalBytes)}`;
+          busy.set(slug, { pct, text });
+          const el = grid.querySelector(`[data-slug="${slug}"]`);
+          if (el) {
+            el.querySelector(".progress").hidden = false;
+            el.querySelector(".progress i").style.width = pct.toFixed(1) + "%";
+            const s = el.querySelector(".busy");
+            if (s) s.textContent = text;
+          }
+          status(`GET ${x.via === "GitHub" ? "raw.githubusercontent.com" : "cdn.jsdelivr.net"} \u2026 PUT fs/apps/${slug}/${x.file}`);
+        }
+      });
+      busy.delete(slug);
+      await refresh();
+      status(`${verb} ${app.name} to ${p} from ${sourceId(app.install)}${b ? ", with its own copy of WOrS (2.4 GB)" : ""}. It runs from your disk, offline. It's on your desktop.`);
+    } catch (e) {
+      busy.delete(slug);
+      render2();
+      status(`${app.name}: ${e.message}`);
+    }
+  }
+  async function doUninstall(app, have) {
+    try {
+      await uninstall(have.path);
+      status(`Uninstalled ${app.name}: DELETE ${have.path} and ${have.wapp.entry.slice(3).split("/").slice(0, 3).join("/")}/.`);
+    } catch (e) {
+      status(`${e.status || ""} ${e.message}`);
+    }
+    await refresh();
+  }
+  sdk_default.on((m) => {
+    if (m.type === "fs-change" && m.machine === sdk_default.machine && /^\/apps\/[^/]+\.wapp$/.test(m.path || "") && !busy.size) refresh();
+  });
+  return { refresh, render: render2 };
+}
+
 // apps/store/apps/store/index.html.js
 sdk_default.applyTheme("store");
 var $ = (id) => document.getElementById(id);
 var cat = "All";
+var kind = "all";
 var installed = /* @__PURE__ */ new Map();
 var resolve = (a) => a.url === "self" ? `${base}index.html?m=wors-in-wors` : a.url;
 async function loadInstalled() {
@@ -628,15 +1051,18 @@ async function bundled() {
 }
 function render() {
   const q = $("q").value.trim().toLowerCase();
+  device.render((a) => !q || (a.name + " " + a.desc + " " + a.category + " " + a.license).toLowerCase().includes(q));
+  $("deviceSection").hidden = kind === "web";
+  $("webSection").hidden = kind === "device";
   const list = CATALOG.filter((a) => (cat === "All" || a.category === cat) && (!q || (a.name + " " + a.desc).toLowerCase().includes(q)));
   $("grid").replaceChildren(...list.map((a) => {
     const url = resolve(a);
     const wapp = installed.get(url);
     const card = document.createElement("div");
     card.className = "card";
-    card.innerHTML = `<div class="ico"></div><div class="body"><div class="cat"></div><h3></h3><p></p><div class="actions"></div></div>`;
+    card.innerHTML = `<div class="ico"></div><div class="body"><div class="cat"><span class="kind kind-web">\u{1F310} Opens a website</span> \xB7 <span></span></div><h3></h3><p></p><div class="actions"></div></div>`;
     card.querySelector(".ico").textContent = a.icon;
-    card.querySelector(".cat").textContent = a.category;
+    card.querySelector(".cat span:last-child").textContent = a.category;
     card.querySelector("h3").textContent = a.name;
     card.querySelector("p").textContent = a.desc;
     const actions = card.querySelector(".actions");
@@ -683,8 +1109,18 @@ for (const c of ["All", ...CATEGORIES]) {
     document.querySelectorAll(".filters button").forEach((x) => x.classList.toggle("active", x === b));
     render();
   };
-  $("filters").insertBefore(b, $("q"));
+  $("filters").append(b);
 }
+for (const b of document.querySelectorAll("#kinds [data-kind]")) {
+  b.onclick = () => {
+    kind = b.dataset.kind;
+    document.querySelectorAll("#kinds [data-kind]").forEach((x) => x.classList.toggle("active", x === b));
+    render();
+  };
+}
+var device = deviceSection($("device"), { status: (t) => {
+  $("status").textContent = t;
+}, bundled });
 $("q").addEventListener("input", render);
 $("ownInstall").onclick = async () => {
   let url = $("ownUrl").value.trim();
@@ -704,9 +1140,10 @@ $("ownInstall").onclick = async () => {
 };
 $("ownFiles").onclick = () => sdk_default.run("files", { path: "/home/user/Downloads" });
 sdk_default.on((m) => {
-  if (m.type === "fs-change" && m.machine === sdk_default.machine && (m.path || "").startsWith("/apps")) loadInstalled().then(render);
+  if (m.type === "fs-change" && m.machine === sdk_default.machine && [m.path, m.to].some((p) => /^\/apps(\/[^/]+\.wapp)?$/.test(p || ""))) loadInstalled().then(render);
 });
 await loadInstalled();
 render();
+await device.refresh();
 
 })().catch(error => console.error('WOrS application failed', error));

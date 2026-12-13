@@ -53,12 +53,27 @@ QuickJS → WebAssembly → the browser.
 
 WOrS runs ordinary web apps without modification, because of course it does, they're web apps:
 
-- **From the App Store:** a curated catalog of existing web apps checked to allow embedding: Photopea, Excalidraw, tldraw, JS Paint, Squoosh, draw.io, StackEdit, CyberChef, Desmos, GeoGebra, Webamp, Radio Garden, Wikipedia, Project Gutenberg, the Internet Archive, v86, Windows 93, and WOrS itself. Each install ships with its own 2.4 GB copy of WOrS. The catalog is [`apps/store/catalog.js`](apps/store/catalog.js); pull requests welcome.
+- **From the App Store, installed for real:** open-source, static web apps whose files are downloaded into your filesystem and run from it, offline: KeeWeb (passwords), Luckysheet (spreadsheets), ZenPen (writing), miniPaint, JS Paint, Piskel, AudioMass, Foliate (e-books), CyberChef, 2048, Tetris, A Dark Room, Pac-Man and Floppy Bird. Each comes from its authors' own repository or npm package, pinned to a commit or version, with its license on its card. See [Installing apps for real](#installing-apps-for-real).
+- **From the App Store, as websites:** a curated catalog of existing web apps checked to allow embedding: Photopea, Excalidraw, tldraw, JS Paint, Squoosh, draw.io, StackEdit, CyberChef, Desmos, GeoGebra, Webamp, Radio Garden, Wikipedia, Project Gutenberg, the Internet Archive, v86, Windows 93, and WOrS itself. Each install ships with its own 2.4 GB copy of WOrS. The catalog is [`apps/store/catalog.js`](apps/store/catalog.js); pull requests welcome.
 - **From a URL:** open it in Browser and click **Install**, or run `install https://example.com MyApp` in Terminal. (Sites that send `X-Frame-Options: DENY` refuse to become WOrS processes. Their loss.)
 - **From files:** in Files, click **Install app** and pick a folder or a `.zip` containing an `index.html`. The app is copied into `/apps/<name>/` and served out of the filesystem by the kernel, so relative paths, CSS, JS, images and `fetch()` of its own files all work.
 - **The included Calculator** ([`examples/calculator`](examples/calculator)) is a plain web app that knows nothing about WOrS. It's installed into the filesystem on first boot.
 
 Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To make them share the kernel, set `--wapp-mode: shared` in `/etc/kernel.css` or flip the switch in Settings > Kernel. You'll be judged for it.
+
+## Installing apps for real
+
+The App Store's **Installs on your device** section downloads an app into `/apps/<name>/` and writes `/apps/<name>.wapp` pointing at its entry page, so it runs from the WOrS filesystem through the kernel, offline. Its catalog is [`apps/store/installable.js`](apps/store/installable.js), and each entry names a source:
+
+```js
+{ name: 'Piskel', icon: '👾', category: 'Create', license: 'Apache-2.0',
+  install: { gh: 'piskelapp/piskel', ref: 'f8c61cf…', path: '', entry: 'index.html', exclude: ['dev/'] } }
+{ name: 'Luckysheet', …, install: { npm: 'luckysheet', version: '2.1.13', path: 'dist' } }
+```
+
+[`apps/store/install.js`](apps/store/install.js) asks [jsDelivr](https://www.jsdelivr.com) for the file list (`data.jsdelivr.com/v1/packages/gh/<repo>@<ref>?structure=flat`) and downloads each file from `cdn.jsdelivr.net`, six at a time, with `PUT fs/apps/<name>/<file>` for each. jsDelivr won't serve a GitHub repository over 50 MB (it answers `403`), so for those the list comes from GitHub's API (`git/trees/<ref>?recursive=1`) and the files from `raw.githubusercontent.com`. All three send CORS headers, so it works in WOrS Lite too. Refs are commits or versions, so an install today gets the same bytes as one next year. The store shows progress in files and bytes, and failures as status codes (`404 Not Found: the file list of …`). `store ls` and `store install <app>` do the same from the Terminal, and `uninstall <app>` removes the `.wapp` and the files.
+
+Installed apps are ordinary web pages served from your origin, so, like anything you install from a folder or a `.zip`, they can read your WOrS files. Only install apps you'd trust with them; the ones in the catalog are open source, from their authors' own repositories.
 
 ## What's in the box
 
@@ -67,7 +82,12 @@ Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To mak
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
 - **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `hack` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
 - **Photos** and **Media Player**: view images (zoom, rotate, set as wallpaper) and play audio and video, with seeking, served out of the filesystem by the kernel with real `206 Partial Content` responses.
-- **App Store**: see above.
+- **App Store**: see above. Every card says whether it **installs on your device** or **opens a website**.
+- **Calendar**: month and agenda views, repeating events, and your contacts' birthdays. Events live in `~/Calendar/calendar.ics`, which is plain iCalendar, so any other calendar can read it (and Calendar opens any `.ics` you give it).
+- **Contacts**: an address book of vCard files, one per person, in `~/Contacts/`. Import a `.vcf` with lots of people in it, export everyone to one.
+- **Clock**: the time here and in other cities, alarms (that ring while Clock is open), a timer and a stopwatch. Settings in `~/.config/clock/clock.json`.
+- **Weather**: forecasts from [Open-Meteo](https://open-meteo.com) (no account, no key). Your places are in `~/.config/weather/places.json`, and the last forecast for each is kept in `~/.cache/weather/`, so it still says something when you're offline.
+- **Calculator**: a perfectly ordinary web app ([`examples/calculator`](examples/calculator)), installed on first boot.
 - **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs, back and forward, history, bookmarks and downloads, all kept in the WOrS filesystem (`~/.config/browser/`, `~/Downloads`). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) (change it with `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
 - **Task Manager**: processes, fake memory usage, real disk usage, and every machine (kernel) that's running, including the ones apps left behind.
 - **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), wallpaper, kernel config, storage, backup to .zip and restore, and factory reset.

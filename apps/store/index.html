@@ -10,7 +10,22 @@
     .hero p { margin: 0; color: var(--wors-muted); font-size: 13px; max-width: 640px; }
     .filters { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 18px; align-items: center; }
     .filters button.active { background: var(--wors-accent); color: var(--wors-accent-fg); border-color: transparent; }
-    #q { margin-left: auto; width: 200px; }
+    #q { margin-left: auto; width: 200px; max-width: 100%; }
+    .kinds { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 18px 0; align-items: center; }
+    .kinds button.active { background: var(--wors-accent); color: var(--wors-accent-fg); border-color: transparent; }
+    .section-head { padding: 12px 18px 0; }
+    .section-head h2 { margin: 0 0 2px; font-size: 17px; }
+    .section-head p { margin: 0; color: var(--wors-muted); font-size: 12.5px; max-width: 720px; }
+    .kind { font-weight: 700; letter-spacing: 0; text-transform: none; }
+    .kind-device { color: var(--wors-ok); }
+    .kind-web { color: #6cc4ff; }
+    .card .meta { font-size: 11.5px; color: var(--wors-muted); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .card .meta a { color: inherit; }
+    .progress { height: 5px; border-radius: 3px; background: var(--wors-border); overflow: hidden; margin-top: 4px; }
+    .progress i { display: block; height: 100%; background: var(--wors-ok); transition: width .2s; }
+    .card .size.busy { margin-left: 0; font-variant-numeric: tabular-nums; }
+    .none { padding: 0 18px; }
+    @media (max-width: 520px) { .grid { grid-template-columns: 1fr; padding: 6px 10px 14px; } .filters, .kinds, .section-head, .own { padding-left: 10px; padding-right: 10px; } #q { margin-left: 0; width: 100%; } }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; padding: 6px 18px 18px; }
     .card { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--wors-border); border-radius: 12px; background: var(--wors-surface-2); }
     .card .ico { font-size: 34px; line-height: 1; flex: none; width: 44px; text-align: center; }
@@ -29,10 +44,29 @@
   <div class="content">
     <div class="hero">
       <h1>🛍️ App Store</h1>
-      <p>Existing web apps, checked to run on WOrS. Every app you install ships with its own complimentary copy of WOrS (2.4 GB), unless you switched to the shared kernel in Settings > Kernel.</p>
+      <p>Existing web apps, checked to run on WOrS. Some install on your device and work offline; others are websites that open in a window. Every app you install ships with its own complimentary copy of WOrS (2.4 GB), unless you switched to the shared kernel in Settings > Kernel.</p>
     </div>
-    <div class="filters" id="filters"><input id="q" type="search" placeholder="Search apps" aria-label="Search apps"></div>
-    <div class="grid" id="grid"></div>
+    <div class="kinds" id="kinds">
+      <button data-kind="all" class="active">All</button>
+      <button data-kind="device">💾 Installs on your device</button>
+      <button data-kind="web">🌐 Opens a website</button>
+      <input id="q" type="search" placeholder="Search apps" aria-label="Search apps">
+    </div>
+    <div id="deviceSection">
+      <div class="section-head">
+        <h2>💾 Installs on your device</h2>
+        <p>Open-source apps whose files are downloaded into your WOrS filesystem (<span class="mono">/apps/&lt;name&gt;/</span>) from their authors' own repositories, via jsDelivr or GitHub. They run from your disk, offline. Each keeps its own license, shown on its card.</p>
+      </div>
+      <div class="grid" id="device"></div>
+    </div>
+    <div id="webSection">
+      <div class="section-head">
+        <h2>🌐 Opens a website</h2>
+        <p>Web apps that live on someone else's computer. Installing one puts a shortcut on your desktop that opens the site in a window. They need the internet.</p>
+      </div>
+      <div class="filters" id="filters"></div>
+      <div class="grid" id="grid"></div>
+    </div>
     <h3 class="section">Install any other web app</h3>
     <div class="own">
       <input id="ownUrl" placeholder="https://… (it must allow being embedded)" aria-label="App URL">
@@ -45,9 +79,11 @@
   <script type="application/wors" data-bundle="../../runtime/dist/apps-store-0.js">
     import W, { fs, base } from '../../os/sdk.js';
     import { CATALOG, CATEGORIES } from './catalog.js';
+    import { deviceSection } from './device.js';
     W.applyTheme('store');
     const $ = (id) => document.getElementById(id);
     let cat = 'All';
+    let kind = 'all';
     let installed = new Map();
     const resolve = (a) => (a.url === 'self' ? `${base}index.html?m=wors-in-wors` : a.url);
 
@@ -62,15 +98,18 @@
 
     function render() {
       const q = $('q').value.trim().toLowerCase();
+      device.render((a) => !q || (a.name + ' ' + a.desc + ' ' + a.category + ' ' + a.license).toLowerCase().includes(q));
+      $('deviceSection').hidden = kind === 'web';
+      $('webSection').hidden = kind === 'device';
       const list = CATALOG.filter((a) => (cat === 'All' || a.category === cat) && (!q || (a.name + ' ' + a.desc).toLowerCase().includes(q)));
       $('grid').replaceChildren(...list.map((a) => {
         const url = resolve(a);
         const wapp = installed.get(url);
         const card = document.createElement('div');
         card.className = 'card';
-        card.innerHTML = `<div class="ico"></div><div class="body"><div class="cat"></div><h3></h3><p></p><div class="actions"></div></div>`;
+        card.innerHTML = `<div class="ico"></div><div class="body"><div class="cat"><span class="kind kind-web">🌐 Opens a website</span> · <span></span></div><h3></h3><p></p><div class="actions"></div></div>`;
         card.querySelector('.ico').textContent = a.icon;
-        card.querySelector('.cat').textContent = a.category;
+        card.querySelector('.cat span:last-child').textContent = a.category;
         card.querySelector('h3').textContent = a.name;
         card.querySelector('p').textContent = a.desc;
         const actions = card.querySelector('.actions');
@@ -101,8 +140,12 @@
       b.textContent = c;
       b.classList.toggle('active', c === cat);
       b.onclick = () => { cat = c; document.querySelectorAll('.filters button').forEach((x) => x.classList.toggle('active', x === b)); render(); };
-      $('filters').insertBefore(b, $('q'));
+      $('filters').append(b);
     }
+    for (const b of document.querySelectorAll('#kinds [data-kind]')) {
+      b.onclick = () => { kind = b.dataset.kind; document.querySelectorAll('#kinds [data-kind]').forEach((x) => x.classList.toggle('active', x === b)); render(); };
+    }
+    const device = deviceSection($('device'), { status: (t) => { $('status').textContent = t; }, bundled });
     $('q').addEventListener('input', render);
     $('ownInstall').onclick = async () => {
       let url = $('ownUrl').value.trim();
@@ -115,9 +158,11 @@
       $('ownUrl').value = $('ownName').value = '';
     };
     $('ownFiles').onclick = () => W.run('files', { path: '/home/user/Downloads' });
-    W.on((m) => { if (m.type === 'fs-change' && m.machine === W.machine && (m.path || '').startsWith('/apps')) loadInstalled().then(render); });
+    // Only .wapp files matter here, not every file an install writes into /apps/<name>/.
+    W.on((m) => { if (m.type === 'fs-change' && m.machine === W.machine && [m.path, m.to].some((p) => /^\/apps(\/[^/]+\.wapp)?$/.test(p || ''))) loadInstalled().then(render); });
     await loadInstalled();
     render();
+    await device.refresh();
   </script>
   <script type="module" src="../../runtime/dist/browser.js"></script>
 </body>
