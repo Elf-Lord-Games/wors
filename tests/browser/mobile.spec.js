@@ -16,56 +16,71 @@ async function signIn(page, url = '/') {
 
 const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth);
 
-test('phone mode: home screen, full-screen apps, Recents, Back and Home', async ({ page }) => {
-  const errors = [];
+// CI machines are slower than ours: each test boots its own WOrS, so give it room.
+test.beforeEach(() => test.setTimeout(120000));
+
+const errors = [];
+test.beforeEach(({ page }) => {
+  errors.length = 0;
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
     if (message.type() === 'error' && /WOrS application failed|QuickJS job:|WOrS runtime failed/.test(message.text())) errors.push(message.text());
   });
+});
+test.afterEach(() => expect(errors).toEqual([]));
+
+/** Signs in and goes to the home screen (first boot opens the README). */
+async function home(page) {
   await signIn(page);
   await expect(page.locator('body')).toHaveClass(/wors-phone/);
-  // First boot opens the README; start from the home screen.
   await page.getByRole('button', { name: 'Home', exact: true }).tap();
   await expect(page.locator('.wors-window.wors-focused')).toHaveCount(0);
+}
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+/** Opens an app by tapping its home screen icon and waits for it to fill the screen. */
+async function open(page, app) {
+  await page.locator(`.wors-icon[data-app="${app}"]`).tap();
+  const win = page.locator(`.wors-window.wors-focused[data-app="${app}"]`);
+  await expect(win).toBeVisible({ timeout: 30000 });
+  return page.locator(`.wors-window[data-pid="${await win.getAttribute('data-pid')}"]`);
+}
 
-  // The home screen: the same apps as the desktop, in a grid, with tap targets a finger can hit.
+test('phone mode: a home screen of apps, with finger-sized targets', async ({ page }) => {
+  await home(page);
   const terminalIcon = page.locator('.wors-icon[data-app="terminal"]');
   await expect(terminalIcon).toBeVisible();
   await expect(page.locator('.wors-icon[data-app="files"]')).toBeVisible();
   await expect(page.locator('.wors-taskbar')).toBeHidden();
-  for (const el of [terminalIcon, page.getByRole('button', { name: 'Back', exact: true }), page.getByRole('button', { name: 'Recents', exact: true })]) {
+  for (const el of [terminalIcon, button(page, 'Back'), button(page, 'Home'), button(page, 'Recents')]) {
     const box = await el.boundingBox();
     expect(box.width).toBeGreaterThanOrEqual(44);
     expect(box.height).toBeGreaterThanOrEqual(44);
   }
   expect(await noHorizontalOverflow(page)).toBe(true);
   await page.screenshot({ path: `${shots}/phone-home.png` });
+});
 
-  // Tap an app: it opens full screen, with no window chrome.
-  await terminalIcon.tap();
-  const term = page.locator('.wors-window[data-app="terminal"]');
-  await expect(term).toBeVisible();
+test('phone mode: apps open full screen, Recents switches between them, Home keeps them running', async ({ page }) => {
+  await home(page);
+  const term = await open(page, 'terminal');
   const viewport = page.viewportSize();
   await expect.poll(async () => { const b = await term.boundingBox(); return [b.x, b.width]; }).toEqual([0, viewport.width]); // once the opening animation ends
   expect((await term.boundingBox()).height).toBeGreaterThan(viewport.height * 0.8);
   await expect(term.locator('.wors-titlebar')).toBeHidden();
   await expect(page.locator('.wors-status-title')).toHaveText('Terminal');
-  const terminal = page.frameLocator('iframe[src*="apps/terminal/index.html"]');
-  await expect(terminal.getByRole('textbox', { name: 'Command', exact: true })).toBeVisible();
-  await page.waitForTimeout(500);
+  const terminal = page.frameLocator(`.wors-window[data-pid="${await term.getAttribute('data-pid')}"] iframe`);
+  await expect(terminal.getByRole('textbox', { name: 'Command', exact: true })).toBeVisible({ timeout: 30000 });
   expect(await noHorizontalOverflow(page)).toBe(true);
   await page.screenshot({ path: `${shots}/phone-app.png` });
 
-  // A second app replaces it on screen; Back returns to the first, which kept running.
-  await page.getByRole('button', { name: 'Home', exact: true }).tap();
+  // A second app replaces it on screen.
+  await button(page, 'Home').tap();
   await expect(term).toBeHidden();
-  await page.locator('.wors-icon[data-app="files"]').tap();
-  const files = page.locator('.wors-window[data-app="files"]');
-  await expect(files).toBeVisible();
+  const files = await open(page, 'files');
   await expect(term).toBeHidden();
 
-  // Recents lists both; tapping a card switches to it.
-  await page.getByRole('button', { name: 'Recents', exact: true }).tap();
+  // Recents lists every window; tapping a card switches to it.
+  await button(page, 'Recents').tap();
   const recents = page.getByRole('dialog', { name: 'Recent apps' });
   await expect(recents).toBeVisible();
   await expect(recents.locator('.wors-recent')).toHaveCount(await page.locator('.wors-window').count());
@@ -78,55 +93,62 @@ test('phone mode: home screen, full-screen apps, Recents, Back and Home', async 
   await expect(term).toBeVisible();
   await expect(files).toBeHidden();
 
-  // Home goes back to the grid; the apps keep running.
-  await page.getByRole('button', { name: 'Home', exact: true }).tap();
+  // Home goes back to the grid; the apps keep running, and tapping an icon returns to the running copy.
+  await button(page, 'Home').tap();
   await expect(term).toBeHidden();
-  await expect(terminalIcon).toBeVisible();
-  expect(await page.locator('.wors-window').count()).toBeGreaterThanOrEqual(2);
-
-  // Back from an app opened by another app returns to the one that opened it.
-  await terminalIcon.tap();
+  await expect(page.locator('.wors-icon[data-app="terminal"]')).toBeVisible();
+  await expect(term).toHaveCount(1);
+  await expect(files).toHaveCount(1);
+  await page.locator('.wors-icon[data-app="terminal"]').tap();
   await expect(term).toBeVisible();
+  await expect(page.locator('.wors-window[data-app="terminal"]')).toHaveCount(1);
+});
+
+test('phone mode: Back returns to the app you came from, and Recents closes apps', async ({ page }) => {
+  await home(page);
+  const term = await open(page, 'terminal');
   const { pid } = await page.evaluate(async () => (await fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Notepad', entry: 'apps/notepad/index.html', args: { path: '/home/user/phone.txt' } }) })).json());
   const notepad = page.locator(`.wors-window[data-pid="${pid}"]`);
-  await expect(notepad).toBeVisible();
-  await page.getByRole('button', { name: 'Back', exact: true }).tap();
+  await expect(notepad).toBeVisible({ timeout: 30000 });
+  await button(page, 'Back').tap();
   await expect(term).toBeVisible();
   await expect(notepad).toBeHidden();
-  await page.getByRole('button', { name: 'Back', exact: true }).tap();
+  await button(page, 'Back').tap();
   await expect(term).toBeHidden();
-  await expect(terminalIcon).toBeVisible();
+  await expect(page.locator('.wors-icon[data-app="terminal"]')).toBeVisible();
 
   // Closing from Recents kills the process.
-  await page.getByRole('button', { name: 'Recents', exact: true }).tap();
-  await recents.getByRole('button', { name: 'Close Notepad: phone.txt' }).tap();
+  await button(page, 'Recents').tap();
+  const recents = page.getByRole('dialog', { name: 'Recent apps' });
+  await recents.getByRole('button', { name: 'Close Notepad: phone.txt' }).tap({ timeout: 30000 });
   await expect(notepad).toHaveCount(0);
   await expect.poll(() => page.evaluate(async (pid) => (await (await fetch('sys/proc')).json()).some((p) => p.pid === pid), pid)).toBe(false);
-  await page.getByRole('button', { name: 'Back', exact: true }).tap();
+  await button(page, 'Back').tap();
   await expect(recents).toBeHidden();
+});
 
-  // Long-press an icon for its context menu, shown as a sheet above the nav bar.
-  const icon = await terminalIcon.boundingBox();
+test('phone mode: long-press for a context menu, toasts clear of the nav bar', async ({ page }) => {
+  await home(page);
+  // Long-press an icon (real touch events): the menu appears while the finger is still down, as a sheet above the nav bar.
+  const icon = await page.locator('.wors-icon[data-app="terminal"]').boundingBox();
   const cdp = await page.context().newCDPSession(page);
-  const point = { x: icon.x + icon.width / 2, y: icon.y + icon.height / 2 };
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
-  await page.waitForTimeout(800);
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   const menu = page.locator('.wors-context');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: icon.x + icon.width / 2, y: icon.y + icon.height / 2 }] });
   await expect(menu).toBeVisible();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await expect(menu.getByRole('menuitem', { name: 'Show .wapp file' })).toBeVisible();
   const sheet = await menu.boundingBox();
   const nav = await page.locator('.wors-navbar').boundingBox();
   expect(sheet.y + sheet.height).toBeLessThanOrEqual(nav.y);
   await expect(page.locator('.wors-window.wors-focused')).toHaveCount(0); // the long press didn't also open it
-  await page.getByRole('button', { name: 'Back', exact: true }).tap();
+  await button(page, 'Back').tap();
   await expect(menu).toHaveCount(0);
 
-  // Toasts drop from the top, clear of the nav bar.
   await page.evaluate(() => window.wors.toast('Hello from the test.'));
-  const toast = await page.locator('.wors-toast').last().boundingBox();
-  expect(toast.y + toast.height).toBeLessThan(nav.y);
-  expect(errors).toEqual([]);
+  const toast = page.locator('.wors-toast', { hasText: 'Hello from the test.' });
+  await expect(toast).toBeVisible();
+  const box = await toast.boundingBox();
+  expect(box.y + box.height).toBeLessThan(nav.y);
 });
 
 test('phone mode can be forced off with ?mobile=0, and on with the kernel setting', async ({ page }) => {
