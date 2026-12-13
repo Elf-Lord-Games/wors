@@ -36,5 +36,6 @@ document.getElementById("deny").onclick = () => {
   document.getElementById("denied").style.display = "block";
 };
 document.getElementById("retry").onclick = () => location.reload();
+document.getElementById("allow").disabled = document.getElementById("deny").disabled = false;
 
 })().catch(error => console.error('WOrS application failed', error));

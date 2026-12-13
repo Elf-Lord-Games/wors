@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openTerminal } from './terminal.js';
 
 // The Browser runs inside the QuickJS runtime, which only sees the browser APIs
 // runtime/browser.js hands it. If one it needs is missing, startup fails
@@ -14,11 +15,8 @@ test('the Browser starts and opens a page in a tab', async ({ page, context }) =
   await expect(page.locator('#wors-desktop')).toBeVisible({ timeout: 30000 });
 
   // Open it the way a user would: Alt+T for a Terminal, then `open <url>`.
-  await page.keyboard.press('Alt+t');
-  await expect.poll(() => page.frames().some((f) => f.url().includes('apps/terminal/'))).toBe(true);
-  await page.waitForTimeout(2000);
-  await page.keyboard.type('open https://example.com/');
-  await page.keyboard.press('Enter');
+  const input = (await openTerminal(page)).getByRole('textbox', { name: 'Command', exact: true });
+  await input.fill('open https://example.com/'); await input.press('Enter');
   await expect.poll(() => page.frames().some((f) => f.url().includes('apps/browser/'))).toBe(true);
   const browser = page.frames().find((f) => f.url().includes('apps/browser/'));
   await expect(browser.locator('body')).toContainText('example.com', { timeout: 15000 });
