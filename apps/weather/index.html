@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weather</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    [hidden] { display: none !important; }
+    .toolbar { flex-wrap: wrap; }
+    #place { max-width: 220px; }
+    .search { position: relative; flex: 1; min-width: 160px; max-width: 320px; }
+    .search input { width: 100%; }
+    #results { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 5; background: var(--wors-surface); border: 1px solid var(--wors-border); border-radius: 8px; box-shadow: var(--wors-shadow); overflow: hidden; }
+    #results button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; background: none; padding: 7px 10px; }
+    #results button:hover, #results button:focus { background: var(--wors-surface-2); filter: none; }
+    #results .muted { font-size: 12px; }
+    .unit button.active { background: var(--wors-accent); color: var(--wors-accent-fg); border-color: transparent; }
+    .content { padding: 16px 18px; display: flex; flex-direction: column; gap: 16px; }
+    .now { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 18px; border-radius: 16px; background: linear-gradient(135deg, color-mix(in srgb, var(--sky, #3d8bfd) 55%, var(--wors-surface-2)), var(--wors-surface-2)); border: 1px solid var(--wors-border); }
+    .now .icon { font-size: 72px; line-height: 1; }
+    .now .temp { font: 300 64px/1 var(--wors-font); }
+    .now .desc { font-size: 18px; font-weight: 600; }
+    .now .where { font-size: 13px; color: var(--wors-muted); }
+    .now .facts { margin-left: auto; display: grid; grid-template-columns: auto auto; gap: 4px 14px; font-size: 13px; }
+    .now .facts span:nth-child(odd) { color: var(--wors-muted); }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--wors-muted); margin: 0 0 6px; font-weight: 600; }
+    .hours { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
+    .hour { flex: none; width: 62px; text-align: center; padding: 8px 4px; border-radius: 10px; background: var(--wors-surface-2); border: 1px solid var(--wors-border); display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+    .hour .i { font-size: 22px; }
+    .hour .tt { font-size: 14px; font-weight: 600; }
+    .hour .p { color: #6cc4ff; font-size: 11px; min-height: 13px; }
+    .days { display: flex; flex-direction: column; gap: 4px; }
+    .day { display: grid; grid-template-columns: 96px 32px 44px 1fr 44px 52px; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--wors-surface-2); border: 1px solid var(--wors-border); font-size: 13.5px; }
+    .day .i { font-size: 22px; text-align: center; }
+    .day .lo { color: var(--wors-muted); text-align: right; }
+    .day .p { color: #6cc4ff; font-size: 12px; text-align: right; }
+    .bar { height: 6px; border-radius: 3px; background: var(--wors-border); position: relative; }
+    .bar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #6cc4ff, #ffd166, #ff7b54); }
+    .empty { text-align: center; color: var(--wors-muted); margin-top: 10vh; }
+    .empty .big { font-size: 64px; }
+    .credit { font-size: 11.5px; color: var(--wors-muted); }
+    .credit a { color: inherit; }
+    @media (max-width: 560px) {
+      .now .facts { margin-left: 0; }
+      .now .temp { font-size: 48px; }
+      .now .icon { font-size: 54px; }
+      .day { grid-template-columns: 54px 26px 36px 1fr 36px; }
+      .day .p { display: none; }
+      #place { max-width: 140px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <select id="place" aria-label="Saved places"></select>
+    <button id="remove" title="Forget this place" aria-label="Forget this place">×</button>
+    <div class="search">
+      <input id="q" type="search" placeholder="Search for a city" aria-label="Search for a city" autocomplete="off">
+      <div id="results" hidden></div>
+    </div>
+    <button id="locate" title="Use my location" aria-label="Use my location">📍</button>
+    <span class="grow"></span>
+    <span class="unit"><button id="uC">°C</button><button id="uF">°F</button></span>
+    <button id="refresh" title="Refresh" aria-label="Refresh">⟳</button>
+  </div>
+  <div class="content" id="main"></div>
+  <div class="statusbar" id="status">Ready.</div>
+  <script type="application/wors" src="../../runtime/dist/apps-weather-0.js" data-source="weather.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

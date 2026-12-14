@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clock</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    [hidden] { display: none !important; }
+    .tabs { display: flex; gap: 4px; }
+    .tabs button.active { background: var(--wors-accent); color: var(--wors-accent-fg); border-color: transparent; }
+    .pane { flex: 1; overflow: auto; padding: 18px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+    .big { font: 300 clamp(40px, 13vw, 84px)/1 var(--wors-font); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+    .big small { font-size: .35em; color: var(--wors-muted); margin-left: .2em; }
+    .date { color: var(--wors-muted); font-size: 15px; }
+    .list { width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 8px; }
+    .item { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--wors-border); border-radius: 12px; background: var(--wors-surface-2); }
+    .item .main { flex: 1; min-width: 0; }
+    .item .t { font-size: 26px; font-variant-numeric: tabular-nums; font-weight: 300; }
+    .item .l { font-size: 12.5px; color: var(--wors-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .item.off .t { color: var(--wors-muted); }
+    .item.ringing { border-color: var(--wors-danger); animation: ring .5s infinite alternate; }
+    @keyframes ring { to { background: color-mix(in srgb, var(--wors-danger) 25%, var(--wors-surface-2)); } }
+    .add { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; max-width: 560px; align-items: center; }
+    .add > input:not([type=checkbox]), .add > select { flex: 1; min-width: 120px; }
+    .days { display: flex; gap: 3px; flex-wrap: wrap; }
+    .days label { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 26px; border: 1px solid var(--wors-border); border-radius: 6px; font-size: 11.5px; cursor: pointer; }
+    .days input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+    .days label:has(input:focus-visible) { outline: 2px solid var(--wors-accent); }
+    .days label:has(input:checked) { background: var(--wors-accent); color: var(--wors-accent-fg); border-color: transparent; }
+    .switch { appearance: none; width: 38px; height: 22px; border-radius: 99px; background: var(--wors-border) !important; position: relative; cursor: pointer; padding: 0 !important; flex: none; }
+    .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+    .switch:checked { background: var(--wors-accent) !important; }
+    .switch:checked::after { left: 19px; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .controls button { min-width: 92px; padding: 8px 14px; font-size: 14px; }
+    .presets { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+    .timer-set { display: flex; gap: 6px; align-items: center; }
+    .timer-set input { width: 64px; text-align: center; font-size: 18px; }
+    .ring { width: min(260px, 60vw); aspect-ratio: 1; position: relative; display: grid; place-items: center; }
+    .ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+    .ring .big { font-size: clamp(32px, 9vw, 56px); }
+    #laps { max-width: 360px; }
+    #laps td:last-child, #laps th:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+    .empty { color: var(--wors-muted); font-size: 13px; text-align: center; }
+    .note { color: var(--wors-muted); font-size: 12px; text-align: center; max-width: 460px; }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="clock" class="active">Clock</button>
+      <button role="tab" data-tab="alarms">Alarms</button>
+      <button role="tab" data-tab="timer">Timer</button>
+      <button role="tab" data-tab="stopwatch">Stopwatch</button>
+    </div>
+  </div>
+
+  <section class="pane" id="clock">
+    <div class="big" id="now"></div>
+    <div class="date" id="today"></div>
+    <div class="list" id="world"></div>
+    <div class="add">
+      <input id="zone" list="zones" placeholder="Add a city or timezone, e.g. Tokyo" aria-label="Timezone">
+      <datalist id="zones"></datalist>
+      <button id="addZone">Add</button>
+    </div>
+  </section>
+
+  <section class="pane" id="alarms" hidden>
+    <div class="list" id="alarmList"></div>
+    <div class="add">
+      <input id="alarmTime" type="time" value="07:00" aria-label="Alarm time" style="flex:0 0 auto">
+      <input id="alarmLabel" placeholder="Label (optional)" aria-label="Alarm label">
+      <div class="days" id="alarmDays"></div>
+      <button id="addAlarm" class="primary">Add alarm</button>
+    </div>
+    <p class="note">Alarms ring while Clock is open (minimised is fine). Close it and they don't: WOrS can't wake a browser tab that isn't there, much like an alarm clock that isn't plugged in.</p>
+  </section>
+
+  <section class="pane" id="timer" hidden>
+    <div class="ring">
+      <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="none" stroke="var(--wors-border)" stroke-width="5"/><circle id="arc" cx="50" cy="50" r="46" fill="none" stroke="var(--wors-accent)" stroke-width="5" stroke-linecap="round" stroke-dasharray="289.03" stroke-dashoffset="0"/></svg>
+      <div class="big" id="timerOut">5:00</div>
+    </div>
+    <div class="timer-set" id="timerSet">
+      <input id="tH" type="number" min="0" max="99" value="0" aria-label="Hours"> h
+      <input id="tM" type="number" min="0" max="59" value="5" aria-label="Minutes"> m
+      <input id="tS" type="number" min="0" max="59" value="0" aria-label="Seconds"> s
+    </div>
+    <div class="presets" id="presets"></div>
+    <div class="controls"><button id="timerGo" class="primary">Start</button><button id="timerReset">Reset</button></div>
+  </section>
+
+  <section class="pane" id="stopwatch" hidden>
+    <div class="big" id="swOut">0:00.00</div>
+    <div class="controls"><button id="swGo" class="primary">Start</button><button id="swLap">Lap</button><button id="swReset">Reset</button></div>
+    <table id="laps"><thead><tr><th>Lap</th><th>Split</th><th>Total</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <div class="statusbar" id="status">Time is an API now: the taskbar clock polls GET sys/time. This one just asks the browser.</div>
+  <script type="application/wors" src="../../runtime/dist/apps-clock-0.js" data-source="clock.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

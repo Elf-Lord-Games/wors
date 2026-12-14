@@ -1,0 +1,1490 @@
+(async () => {
+// os/npm.js
+var WORLD = "/var/lib/npm/world.json";
+var ROOT = "/node_modules";
+var DEFAULT_REGISTRY = "https://registry.npmjs.org/";
+var STATUS = { 400: "Bad Request", 404: "Not Found", 409: "Conflict", 416: "Range Not Satisfiable", 422: "Unprocessable Content", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable" };
+var fail = (status, message) => Object.assign(new Error(message), { status, statusText: STATUS[status] || "" });
+var FULL = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+var PARTIAL = /^v?(\d+|[xX*])?(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+var ver = (major, minor, patch, pre = []) => ({ major, minor, patch, pre });
+function parse(v) {
+  const m = FULL.exec(String(v).trim());
+  return m && ver(+m[1], +m[2], +m[3], m[4] ? m[4].split(".") : []);
+}
+function partial(s) {
+  const m = PARTIAL.exec(s);
+  if (!m) return null;
+  const n = (x) => x === void 0 || /^[xX*]$/.test(x) ? null : +x;
+  return ver(n(m[1]), n(m[2]), n(m[3]), m[4] ? m[4].split(".") : []);
+}
+var fill = (p) => ver(p.major ?? 0, p.minor ?? 0, p.patch ?? 0, p.pre);
+function compare(a, b) {
+  if (typeof a === "string") a = parse(a);
+  if (typeof b === "string") b = parse(b);
+  for (const k of ["major", "minor", "patch"]) if (a[k] !== b[k]) return a[k] - b[k];
+  if (!a.pre.length || !b.pre.length) return b.pre.length - a.pre.length;
+  for (let i = 0; ; i++) {
+    const x = a.pre[i], y = b.pre[i];
+    if (x === void 0 && y === void 0) return 0;
+    if (x === void 0) return -1;
+    if (y === void 0) return 1;
+    if (x === y) continue;
+    const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+    if (nx && ny) return +x - +y;
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+}
+function comparators(range) {
+  const out = [];
+  const hyphen = /^\s*(\S+)\s+-\s+(\S+)\s*$/.exec(range);
+  if (hyphen) {
+    const lo = partial(hyphen[1]), hi = partial(hyphen[2]);
+    if (!lo || !hi) throw fail(400, `invalid range: ${range}`);
+    out.push([">=", fill(lo)]);
+    if (hi.major === null) return out;
+    if (hi.minor === null) out.push(["<", ver(hi.major + 1, 0, 0)]);
+    else if (hi.patch === null) out.push(["<", ver(hi.major, hi.minor + 1, 0)]);
+    else out.push(["<=", hi]);
+    return out;
+  }
+  for (const token of range.replace(/(>=|<=|>|<|=|\^|~>?)\s+/g, "$1").split(/\s+/).filter(Boolean)) {
+    const m = /^(>=|<=|>|<|=|\^|~>?|)(.*)$/.exec(token);
+    const op = m[1], p = partial(m[2]);
+    if (!p) throw fail(400, `invalid range: ${range}`);
+    if (p.major === null) {
+      if (op === "<" || op === ">") out.push(["<", ver(0, 0, 0)]);
+      continue;
+    }
+    const full = p.minor !== null && p.patch !== null;
+    const next = p.minor === null ? ver(p.major + 1, 0, 0) : ver(p.major, p.minor + 1, 0);
+    if (op === "^") {
+      const hi = p.major > 0 || p.minor === null ? ver(p.major + 1, 0, 0) : p.minor > 0 || p.patch === null ? ver(0, p.minor + 1, 0) : ver(0, 0, p.patch + 1);
+      out.push([">=", fill(p)], ["<", hi]);
+    } else if (op === "~" || op === "~>") out.push([">=", fill(p)], ["<", next]);
+    else if (op === ">") out.push(full ? [">", p] : [">=", next]);
+    else if (op === ">=") out.push([">=", fill(p)]);
+    else if (op === "<") out.push(["<", fill(p)]);
+    else if (op === "<=") out.push(full ? ["<=", p] : ["<", next]);
+    else out.push(...full ? [["=", p]] : [[">=", fill(p)], ["<", next]]);
+  }
+  return out;
+}
+function satisfies(version, range = "*") {
+  const v = parse(version);
+  if (!v) return false;
+  return String(range).split("||").some((part) => {
+    const cs = comparators(part.trim() || "*");
+    if (v.pre.length && !cs.some(([, c]) => c.pre.length && c.major === v.major && c.minor === v.minor && c.patch === v.patch)) return false;
+    return cs.every(([op, c]) => {
+      const d = compare(v, c);
+      return op === ">=" ? d >= 0 : op === ">" ? d > 0 : op === "<" ? d < 0 : op === "<=" ? d <= 0 : d === 0;
+    });
+  });
+}
+var NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+function parseSpec(spec) {
+  spec = String(spec).trim();
+  const at = spec.lastIndexOf("@");
+  const name = at > 0 ? spec.slice(0, at) : spec;
+  const range = at > 0 ? spec.slice(at + 1) || "latest" : "latest";
+  if (!NAME.test(name)) {
+    if (/^(https?:|git[+:]|github:|file:|\.{0,2}\/)/.test(spec)) throw fail(501, `${spec}: WOrS installs from the registry only. (It has fetch(), not git.)`);
+    throw fail(400, `${spec}: not a valid package name`);
+  }
+  if (/^(https?:|git[+:]|github:|file:|npm:)/.test(range)) throw fail(501, `${spec}: WOrS installs from the registry only`);
+  return { name, range };
+}
+async function registry() {
+  try {
+    const m = /^\s*registry\s*=\s*(\S+)/m.exec(await fs.read("/etc/npmrc"));
+    if (m) return m[1].endsWith("/") ? m[1] : m[1] + "/";
+  } catch {
+  }
+  return DEFAULT_REGISTRY;
+}
+async function get(url2, what, init = {}) {
+  let r;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      r = await fetch(url2, { cache: "no-store", ...init });
+      if (r.status !== 429 && r.status < 500 || attempt >= 4) break;
+    } catch (e) {
+      if (attempt >= 4) throw fail(503, `${what}: the registry is unreachable (${e.message})`);
+    }
+    await new Promise((ok) => setTimeout(ok, 500 * 2 ** attempt));
+  }
+  if (r.status === 404) throw fail(404, `${what} is not in the npm registry. (Typo? Squatter? Left-pad incident?)`);
+  if (!r.ok) throw fail(502, `${what}: the registry answered ${r.status} ${r.statusText}`);
+  return r;
+}
+async function packument(ctx, name) {
+  if (!ctx.packuments.has(name)) {
+    const url2 = ctx.registry + name.replace("/", "%2f");
+    ctx.packuments.set(name, get(url2, `'${name}'`, { headers: { Accept: "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8" } }).then((r) => r.json()));
+  }
+  return ctx.packuments.get(name);
+}
+function pickVersion(doc, range) {
+  const tags = doc["dist-tags"] || {};
+  const versions = doc.versions || {};
+  if (tags[range] && versions[tags[range]]) return versions[tags[range]];
+  if (versions[range]) return versions[range];
+  if (tags.latest && versions[tags.latest] && satisfies(tags.latest, range)) return versions[tags.latest];
+  const best = Object.keys(versions).filter((v) => satisfies(v, range)).sort(compare).pop();
+  if (!best) throw fail(416, `no version of ${doc.name} satisfies '${range}' (latest is ${tags.latest || "nothing"})`);
+  return versions[best];
+}
+var td = new TextDecoder();
+async function untgz(tgz) {
+  const tar = await new Response(tgz.stream().pipeThrough(new DecompressionStream("gzip"))).blob();
+  const files2 = [];
+  let off = 0, longName = null, paxPath = null;
+  while (off + 512 <= tar.size) {
+    const h2 = new Uint8Array(await tar.slice(off, off + 512).arrayBuffer());
+    if (h2.every((b) => b === 0)) break;
+    const str = (a, b) => {
+      const s = td.decode(h2.subarray(a, b));
+      const z = s.indexOf("\0");
+      return z < 0 ? s : s.slice(0, z);
+    };
+    const size = parseInt(str(124, 136).trim() || "0", 8) || 0;
+    const type = h2[156];
+    const data = off + 512;
+    off = data + Math.ceil(size / 512) * 512;
+    if (type === 76) {
+      longName = (await tar.slice(data, data + size).text()).replace(/\0[\s\S]*$/, "");
+      continue;
+    }
+    if (type === 120) {
+      const m = /\d+ path=([^\n]*)\n/.exec(await tar.slice(data, data + size).text());
+      paxPath = m ? m[1] : null;
+      continue;
+    }
+    if (type === 103) continue;
+    let name = str(0, 100);
+    const ustarPrefix = str(345, 500);
+    if (ustarPrefix) name = `${ustarPrefix}/${name}`;
+    if (paxPath) name = paxPath;
+    else if (longName) name = longName;
+    paxPath = longName = null;
+    if (type !== 0 && type !== 48 && type !== 55) continue;
+    files2.push({ name, blob: tar.slice(data, data + size) });
+  }
+  return files2;
+}
+async function verify(blob, dist, name) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  const sri = String(dist.integrity || "").split(/\s+/).find((s) => s.startsWith("sha512-"));
+  if (!subtle) return "unchecked (no SubtleCrypto here: not a secure context)";
+  if (!sri && !dist.shasum) return "unchecked (the registry sent no checksum)";
+  const algo = sri ? "SHA-512" : "SHA-1";
+  const digest = new Uint8Array(await blob.arrayBuffer().then(subtle.digest.bind(subtle, algo)));
+  let ok;
+  if (sri) ok = btoa(String.fromCharCode(...digest)) === sri.slice(7);
+  else ok = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("") === dist.shasum;
+  if (!ok) throw fail(422, `${name}: integrity check failed. The tarball is not what the registry promised. Not installing it.`);
+  return algo.toLowerCase();
+}
+async function readPkg(dir) {
+  try {
+    return JSON.parse(await fs.read(`${dir}/package.json`));
+  } catch {
+    return null;
+  }
+}
+async function readWorld() {
+  try {
+    return { explicit: {}, added: {}, ...JSON.parse(await fs.read(WORLD)) };
+  } catch {
+    return { explicit: {}, added: {} };
+  }
+}
+var writeWorld = (w) => fs.write(WORLD, JSON.stringify(w, null, 2), { parents: true });
+var unalias = (range) => String(range).startsWith("npm:") ? parseSpec(range.slice(4)) : null;
+async function writeHard(path, blob) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.write(path, blob, { parents: true });
+    } catch (e) {
+      if (e.status || attempt >= 3) throw e;
+      await new Promise((ok) => setTimeout(ok, 300 * 2 ** attempt));
+    }
+  }
+}
+async function place(ctx, name, range, root, top) {
+  const dir = `${root}/${name}`;
+  const alias = unalias(range);
+  if (alias) range = alias.range;
+  const doc = await packument(ctx, alias ? alias.name : name);
+  const v = pickVersion(doc, range);
+  const existing = await readPkg(dir);
+  if (existing && (existing.version === v.version || !top && satisfies(existing.version, range))) {
+    ctx.claimed.set(dir, existing.version);
+    return { name, version: existing.version, dir, pkg: existing, fresh: false };
+  }
+  ctx.claimed.set(dir, v.version);
+  const dist = v.dist || {};
+  if (!dist.tarball) throw fail(502, `${name}@${v.version} has no tarball`);
+  ctx.log(`GET ${dist.tarball}`);
+  const tgz = await (await get(dist.tarball, `${name}@${v.version}`)).blob();
+  const checked = await verify(tgz, dist, `${name}@${v.version}`);
+  const files2 = await untgz(tgz);
+  if (existing) await fs.rm(dir, { recursive: true });
+  let pkg = null;
+  for (const f of files2) {
+    const rel = f.name.replace(/^\/*[^/]+\//, "");
+    if (!rel || rel.split("/").includes("..")) continue;
+    await writeHard(`${dir}/${rel}`, f.blob);
+    if (rel === "package.json") pkg = JSON.parse(await f.blob.text());
+  }
+  pkg = pkg || { name, version: v.version };
+  ctx.added.push({ name, version: v.version, dir, size: tgz.size, integrity: checked });
+  ctx.log(`+ ${name}@${v.version}  ${fmtBytes(tgz.size)}  integrity: ${checked}${v.deprecated ? `  (deprecated: ${v.deprecated})` : ""}`);
+  const rels = new Set(files2.map((f) => f.name.replace(/^\/*[^/]+\//, "")));
+  const built = top && !pkg.wors && !rels.has("index.html") && APP_DIRS.slice(1).some((d) => d !== "public/" && rels.has(`${d}index.html`));
+  if (built && (Object.keys(v.dependencies || {}).length || Object.keys(v.peerDependencies || {}).length)) {
+    ctx.log(`  ${name} ships a built site, with its dependencies bundled in: not installing them`);
+    return { name, version: v.version, dir, pkg, fresh: true };
+  }
+  const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
+  const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
+  for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
+    const topDir = `${ROOT}/${dep}`;
+    const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
+    if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
+    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
+  }
+  return { name, version: v.version, dir, pkg, fresh: true };
+}
+var slugOf = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+async function rootRelative(file) {
+  const html = await fs.read(file);
+  const here = file.slice(0, file.lastIndexOf("/"));
+  const refs = /* @__PURE__ */ new Set();
+  for (const m of html.matchAll(/\b(?:src|href|content)=["'](\/(?!\/)[^"'?#]*)/gi)) refs.add(m[1]);
+  const ours = /* @__PURE__ */ new Set();
+  for (const ref of refs) if (ref !== "/" && await fs.exists(here + ref)) ours.add(ref);
+  const out = html.replace(/\b((?:src|href|content)=["'])(\/(?!\/)[^"'?#]*)/gi, (m, attr, ref) => ours.has(ref) ? `${attr}.${ref}` : m);
+  if (out !== html) await fs.write(file, out);
+}
+async function appFor(name) {
+  for (const e of await fs.list("/apps").catch(() => [])) {
+    if (!e.name.endsWith(".wapp")) continue;
+    try {
+      const w = await fs.readJson(`/apps/${e.name}`);
+      if (w.npm && w.npm.replace(/@[^@]*$/, "") === name) return `/apps/${e.name}`;
+    } catch {
+    }
+  }
+  return null;
+}
+var APP_DIRS = ["", "dist/", "build/", "public/", "www/", "app/", "site/", "out/"];
+function appEntryIn(paths) {
+  const have = new Set([...paths].map((p) => String(p).replace(/^\/+/, "")));
+  for (const d of APP_DIRS) if (have.has(`${d}index.html`)) return `${d}index.html`;
+  return null;
+}
+var UNBUILT = /%PUBLIC_URL%|<script[^>]+src=["'][^"']*\.(tsx?|jsx|vue|svelte)["']|<script[^>]+src=["']\/?src\/main\.[jt]s["']/i;
+async function makeApp(pkg, dir) {
+  let w = pkg.wors;
+  if (w === true) w = {};
+  if (typeof w === "string") w = { entry: w };
+  if (!w || typeof w !== "object") {
+    let found = null;
+    for (const d of APP_DIRS) {
+      const p = `${dir}/${d}index.html`;
+      if (await fs.exists(p) && !UNBUILT.test(await fs.read(p))) {
+        found = `${d}index.html`;
+        break;
+      }
+    }
+    if (!found) return null;
+    w = { entry: found };
+  }
+  const entry = String(w.entry || "index.html").replace(/^\.?\/+/, "");
+  if (!await fs.exists(`${dir}/${entry}`)) throw fail(422, `${pkg.name}'s package.json says its WOrS entry is ${entry}, and the package has no such file`);
+  if (/\.html?$/i.test(entry)) await rootRelative(`${dir}/${entry}`);
+  const appName = String(w.name || pkg.name);
+  const path = await appFor(pkg.name) || `/apps/${slugOf(appName)}.wapp`;
+  const other = await fs.readJson(path).catch(() => null);
+  if (other && !other.npm) throw fail(409, `${path} already exists and wasn't installed by npm. Uninstall ${other.name} first.`);
+  const deps = Object.keys(pkg.dependencies || {});
+  if (deps.length && /\.html?$/i.test(entry)) {
+    const file = `${dir}/${entry}`;
+    const html = await fs.read(file);
+    if (!/type=["']?importmap/i.test(html)) {
+      const tag = `<script type="importmap">${JSON.stringify(await importMap())}<\/script>`;
+      await fs.write(file, /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}
+${tag}`) : tag + "\n" + html);
+    }
+  }
+  const bundled = !/--wapp-mode:\s*shared/.test(await fs.read("/etc/kernel.css").catch(() => ""));
+  const wapp = {
+    name: appName,
+    icon: String(w.icon || "\u{1F4E6}"),
+    entry: `fs:${dir}/${entry}`,
+    bundled,
+    size: bundled ? "2.4 GB (node_modules not included)" : "see node_modules",
+    npm: `${pkg.name}@${pkg.version}`,
+    description: pkg.description || "",
+    installed: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await fs.write(path, JSON.stringify(wapp, null, 2));
+  return path;
+}
+async function install(specs, { log = () => {
+} } = {}) {
+  if (typeof specs === "string") specs = [specs];
+  if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
+  const t0 = performance.now();
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log };
+  const world = await readWorld();
+  const packages = [];
+  for (const spec of specs) {
+    const { name, range } = parseSpec(spec);
+    const placed = await place(ctx, name, range, ROOT, true);
+    const app = await makeApp(placed.pkg, placed.dir);
+    world.explicit[name] = { version: placed.version, range: range === "latest" ? `^${placed.version}` : range, ...app ? { app } : {} };
+    packages.push({ name, version: placed.version, dir: placed.dir, app, fresh: placed.fresh });
+  }
+  for (const a of ctx.added) if (a.dir.split("/node_modules/").length === 2) world.added[a.name] = a.version;
+  await writeWorld(world);
+  const secs = ((performance.now() - t0) / 1e3).toFixed(1);
+  log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} in ${secs}s` : `up to date in ${secs}s`);
+  return { added: ctx.added, packages };
+}
+async function ls() {
+  const world = await readWorld();
+  const out = [];
+  const names = [];
+  for (const e of await fs.list(ROOT).catch(() => [])) {
+    if (e.type !== "dir" || e.name.startsWith(".")) continue;
+    if (e.name.startsWith("@")) for (const s of await fs.list(`${ROOT}/${e.name}`).catch(() => [])) names.push(`${e.name}/${s.name}`);
+    else names.push(e.name);
+  }
+  for (const name of names) {
+    const pkg = await readPkg(`${ROOT}/${name}`);
+    if (!pkg) continue;
+    out.push({ name, version: pkg.version, description: pkg.description || "", explicit: !!world.explicit[name], app: world.explicit[name]?.app || null, dependencies: pkg.dependencies || {} });
+  }
+  return out;
+}
+async function uninstall(names, { log = () => {
+} } = {}) {
+  if (typeof names === "string") names = [names];
+  if (!names.length) throw fail(400, "usage: npm uninstall <package> ...");
+  const world = await readWorld();
+  const removed = [];
+  for (const name of names) {
+    const { name: n } = parseSpec(name);
+    if (!await fs.exists(`${ROOT}/${n}`)) throw fail(404, `${n} is not installed`);
+    const app = world.explicit[n]?.app || await appFor(n);
+    if (app) await fs.rm(app).catch(() => {
+    });
+    await fs.rm(`${ROOT}/${n}`, { recursive: true });
+    delete world.explicit[n];
+    delete world.added[n];
+    removed.push(n);
+    log(`- ${n}${app ? ` (and ${app})` : ""}`);
+  }
+  const needed = /* @__PURE__ */ new Set();
+  const queue = Object.keys(world.explicit);
+  while (queue.length) {
+    const n = queue.pop();
+    if (needed.has(n)) continue;
+    needed.add(n);
+    const pkg = await readPkg(`${ROOT}/${n}`);
+    queue.push(...Object.keys(pkg?.dependencies || {}));
+  }
+  for (const n of Object.keys(world.added)) {
+    if (needed.has(n)) continue;
+    await fs.rm(`${ROOT}/${n}`, { recursive: true }).catch(() => {
+    });
+    delete world.added[n];
+    removed.push(n);
+    log(`- ${n} (nothing needs it now)`);
+  }
+  await writeWorld(world);
+  log(`removed ${removed.length} package${removed.length === 1 ? "" : "s"}`);
+  return { removed };
+}
+async function search(text, { size = 20 } = {}) {
+  if (!String(text || "").trim()) throw fail(400, "usage: npm search <words>");
+  const r = await get(`${await registry()}-/v1/search?text=${encodeURIComponent(text)}&size=${size}`, `search '${text}'`);
+  return ((await r.json()).objects || []).map((o) => ({
+    name: o.package.name,
+    version: o.package.version,
+    description: o.package.description || "",
+    keywords: o.package.keywords || []
+  }));
+}
+var KNOWN_APPS = [
+  // Checked by scripts/npm-survey.mjs --apps: installs, opens, works from /node_modules.
+  { name: "@jeremyckahn/farmhand", title: "Farmhand", icon: "\u{1F9D1}\u200D\u{1F33E}", note: "A farming game. Plant, harvest, sell, repeat." }
+];
+var LISTING = "https://data.jsdelivr.com/v1/packages/npm/";
+async function files(name, version = "latest") {
+  const r = await get(`${LISTING}${name}@${version}?structure=flat`, `jsDelivr's list of ${name}'s files`);
+  return ((await r.json()).files || []).map((f) => f.name);
+}
+async function discover(text = "", { size = 40, onProgress = () => {
+} } = {}) {
+  const words = String(text || "").trim();
+  const reg = await registry();
+  if (reg !== DEFAULT_REGISTRY) throw fail(501, `finding apps reads jsDelivr's copy of the public registry, and /etc/npmrc points at ${reg}. Use npm search.`);
+  const known = new Map(KNOWN_APPS.map((k) => [k.name, k]));
+  const hits = [];
+  const add = (h2) => {
+    if (!hits.some((x) => x.name === h2.name)) hits.push(h2);
+  };
+  for (const h2 of await search(words ? `${words} keywords:wors-app` : "keywords:wors-app", { size })) add(h2);
+  if (!words) for (const k of KNOWN_APPS) add({ name: k.name, version: "latest", description: k.note, keywords: [] });
+  else for (const h2 of await search(words, { size })) add(h2);
+  const out = [];
+  let checked = 0;
+  const queue = [...hits];
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    for (let h2 = queue.shift(); h2; h2 = queue.shift()) {
+      const k = known.get(h2.name);
+      const made = h2.keywords.includes("wors-app");
+      let entry = null;
+      try {
+        entry = appEntryIn(await files(h2.name, h2.version));
+      } catch {
+      }
+      onProgress(++checked, hits.length);
+      if (!entry && !made) continue;
+      out.push({ name: h2.name, version: h2.version, description: h2.description, entry, why: made ? "wors" : k ? "checked" : "page", title: k?.title, icon: k?.icon });
+    }
+  }));
+  const rank = { wors: 0, checked: 1, page: 2 };
+  return out.sort((a, b) => rank[a.why] - rank[b.why] || hits.indexOf(hits.find((h2) => h2.name === a.name)) - hits.indexOf(hits.find((h2) => h2.name === b.name)));
+}
+var url = (spec) => `${prefix}node_modules/${spec}`;
+async function importMap() {
+  const imports = {};
+  const scopes = {};
+  for (const p of await ls()) {
+    imports[p.name] = url(p.name);
+    imports[p.name + "/"] = url(p.name) + "/";
+  }
+  const scope = (dir) => scopes[`${prefix}fs${dir}/`] ||= {};
+  const walk2 = async (root, at) => {
+    for (const e of await fs.list(root).catch(() => [])) {
+      if (e.type !== "dir" || e.name.startsWith(".")) continue;
+      const names = e.name.startsWith("@") ? (await fs.list(`${root}/${e.name}`).catch(() => [])).map((x) => `${e.name}/${x.name}`) : [e.name];
+      for (const name of names) {
+        const dir = `${root}/${name}`;
+        const pkg = await readPkg(dir);
+        if (!pkg) continue;
+        const route = `${at}${name}`;
+        if (root !== ROOT) {
+          const s = scope(root.slice(0, -"/node_modules".length));
+          s[name] = url(route);
+          s[name + "/"] = url(route) + "/";
+        }
+        if (pkg.imports && typeof pkg.imports === "object") {
+          for (const k of Object.keys(pkg.imports)) if (k.startsWith("#") && !k.includes("*")) scope(dir)[k] = url(`${route}/%23${k.slice(1)}`);
+        }
+        await walk2(`${dir}/node_modules`, `${route}/node_modules/`);
+      }
+    }
+  };
+  await walk2(ROOT, "");
+  return Object.keys(scopes).length ? { imports, scopes } : { imports };
+}
+var npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+
+// os/sdk.js
+var VERSION = "0.5.0";
+var base = new URL("../", globalThis.__worsSdkURL).href;
+var qs = new URLSearchParams(location.search);
+var machine = (qs.get("m") || "main").toLowerCase().replace(/[^a-z0-9-]/g, "") || "main";
+var pid = parseInt(qs.get("pid") || "0", 10) || null;
+var args = {};
+try {
+  args = JSON.parse(qs.get("args") || "{}");
+} catch {
+  args = {};
+}
+var prefix = base + (machine === "main" ? "" : `vm/${machine}/`);
+var enc = (p) => p.split("/").map(encodeURIComponent).join("/");
+var traceListeners = /* @__PURE__ */ new Set();
+function onTrace(fn) {
+  traceListeners.add(fn);
+  return () => traceListeners.delete(fn);
+}
+var sudoNext = false;
+function sudo(on2 = true) {
+  sudoNext = on2;
+}
+var SysError = class extends Error {
+  constructor(r, message) {
+    super(message);
+    this.status = r.status;
+    this.statusText = r.statusText;
+    this.response = r;
+  }
+};
+async function req(method, path, { body, headers = {} } = {}) {
+  const h2 = { ...headers };
+  let b = body;
+  if (b !== void 0 && b !== null && typeof b === "object" && !(b instanceof Blob) && !(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b) && !(b instanceof FormData)) {
+    b = JSON.stringify(b);
+    h2["Content-Type"] = h2["Content-Type"] || "application/json";
+  }
+  if (sudoNext) h2["X-WOrS-Sudo"] = "please";
+  const url2 = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
+  const t0 = performance.now();
+  let res;
+  try {
+    res = await fetch(url2, { method, body: b, headers: h2, cache: "no-store" });
+  } catch (e) {
+    const r2 = { status: 0, statusText: "Network Error", ok: false, method, url: url2, ms: performance.now() - t0, error: e };
+    traceListeners.forEach((fn) => fn(r2));
+    throw new SysError(r2, `${method} ${url2}: ${e.message}`);
+  }
+  const blob = await res.blob();
+  const r = {
+    status: res.status,
+    statusText: res.statusText,
+    ok: res.ok,
+    method,
+    url: url2,
+    path: url2.startsWith(prefix) ? "/" + url2.slice(prefix.length) : url2,
+    ms: performance.now() - t0,
+    headers: res.headers,
+    blob,
+    text: () => blob.text(),
+    json: async () => JSON.parse(await blob.text())
+  };
+  traceListeners.forEach((fn) => fn(r));
+  return r;
+}
+async function errorMessage(r) {
+  try {
+    const j = await r.json();
+    if (j && j.error) return j.error;
+  } catch {
+  }
+  return `${r.status} ${r.statusText}`;
+}
+async function must(promise) {
+  const r = await promise;
+  if (!r.ok) throw new SysError(r, await errorMessage(r));
+  return r;
+}
+var fs = {
+  url: (p) => prefix + "fs" + enc(norm(p)),
+  async stat(p) {
+    const r = await req("HEAD", "fs" + enc(norm(p)));
+    if (!r.ok) return null;
+    return { type: r.headers.get("X-WOrS-Type") || "file", size: +(r.headers.get("Content-Length") || 0), mtime: r.headers.get("Last-Modified") };
+  },
+  async list(p) {
+    return (await must(req("GET", "fs" + enc(norm(p)), { headers: { Accept: "application/json" } }))).json();
+  },
+  async read(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).text();
+  },
+  async readBlob(p) {
+    return (await must(req("GET", "fs" + enc(norm(p))))).blob;
+  },
+  async readJson(p) {
+    return JSON.parse(await fs.read(p));
+  },
+  async write(p, data, { parents = false } = {}) {
+    const headers = {};
+    if (parents) headers["X-WOrS-Parents"] = "1";
+    if (typeof data === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
+    return must(req("PUT", "fs" + enc(norm(p)), { body: data instanceof Blob || typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data, null, 2), headers }));
+  },
+  async mkdir(p, { parents = false } = {}) {
+    return must(req("MKCOL", "fs" + enc(norm(p)), { headers: parents ? { "X-WOrS-Parents": "1" } : {} }));
+  },
+  async rm(p, { recursive = false } = {}) {
+    return must(req("DELETE", "fs" + enc(norm(p)), { headers: recursive ? { Depth: "infinity" } : {} }));
+  },
+  async move(from, to) {
+    return must(req("MOVE", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async copy(from, to) {
+    return must(req("COPY", "fs" + enc(norm(from)), { headers: { Destination: fs.url(to) } }));
+  },
+  async exists(p) {
+    return !!await fs.stat(p);
+  }
+};
+function norm(p, cwd = "/") {
+  const parts = [];
+  const full = (p || "").startsWith("/") ? p : cwd + "/" + (p || "");
+  for (const s of full.replace(/^~(?=\/|$)/, "/home/user").split("/")) {
+    if (!s || s === ".") continue;
+    if (s === "..") parts.pop();
+    else parts.push(s);
+  }
+  return "/" + parts.join("/");
+}
+var proc = {
+  async list() {
+    return (await must(req("GET", "sys/proc"))).json();
+  },
+  async get(p) {
+    return (await must(req("GET", `sys/proc/${p}`))).json();
+  },
+  async spawn(spec) {
+    return (await must(req("POST", "sys/proc", { body: { ppid: pid || 1, ...spec } }))).json();
+  },
+  async kill(p, signal = "TERM") {
+    return (await must(req("DELETE", `sys/proc/${p}?signal=${encodeURIComponent(signal)}`))).json();
+  },
+  async update(p, patch) {
+    return (await must(req("PATCH", `sys/proc/${p}`, { body: patch }))).json();
+  }
+};
+async function setTitle(title) {
+  if (pid) await proc.update(pid, { title });
+  document.title = title;
+}
+async function exit() {
+  if (pid) await proc.kill(pid, "TERM").catch(() => {
+  });
+}
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
+async function launch(wappPath, extra = {}) {
+  const w = await fs.readJson(wappPath);
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+}
+var SYSTEM = {
+  terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
+  files: { name: "Files", icon: "\u{1F4C1}", entry: "apps/files/index.html" },
+  notepad: { name: "Notepad", icon: "\u{1F4DD}", entry: "apps/notepad/index.html" },
+  code: { name: "Code", icon: "\u{1F9D1}\u200D\u{1F4BB}", entry: "apps/code/index.html" },
+  browser: { name: "Browser", icon: "\u{1F310}", entry: "apps/browser/index.html" },
+  taskmgr: { name: "Task Manager", icon: "\u{1F4CA}", entry: "apps/taskmgr/index.html" },
+  settings: { name: "Settings", icon: "\u2699\uFE0F", entry: "apps/settings/index.html" },
+  photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
+  media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
+  store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" },
+  calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
+  clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
+  weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
+};
+function run(app, a = {}) {
+  const s = SYSTEM[app];
+  if (!s) throw new Error(`no such system app: ${app}`);
+  return proc.spawn({ ...s, title: s.name, args: a });
+}
+var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+var CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
+var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
+function handlersFor(p) {
+  const list = [];
+  if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
+  if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
+  if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
+  if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
+  if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
+  if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
+  if (TEXT_EXT.test(p) || !list.length) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
+  if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
+  if (TEXT_EXT.test(p) && !list.some(([n]) => n === "Code")) list.push(["Code", () => run("code", { path: p })]);
+  return list;
+}
+var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+async function open(target) {
+  if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
+  const p = norm(target);
+  const st = await fs.stat(p);
+  if (!st) throw new Error(`404: ${p}: no such file or directory`);
+  if (st.type === "dir") return run("files", { path: p });
+  if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
+    const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
+    if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+  }
+  return handlersFor(p)[0][1]();
+}
+async function notify(title, body = "", icon = "\u{1F514}") {
+  return req("POST", "sys/notify", { body: { title, body, icon } });
+}
+var TRASH = "/home/user/.Trash";
+var TRASH_INFO = `${TRASH}/.trashinfo.json`;
+async function trashInfo() {
+  try {
+    return await fs.readJson(TRASH_INFO);
+  } catch {
+    return {};
+  }
+}
+async function trash(p) {
+  p = norm(p);
+  if (p === TRASH || p.startsWith(TRASH + "/")) return fs.rm(p, { recursive: true });
+  if (!await fs.exists(TRASH)) await fs.mkdir(TRASH, { parents: true });
+  const base_ = p.split("/").pop();
+  let name = base_;
+  for (let i = 2; await fs.exists(`${TRASH}/${name}`); i++) name = `${base_} (${i})`;
+  await fs.move(p, `${TRASH}/${name}`);
+  const info = await trashInfo();
+  info[name] = { from: p, deleted: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return name;
+}
+async function restoreFromTrash(name) {
+  const info = await trashInfo();
+  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const parent = to.slice(0, to.lastIndexOf("/")) || "/";
+  if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
+  await fs.move(`${TRASH}/${name}`, to);
+  delete info[name];
+  await fs.write(TRASH_INFO, JSON.stringify(info, null, 2));
+  return to;
+}
+async function emptyTrash() {
+  for (const e of await fs.list(TRASH).catch(() => [])) await fs.rm(`${TRASH}/${e.name}`, { recursive: true });
+}
+async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = false } = {}) {
+  const out = [];
+  async function go(d, depth) {
+    let list;
+    try {
+      list = await fs.list(d);
+    } catch {
+      return;
+    }
+    for (const e of list) {
+      if (skipHidden && e.name.startsWith(".")) continue;
+      const p = d === "/" ? "/" + e.name : `${d}/${e.name}`;
+      if (e.type === "dir") {
+        if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
+        if (depth < maxDepth) await go(p, depth + 1);
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+    }
+  }
+  await go(norm(dir), 0);
+  return out;
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+var handlers = /* @__PURE__ */ new Set();
+function on(fn) {
+  handlers.add(fn);
+  return () => handlers.delete(fn);
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const msg = e.data;
+    if (!msg || !msg.wors) return;
+    handlers.forEach((fn) => fn(msg));
+  });
+  navigator.serviceWorker.startMessages();
+}
+function applyTheme(appName) {
+  if (appName) document.body.dataset.app = appName;
+  document.body.classList.add("wors-app");
+  let link = document.getElementById("wors-user-css");
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.id = "wors-user-css";
+    document.head.appendChild(link);
+  }
+  const reload = () => {
+    link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
+  };
+  reload();
+  on((m) => {
+    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+  });
+  on((m) => {
+    if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
+  });
+  forwardHotkeys();
+}
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do {
+    n /= 1024;
+    i++;
+  } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
+}
+var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+async function unzip(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 101010256) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("not a zip file");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const out = [];
+  const td2 = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
+    const method = dv.getUint16(off + 10, true);
+    const csize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const local = dv.getUint32(off + 42, true);
+    const name = td2.decode(buf.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/")) continue;
+    const lNameLen = dv.getUint16(local + 26, true);
+    const lExtraLen = dv.getUint16(local + 28, true);
+    const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    out.push({ name, blob: new Blob([bytes]) });
+  }
+  return out;
+}
+var CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 4294967295;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+  return (c ^ 4294967295) >>> 0;
+}
+async function zip(files2) {
+  const te = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files2) {
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const crc = crc32(data);
+    let comp = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    let method = 8;
+    if (comp.length >= data.length) {
+      comp = data;
+      method = 0;
+    }
+    const name = te.encode(f.name);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 67324752, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 2048, true);
+    lh.setUint16(8, method, true);
+    lh.setUint16(10, 0, true);
+    lh.setUint16(12, 33, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true);
+    lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, comp);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 33639248, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 2048, true);
+    ch.setUint16(10, method, true);
+    ch.setUint16(12, 0, true);
+    ch.setUint16(14, 33, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, comp.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 101010256, true);
+  end.setUint16(8, files2.length, true);
+  end.setUint16(10, files2.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+function hotkeyName(e) {
+  if (e.ctrlKey && e.code === "Space") return "launcher";
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
+  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant" }[e.code] || null;
+}
+function forwardHotkeys() {
+  if (window.parent === window) return;
+  document.addEventListener("keydown", (e) => {
+    const name = hotkeyName(e);
+    if (!name) return;
+    try {
+      if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } catch {
+    }
+  }, true);
+}
+async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = true } = {}) {
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const names = files2.map((f) => f.name.replace(/^\/+/, ""));
+  const tops = new Set(names.map((n) => n.split("/")[0]));
+  let strip = "";
+  if (tops.size === 1 && names.every((n) => n.includes("/"))) strip = [...tops][0] + "/";
+  const rel = files2.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
+  const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
+  if (!index) throw new Error("no index.html found: a web app needs one");
+  const root = `/apps/${slug}`;
+  if (await fs.exists(root)) await fs.rm(root, { recursive: true });
+  for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
+  const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
+  const wapp = {
+    name: appName,
+    icon,
+    entry: `fs:${root}/${index.path}`,
+    bundled,
+    size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
+    installed: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+async function installUrl(appName, url2, { icon = "\u{1F30D}", bundled = true } = {}) {
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const wapp = { name: appName, icon, entry: url2, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
+  await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug}.wapp`;
+}
+var update = {
+  async check() {
+    const r = await req("GET", "sys/update");
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 426 || r.ok) return j;
+    throw new SysError(r, j.error || `update check failed: ${r.status} ${r.statusText}`);
+  },
+  async install(tag) {
+    sudo(true);
+    try {
+      const r = await req("POST", "sys/update", { body: tag ? { tag } : {} });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new SysError(r, j.error || `update failed: ${r.status} ${r.statusText}`);
+      return j;
+    } finally {
+      sudo(false);
+    }
+  }
+};
+function ask(message, value = "") {
+  return new Promise((resolve) => {
+    if (!document.getElementById("wors-ask-style")) {
+      const style = document.createElement("style");
+      style.id = "wors-ask-style";
+      style.textContent = `
+:where(.wors-ask) { border: 1px solid rgba(255,255,255,.15); border-radius: 12px; padding: 18px; min-width: min(380px, 90vw);
+  background: #1e1f33; color: #e8e8f0; font: 14px system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+:where(.wors-ask)::backdrop { background: rgba(0,0,0,.35); }
+:where(.wors-ask-message) { display: block; white-space: pre-line; margin-bottom: 10px; }
+:where(.wors-ask-input) { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2);
+  background: #12131f; color: inherit; font: inherit; }
+:where(.wors-ask-buttons) { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+:where(.wors-ask button) { padding: 6px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: #2b2d48; color: inherit; font: inherit; cursor: pointer; }
+:where(.wors-ask .wors-ask-ok) { background: #6c5ce7; border-color: #6c5ce7; color: #fff; }`;
+      document.head.append(style);
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "wors-ask";
+    dialog.innerHTML = '<form method="dialog"><label><span class="wors-ask-message"></span><input class="wors-ask-input" spellcheck="false"></label><div class="wors-ask-buttons"><button type="button" class="wors-ask-cancel">Cancel</button><button value="ok" class="wors-ask-ok">OK</button></div></form>';
+    dialog.querySelector(".wors-ask-message").textContent = message;
+    const input = dialog.querySelector(".wors-ask-input");
+    input.value = value;
+    dialog.querySelector(".wors-ask-cancel").addEventListener("click", () => dialog.close("cancel"));
+    dialog.addEventListener("close", () => {
+      const ok = dialog.returnValue === "ok";
+      dialog.remove();
+      resolve(ok ? input.value : null);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    input.select();
+  });
+}
+var WOrS = {
+  VERSION,
+  base,
+  machine,
+  pid,
+  args,
+  prefix,
+  req,
+  fs,
+  proc,
+  norm,
+  run,
+  open,
+  launch,
+  handlersFor,
+  on,
+  onTrace,
+  sudo,
+  setTitle,
+  exit,
+  applyTheme,
+  fmtBytes,
+  esc,
+  unzip,
+  zip,
+  installFiles,
+  installUrl,
+  SysError,
+  enc,
+  notify,
+  trash,
+  restoreFromTrash,
+  emptyTrash,
+  TRASH,
+  walk,
+  download,
+  hotkeyName,
+  IMAGE_EXT,
+  MEDIA_EXT,
+  CODE_EXT,
+  update,
+  ask,
+  npm
+};
+globalThis.WOrS = WOrS;
+var sdk_default = WOrS;
+
+// apps/clock/clock.js
+sdk_default.applyTheme("clock");
+var $ = (id) => document.getElementById(id);
+var h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k);
+  return el;
+};
+var pad = (n) => String(n).padStart(2, "0");
+var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+var LONG_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var Intl_ = globalThis.Intl;
+var CONFIG = "/home/user/.config/clock/clock.json";
+var cfg = { h24: false, zones: ["Europe/London", "Asia/Tokyo"], alarms: [], timer: null };
+async function loadCfg() {
+  try {
+    cfg = { ...cfg, ...await fs.readJson(CONFIG) };
+  } catch {
+  }
+}
+var saving = Promise.resolve();
+function saveCfg() {
+  saving = saving.then(() => fs.write(CONFIG, JSON.stringify(cfg, null, 2), { parents: true })).catch((e) => {
+    $("status").textContent = `${e.status} ${e.message}`;
+  });
+  return saving;
+}
+function fmt(hh, mm, ss) {
+  if (cfg.h24) return `${pad(hh)}:${pad(mm)}${ss != null ? ":" + pad(ss) : ""}`;
+  return `${hh % 12 || 12}:${pad(mm)}${ss != null ? ":" + pad(ss) : ""}`;
+}
+var ampm = (hh) => cfg.h24 ? "" : hh < 12 ? "AM" : "PM";
+var tab = "clock";
+for (const b of document.querySelectorAll("[data-tab]")) {
+  b.onclick = () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll("[data-tab]").forEach((x) => {
+      x.classList.toggle("active", x === b);
+      x.setAttribute("aria-selected", String(x === b));
+    });
+    document.querySelectorAll(".pane").forEach((p) => {
+      p.hidden = p.id !== tab;
+    });
+  };
+}
+function zoneParts(zone, now) {
+  const f = new Intl_.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+  const m = String(f.format(now)).match(/(\d+)\/(\d+)\/(\d+),?\s+(\d+):(\d+)/);
+  return m ? { y: +m[3], mo: +m[1], d: +m[2], hh: +m[4] % 24, mm: +m[5] } : null;
+}
+var cityOf = (zone) => zone.split("/").pop().replace(/_/g, " ");
+function renderWorld() {
+  const now = Date.now();
+  const local = new Date(now);
+  const localDay = Date.UTC(local.getFullYear(), local.getMonth(), local.getDate());
+  const localMin = local.getHours() * 60 + local.getMinutes();
+  const rows = cfg.zones.map((zone) => {
+    let p = null;
+    try {
+      p = Intl_ && zoneParts(zone, now);
+    } catch {
+      p = null;
+    }
+    let rel = "Unknown timezone";
+    let time = "--:--";
+    if (p) {
+      const diffMin = Math.round((Date.UTC(p.y, p.mo - 1, p.d) - localDay) / 6e4 + (p.hh * 60 + p.mm) - localMin);
+      const hrs = diffMin / 60;
+      const dayWord = Date.UTC(p.y, p.mo - 1, p.d) > localDay ? "Tomorrow" : Date.UTC(p.y, p.mo - 1, p.d) < localDay ? "Yesterday" : "Today";
+      rel = `${dayWord}, ${hrs === 0 ? "same time" : `${hrs > 0 ? "+" : "\u2212"}${Math.abs(hrs) % 1 ? Math.abs(hrs).toFixed(1) : Math.abs(hrs)} h`}`;
+      time = `${fmt(p.hh, p.mm)} ${ampm(p.hh)}`.trim();
+    }
+    return h(
+      "div",
+      { class: "item" },
+      h("div", { class: "main" }, h("div", { class: "l" }, `${cityOf(zone)} \xB7 ${rel}`), h("div", { class: "t" }, time)),
+      h("button", { type: "button", "aria-label": `Remove ${cityOf(zone)}`, title: "Remove", onclick: () => {
+        cfg.zones = cfg.zones.filter((z) => z !== zone);
+        saveCfg();
+        renderWorld();
+      } }, "\xD7")
+    );
+  });
+  $("world").replaceChildren(...rows.length ? rows : [h("p", { class: "empty" }, "No other cities. It is the same time everywhere you care about.")]);
+}
+function tickClock() {
+  const d = /* @__PURE__ */ new Date();
+  $("now").replaceChildren(fmt(d.getHours(), d.getMinutes(), d.getSeconds()), ampm(d.getHours()) ? h("small", {}, ampm(d.getHours())) : "");
+  $("today").textContent = `${LONG_DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+  if (d.getSeconds() === 0 || !$("world").childElementCount) renderWorld();
+}
+$("now").title = "Click to switch between 12- and 24-hour time";
+$("now").style.cursor = "pointer";
+$("now").onclick = () => {
+  cfg.h24 = !cfg.h24;
+  saveCfg();
+  tickClock();
+  renderWorld();
+  renderAlarms();
+};
+var zones = [];
+try {
+  const list = Intl_.supportedValuesOf("timeZone");
+  for (let i = 0; i < list.length; i++) zones.push(String(list[i]));
+} catch {
+  zones = ["UTC", "Europe/London", "Europe/Paris", "America/New_York", "America/Los_Angeles", "Asia/Tokyo", "Australia/Sydney"];
+}
+$("zones").replaceChildren(...zones.map((z) => h("option", { value: z }, cityOf(z))));
+function addZone() {
+  const q = $("zone").value.trim();
+  if (!q) return;
+  const want = q.toLowerCase().replace(/\s+/g, "_");
+  const zone = zones.find((z) => z.toLowerCase() === want) || zones.find((z) => z.toLowerCase().split("/").pop() === want) || zones.find((z) => z.toLowerCase().includes(want));
+  if (!zone) {
+    $("status").textContent = `404 Not Found: no timezone called "${q}". Try a big city nearby, the way timezones do.`;
+    return;
+  }
+  if (!cfg.zones.includes(zone)) cfg.zones.push(zone);
+  $("zone").value = "";
+  $("status").textContent = `Added ${cityOf(zone)} (${zone}).`;
+  saveCfg();
+  renderWorld();
+}
+$("addZone").onclick = addZone;
+$("zone").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") addZone();
+});
+var beepUrl = null;
+function beep() {
+  if (!beepUrl) {
+    const rate = 8e3, n = rate;
+    const bytes = new Uint8Array(44 + n);
+    const dv = new DataView(bytes.buffer);
+    const str = (o, s) => {
+      for (let i = 0; i < s.length; i++) bytes[o + i] = s.charCodeAt(i);
+    };
+    str(0, "RIFF");
+    dv.setUint32(4, 36 + n, true);
+    str(8, "WAVEfmt ");
+    dv.setUint32(16, 16, true);
+    dv.setUint16(20, 1, true);
+    dv.setUint16(22, 1, true);
+    dv.setUint32(24, rate, true);
+    dv.setUint32(28, rate, true);
+    dv.setUint16(32, 1, true);
+    dv.setUint16(34, 8, true);
+    str(36, "data");
+    dv.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) {
+      const t = i / rate;
+      const on2 = t < 0.6 && t % 0.2 < 0.12;
+      bytes[44 + i] = on2 ? 128 + Math.round(70 * Math.sin(2 * Math.PI * 880 * t)) : 128;
+    }
+    beepUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+  }
+  return beepUrl;
+}
+var audio = h("audio", { loop: true });
+document.body.append(audio);
+var ringing = 0;
+function startRinging() {
+  ringing++;
+  audio.src = beep();
+  const p = audio.play();
+  if (p && p.catch) p.catch(() => {
+    $("status").textContent = "The browser blocked the sound until you click something in Clock. The notification will have to do.";
+  });
+}
+function stopRinging() {
+  ringing = Math.max(0, ringing - 1);
+  if (!ringing) audio.pause();
+}
+var dayBoxes = DAYS.map((d, i) => h("label", { title: LONG_DAYS[i] }, h("input", { type: "checkbox", value: String(i), "aria-label": LONG_DAYS[i] }), d[0] + d[1]));
+$("alarmDays").replaceChildren(...[1, 2, 3, 4, 5, 6, 0].map((i) => dayBoxes[i]));
+var ringingAlarms = /* @__PURE__ */ new Set();
+function repeatText(days) {
+  if (!days || !days.length) return "Once";
+  if (days.length === 7) return "Every day";
+  if (days.length === 5 && [1, 2, 3, 4, 5].every((d) => days.includes(d))) return "Weekdays";
+  if (days.length === 2 && days.includes(0) && days.includes(6)) return "Weekends";
+  return [1, 2, 3, 4, 5, 6, 0].filter((d) => days.includes(d)).map((d) => DAYS[d]).join(", ");
+}
+function renderAlarms() {
+  const sorted = [...cfg.alarms].sort((a, b) => a.time.localeCompare(b.time));
+  $("alarmList").replaceChildren(...sorted.length ? sorted.map((a) => {
+    const [hh, mm] = a.time.split(":").map(Number);
+    const isRinging = ringingAlarms.has(a.id);
+    const toggle = h("input", { type: "checkbox", class: "switch", checked: a.on, "aria-label": `Alarm ${a.time} on` });
+    toggle.addEventListener("change", () => {
+      a.on = toggle.checked;
+      saveCfg();
+      renderAlarms();
+    });
+    return h(
+      "div",
+      { class: `item${a.on ? "" : " off"}${isRinging ? " ringing" : ""}`, "data-alarm": a.id },
+      h("div", { class: "main" }, h("div", { class: "t" }, `${fmt(hh, mm)} ${ampm(hh)}`.trim()), h("div", { class: "l" }, [a.label, repeatText(a.days)].filter(Boolean).join(" \xB7 "))),
+      isRinging ? [
+        h("button", { type: "button", onclick: () => snooze(a) }, "Snooze"),
+        h("button", { type: "button", class: "primary", onclick: () => dismiss(a) }, "Stop")
+      ] : [
+        toggle,
+        h("button", { type: "button", "aria-label": `Delete alarm ${a.time}`, title: "Delete", onclick: () => {
+          cfg.alarms = cfg.alarms.filter((x) => x !== a);
+          saveCfg();
+          renderAlarms();
+        } }, "\xD7")
+      ]
+    );
+  }) : [h("p", { class: "empty" }, "No alarms. You wake up naturally, like some kind of animal.")]);
+}
+$("addAlarm").onclick = () => {
+  const time = $("alarmTime").value;
+  if (!/^\d{2}:\d{2}$/.test(time)) {
+    $("status").textContent = "400 Bad Request: that is not a time.";
+    return;
+  }
+  const days = dayBoxes.filter((l) => l.querySelector("input").checked).map((l) => +l.querySelector("input").value);
+  cfg.alarms.push({ id: Date.now().toString(36), time, label: $("alarmLabel").value.trim(), days, on: true });
+  $("alarmLabel").value = "";
+  dayBoxes.forEach((l) => {
+    l.querySelector("input").checked = false;
+  });
+  saveCfg();
+  renderAlarms();
+  $("status").textContent = `Alarm set for ${time}${days.length ? ", " + repeatText(days).toLowerCase() : ""}.`;
+};
+function ring(a) {
+  if (ringingAlarms.has(a.id)) return;
+  ringingAlarms.add(a.id);
+  startRinging();
+  sdk_default.notify("\u23F0 " + (a.label || "Alarm"), `It's ${a.time}.`, "\u23F0").catch(() => {
+  });
+  tab !== "alarms" && document.querySelector('[data-tab="alarms"]').click();
+  renderAlarms();
+}
+function dismiss(a) {
+  ringingAlarms.delete(a.id);
+  stopRinging();
+  if (a.snoozeOf) cfg.alarms = cfg.alarms.filter((x) => x !== a);
+  else if (!a.days || !a.days.length) a.on = false;
+  saveCfg();
+  renderAlarms();
+}
+function snooze(a) {
+  const t = new Date(Date.now() + 9 * 6e4);
+  dismiss(a);
+  cfg.alarms.push({ id: Date.now().toString(36), time: `${pad(t.getHours())}:${pad(t.getMinutes())}`, label: `${a.label || "Alarm"} (snoozed)`, days: [], on: true, snoozeOf: a.id });
+  saveCfg();
+  renderAlarms();
+}
+var lastMinute = "";
+function checkAlarms() {
+  const d = /* @__PURE__ */ new Date();
+  const key = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (key === lastMinute) return;
+  lastMinute = key;
+  for (const a of cfg.alarms) {
+    if (!a.on || a.time !== key) continue;
+    if (a.days && a.days.length && !a.days.includes(d.getDay())) continue;
+    ring(a);
+  }
+}
+var timerTotal = 3e5;
+var timerLeft = 3e5;
+var timerEnd = 0;
+var timerDone = false;
+var CIRC = 289.03;
+var hms = (ms, tenths = false) => {
+  const s = Math.max(0, tenths ? ms / 1e3 : Math.ceil(ms / 1e3));
+  const hh = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60), ss = Math.floor(s % 60);
+  return `${hh ? hh + ":" + pad(mm) : mm}:${pad(ss)}${tenths ? "." + pad(Math.floor(ms % 1e3 / 10)) : ""}`;
+};
+function readTimerInputs() {
+  const v = (id, max) => Math.min(max, Math.max(0, Math.floor(+$(id).value || 0)));
+  return (v("tH", 99) * 3600 + v("tM", 59) * 60 + v("tS", 59)) * 1e3;
+}
+function renderTimer() {
+  const left = timerEnd ? timerEnd - Date.now() : timerLeft;
+  $("timerOut").textContent = timerDone ? "Time's up" : hms(left);
+  $("arc").setAttribute("stroke-dashoffset", String(timerTotal ? CIRC * (1 - Math.max(0, left) / timerTotal) : 0));
+  $("timerGo").textContent = timerDone ? "Stop" : timerEnd ? "Pause" : timerLeft < timerTotal ? "Resume" : "Start";
+  $("timerSet").hidden = !!timerEnd || timerLeft < timerTotal || timerDone;
+  $("presets").hidden = $("timerSet").hidden;
+}
+function persistTimer() {
+  cfg.timer = timerEnd ? { end: timerEnd, total: timerTotal } : null;
+  saveCfg();
+}
+$("timerGo").onclick = () => {
+  if (timerDone) {
+    timerDone = false;
+    stopRinging();
+    timerLeft = timerTotal;
+  } else if (timerEnd) {
+    timerLeft = timerEnd - Date.now();
+    timerEnd = 0;
+  } else {
+    if (timerLeft === timerTotal) {
+      timerTotal = timerLeft = readTimerInputs();
+    }
+    if (timerLeft <= 0) {
+      $("status").textContent = "416 Range Not Satisfiable: a timer needs more than zero seconds.";
+      return;
+    }
+    timerEnd = Date.now() + timerLeft;
+  }
+  persistTimer();
+  renderTimer();
+};
+$("timerReset").onclick = () => {
+  if (timerDone) stopRinging();
+  timerDone = false;
+  timerEnd = 0;
+  timerTotal = timerLeft = readTimerInputs();
+  persistTimer();
+  renderTimer();
+};
+for (const [label, min] of [["1 min", 1], ["3 min", 3], ["5 min", 5], ["10 min", 10], ["25 min", 25], ["1 hour", 60]]) {
+  $("presets").append(h("button", { type: "button", onclick: () => {
+    $("tH").value = String(Math.floor(min / 60));
+    $("tM").value = String(min % 60);
+    $("tS").value = "0";
+    timerTotal = timerLeft = min * 6e4;
+    renderTimer();
+  } }, label));
+}
+for (const id of ["tH", "tM", "tS"]) $(id).addEventListener("input", () => {
+  if (!timerEnd) {
+    timerTotal = timerLeft = readTimerInputs();
+    renderTimer();
+  }
+});
+function tickTimer() {
+  if (!timerEnd) return;
+  if (Date.now() >= timerEnd) {
+    timerEnd = 0;
+    timerLeft = 0;
+    timerDone = true;
+    persistTimer();
+    startRinging();
+    sdk_default.notify("\u23F2\uFE0F Time's up", `Your ${hms(timerTotal)} timer is done.`, "\u23F2\uFE0F").catch(() => {
+    });
+    if (tab !== "timer") document.querySelector('[data-tab="timer"]').click();
+  }
+  renderTimer();
+}
+var swStart = 0;
+var swAcc = 0;
+var laps = [];
+var swNow = () => swAcc + (swStart ? performance.now() - swStart : 0);
+function renderSw() {
+  $("swOut").textContent = hms(swNow(), true);
+  $("swGo").textContent = swStart ? "Stop" : swAcc ? "Resume" : "Start";
+  $("swLap").disabled = !swStart;
+}
+$("swGo").onclick = () => {
+  if (swStart) {
+    swAcc += performance.now() - swStart;
+    swStart = 0;
+  } else swStart = performance.now();
+  renderSw();
+};
+$("swReset").onclick = () => {
+  swStart = 0;
+  swAcc = 0;
+  laps = [];
+  $("laps").tBodies[0].replaceChildren();
+  renderSw();
+};
+$("swLap").onclick = () => {
+  const total = swNow();
+  const split = total - (laps.length ? laps[laps.length - 1] : 0);
+  laps.push(total);
+  $("laps").tBodies[0].prepend(h("tr", {}, h("td", {}, String(laps.length)), h("td", {}, hms(split, true)), h("td", {}, hms(total, true))));
+};
+await loadCfg();
+if (cfg.timer && cfg.timer.end) {
+  timerTotal = cfg.timer.total;
+  if (cfg.timer.end > Date.now()) timerEnd = cfg.timer.end;
+  else {
+    timerLeft = timerTotal;
+    cfg.timer = null;
+    $("status").textContent = "A timer finished while Clock was closed. It rang in an empty room.";
+    saveCfg();
+  }
+}
+if (sdk_default.args.tab) document.querySelector(`[data-tab="${sdk_default.args.tab}"]`)?.click();
+tickClock();
+renderWorld();
+renderAlarms();
+renderTimer();
+renderSw();
+setInterval(() => {
+  tickClock();
+  checkAlarms();
+  tickTimer();
+}, 250);
+setInterval(() => {
+  if (swStart) renderSw();
+}, 47);
+
+})().catch(error => console.error('WOrS application failed', error));

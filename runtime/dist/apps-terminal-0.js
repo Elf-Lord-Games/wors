@@ -652,7 +652,7 @@ async function exit() {
   if (pid) await proc.kill(pid, "TERM").catch(() => {
   });
 }
-var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf)$/i;
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
 async function launch(wappPath, extra = {}) {
   const w = await fs.readJson(wappPath);
   return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
@@ -668,7 +668,11 @@ var SYSTEM = {
   photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
   media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
   store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
-  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" }
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" },
+  calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
+  clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
+  weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -684,6 +688,8 @@ function handlersFor(p) {
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
+  if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
   if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
@@ -5683,6 +5689,276 @@ async function runARM(bytes, options = {}) {
   return { exitCode: linux.exitCode, instructions, unsupportedSyscalls: [...linux.unsupported] };
 }
 
+// apps/store/installable.js
+var INSTALLABLE = [
+  // Office
+  {
+    name: "KeeWeb",
+    icon: "\u{1F510}",
+    category: "Office",
+    license: "MIT",
+    size: "8.4 MB",
+    desc: "A password manager for KeePass (.kdbx) files. Encrypted, offline, and on plain http it warns you about plain http, which is fair.",
+    install: { gh: "keeweb/keeweb", ref: "ddd73ad740ee2a51c8c4bfb7b4617db5e076f3f3" }
+  },
+  {
+    name: "Luckysheet",
+    icon: "\u{1F4CA}",
+    category: "Office",
+    license: "MIT",
+    size: "10.6 MB",
+    desc: "An Excel-like spreadsheet: formulas, charts, pivot tables, conditional formatting. Opens on a demo workbook; your edits stay in its local cache.",
+    install: { npm: "luckysheet", version: "2.1.13", path: "dist" }
+  },
+  {
+    name: "ZenPen",
+    icon: "\u{1F58B}\uFE0F",
+    category: "Office",
+    license: "MIT",
+    size: "0.1 MB",
+    desc: "A minimalist writing zone. Bold, italics, quotes, a word count, light or dark, and nothing else to distract you, including features.",
+    install: { gh: "tholman/zenpen", ref: "b39f57bbf505890bc6371700a1c532c58d1a59c0" }
+  },
+  // Create
+  {
+    name: "miniPaint",
+    icon: "\u{1F3A8}",
+    category: "Create",
+    license: "MIT",
+    size: "7.2 MB",
+    desc: "An image editor with layers, filters, effects and transforms. Photoshop, if Photoshop weighed 7 MB.",
+    install: { gh: "viliusle/miniPaint", ref: "586e07065b06894077c3474466dc7f46a28af6c6" }
+  },
+  {
+    name: "JS Paint",
+    icon: "\u{1F58C}\uFE0F",
+    category: "Create",
+    license: "MIT",
+    size: "41.7 MB",
+    desc: "MS Paint, remade for the web, with extras. Too big for jsDelivr, so it comes straight from GitHub: about 3,000 files.",
+    install: { gh: "1j01/jspaint", ref: "53be67ab8c47cc0d2168899e7481bc04839c4c81", exclude: ["cypress/", "discord-activity/", "package-lock.json", "package.json"] }
+  },
+  {
+    name: "Piskel",
+    icon: "\u{1F47E}",
+    category: "Create",
+    license: "Apache-2.0",
+    size: "11.6 MB",
+    desc: "A pixel-art and sprite animation editor, with onion skinning, layers and GIF export.",
+    install: { gh: "piskelapp/piskel", ref: "f8c61cfe0c5487cb5604b18342d5e972f64766dc", exclude: ["dev/", "chromebook_alert/", "chromebook_no_alert/", "transparent_bg_color/"] }
+  },
+  {
+    name: "AudioMass",
+    icon: "\u{1F39A}\uFE0F",
+    category: "Create",
+    license: "MIT",
+    size: "16.4 MB",
+    desc: "A waveform audio editor: cut, paste, fade, normalise, add effects, record, export.",
+    install: { gh: "pkalogiros/AudioMass", ref: "21f5ee1362a47be6f0dbe6e4969a15e43d21b044", path: "src" }
+  },
+  // Read
+  {
+    name: "Foliate",
+    icon: "\u{1F4DA}",
+    category: "Read",
+    license: "MIT",
+    size: "5.3 MB",
+    desc: "An e-book reader for EPUB, MOBI, KF8, FB2 and CBZ. Drop a book on it or pick a file.",
+    install: { gh: "johnfactotum/foliate-js", ref: "78914aef4466eb960965702401634c2cb348e9b1", entry: "reader.html", exclude: ["tests/"] }
+  },
+  // Develop
+  {
+    name: "CyberChef",
+    icon: "\u{1F9EA}",
+    category: "Develop",
+    license: "Apache-2.0",
+    size: "50.2 MB",
+    desc: "The Cyber Swiss Army Knife: 500 operations to encode, decode, hash, compress and analyse data. The offline edition of the website version below.",
+    install: { gh: "gchq/CyberChef", ref: "925af727ca0e1acda6b0ae7885b3f545be91bf73", exclude: ["BundleAnalyzerReport.html", "sitemap.xml"] }
+  },
+  // Play
+  {
+    name: "2048",
+    icon: "\u{1F522}",
+    category: "Play",
+    license: "MIT",
+    size: "0.6 MB",
+    desc: "Slide the tiles, join the numbers, lose an afternoon.",
+    install: { gh: "gabrielecirulli/2048", ref: "478b6ec346e3787f589e4af751378d06ded4cbbc" }
+  },
+  {
+    name: "Tetris",
+    icon: "\u{1F9F1}",
+    category: "Play",
+    license: "MIT",
+    size: "70 KB",
+    desc: "Falling blocks in one HTML file and a canvas. Press Space.",
+    install: { gh: "jakesgordon/javascript-tetris", ref: "e5c0c42f7dac0f3514a55eff656c6e22e95d68ed" }
+  },
+  {
+    name: "A Dark Room",
+    icon: "\u{1F525}",
+    category: "Play",
+    license: "MPL-2.0",
+    size: "10.3 MB",
+    desc: "A minimalist text adventure. The fire is dead. The room is freezing. It gets much bigger than that.",
+    install: { gh: "doublespeakgames/adarkroom", ref: "1fada4620b6c66bd07bf15a3f1eb8223df8bc1d7" }
+  },
+  {
+    name: "Pac-Man",
+    icon: "\u{1F7E1}",
+    category: "Play",
+    license: "GPL-3.0",
+    size: "24.8 MB",
+    desc: "Pac-Man, Ms. Pac-Man and Cookie-Man, with a mode that teaches how the ghosts think.",
+    install: { gh: "masonicGIT/pacman", ref: "7407174c1d6a38be8cd230577489e39e0873145b" }
+  },
+  {
+    name: "Floppy Bird",
+    icon: "\u{1F426}",
+    category: "Play",
+    license: "Apache-2.0",
+    size: "0.4 MB",
+    desc: "A certain flapping-bird game from 2014, recreated in HTML. Just as unfair as the original.",
+    install: { gh: "nebez/floppybird", ref: "efd2c7f740299688e524e57bfa3f635c9b857f82" }
+  }
+];
+
+// apps/store/install.js
+var JSDELIVR = "https://cdn.jsdelivr.net";
+var JSDELIVR_DATA = "https://data.jsdelivr.com/v1/packages";
+var GITHUB_API = "https://api.github.com";
+var GITHUB_RAW = "https://raw.githubusercontent.com";
+var ALWAYS_SKIP = [/(^|\/)\.[^/]+/, /(^|\/)node_modules\//, /\.(map|gz|br|zip)$/i];
+var InstallError = class extends Error {
+  constructor(status2, statusText, message) {
+    super(`${status2} ${statusText}: ${message}`);
+    this.status = status2;
+    this.statusText = statusText;
+  }
+};
+var slugOf2 = (app) => app.slug || app.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+var trimSlashes = (p) => String(p || "").replace(/^\/+|\/+$/g, "");
+function sourceId(src) {
+  const path = trimSlashes(src.path);
+  return src.gh ? `gh:${src.gh}@${src.ref}${path ? "/" + path : ""}` : `npm:${src.npm}@${src.version}${path ? "/" + path : ""}`;
+}
+function sourceUrl(src) {
+  const path = trimSlashes(src.path);
+  return src.gh ? `https://github.com/${src.gh}/tree/${src.ref}${path ? "/" + path : ""}` : `https://www.npmjs.com/package/${src.npm}/v/${src.version}`;
+}
+async function getJson(url2, what) {
+  let r;
+  try {
+    r = await fetch(url2);
+  } catch (e) {
+    throw new InstallError(503, "Service Unavailable", `couldn't reach ${new URL(url2).host} for ${what} (are you offline?)`);
+  }
+  const text = await r.text();
+  if (!r.ok) {
+    let detail = "";
+    try {
+      detail = JSON.parse(text).message || "";
+    } catch {
+    }
+    throw new InstallError(r.status, r.statusText || "Error", `${what}${detail ? ": " + detail : ""}`);
+  }
+  return JSON.parse(text);
+}
+function wanted(rel, src) {
+  if (!rel) return false;
+  if (ALWAYS_SKIP.some((re) => re.test(rel))) return false;
+  for (const x of src.exclude || []) {
+    if (x.endsWith("/") ? rel.startsWith(x) : rel === x || rel.startsWith(x + "/")) return false;
+  }
+  return true;
+}
+async function listFiles(src) {
+  const base2 = trimSlashes(src.path);
+  const pre = base2 ? base2 + "/" : "";
+  const kind = src.gh ? "gh" : "npm";
+  const name = src.gh || src.npm;
+  const ref = src.gh ? src.ref : src.version;
+  const pick = (all) => all.filter((f) => f.path.startsWith(pre)).map((f) => ({ ...f, rel: f.path.slice(pre.length) })).filter((f) => wanted(f.rel, src));
+  const jsd = (p) => `${JSDELIVR}/${kind}/${name}@${ref}/${enc(p)}`;
+  const raw = (p) => `${GITHUB_RAW}/${src.gh}/${ref}/${enc(p)}`;
+  try {
+    const j = await getJson(`${JSDELIVR_DATA}/${kind}/${name}@${ref}?structure=flat`, `the file list of ${name}@${ref}`);
+    const files3 = pick(j.files.map((f) => ({ path: f.name.replace(/^\//, ""), size: f.size })));
+    return { via: "jsDelivr", files: files3.map((f) => ({ path: f.rel, size: f.size, urls: src.gh ? [jsd(f.path), raw(f.path)] : [jsd(f.path)] })) };
+  } catch (e) {
+    if (!src.gh || e.status !== 403) throw e;
+  }
+  const tree = await getJson(`${GITHUB_API}/repos/${src.gh}/git/trees/${ref}?recursive=1`, `the file tree of ${src.gh}@${ref.slice(0, 12)}`);
+  if (tree.truncated) throw new InstallError(507, "Insufficient Storage", `${src.gh} has too many files for GitHub to list in one go`);
+  const files2 = pick(tree.tree.filter((t) => t.type === "blob").map((t) => ({ path: t.path, size: t.size || 0 })));
+  return { via: "GitHub", files: files2.map((f) => ({ path: f.rel, size: f.size, urls: [raw(f.path)] })) };
+}
+async function download2(file) {
+  let last;
+  for (const url2 of file.urls) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let r;
+      try {
+        r = await fetch(url2);
+      } catch (e) {
+        last = new InstallError(503, "Service Unavailable", `couldn't download ${file.path}`);
+        continue;
+      }
+      if (r.ok) return r.blob();
+      last = new InstallError(r.status, r.statusText || "Error", `couldn't download ${file.path}`);
+      if (r.status < 500 && r.status !== 429) break;
+    }
+  }
+  throw last;
+}
+async function install2(app, { bundled = true, onProgress = () => {
+}, concurrency = 6 } = {}) {
+  const src = app.install;
+  const slug2 = slugOf2(app);
+  const root = `/apps/${slug2}`;
+  const entry = trimSlashes(src.entry || "index.html");
+  const { via, files: files2 } = await listFiles(src);
+  if (!files2.length) throw new InstallError(404, "Not Found", `no files at ${sourceId(src)}`);
+  if (!files2.some((f) => f.path === entry)) throw new InstallError(404, "Not Found", `${entry} isn't in ${sourceId(src)}, so there's nothing to open`);
+  const totalBytes = files2.reduce((a, f) => a + f.size, 0);
+  const progress = { done: 0, total: files2.length, bytes: 0, totalBytes, file: "", via };
+  onProgress({ ...progress });
+  if (await fs.exists(root)) await fs.rm(root, { recursive: true });
+  const queue = files2.slice();
+  try {
+    const worker = async () => {
+      while (queue.length) {
+        const f = queue.shift();
+        const blob = await download2(f);
+        await fs.write(`${root}/${f.path}`, blob, { parents: true });
+        progress.done++;
+        progress.bytes += f.size;
+        progress.file = f.path;
+        onProgress({ ...progress });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, files2.length) }, worker));
+  } catch (e) {
+    queue.length = 0;
+    await fs.rm(root, { recursive: true }).catch(() => {
+    });
+    throw e;
+  }
+  const wapp = {
+    name: app.name,
+    icon: app.icon || "\u{1F4E6}",
+    entry: `fs:${root}/${entry}`,
+    bundled,
+    size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB (${fmtBytes(totalBytes)} of app, the rest is WOrS)` : fmtBytes(totalBytes),
+    installed: (/* @__PURE__ */ new Date()).toISOString(),
+    description: app.desc,
+    store: { id: slug2, source: sourceId(src), url: sourceUrl(src), license: app.license, via, files: files2.length, bytes: totalBytes }
+  };
+  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug2}.wapp`;
+}
+
 // apps/terminal/terminal.js
 sdk_default.applyTheme("terminal");
 var term = document.getElementById("term");
@@ -6049,7 +6325,8 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a> <b>   cp <a> <b>
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
-Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   store   notify <title> [body]
+Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   notify <title> [body]
+Apps       store   store ls   store install <app>   uninstall <app>   (store install downloads it to /apps/<app>/)
 ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
            ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
            Pipes, redirects and Ctrl+C work.
@@ -6561,9 +6838,29 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
     const list = await sdk_default.walk(P(dir), { includeDirs: true });
     return list.filter((f) => !re || re.test(f.path.split("/").pop())).map((f) => f.path).join("\n");
   },
-  async store() {
-    await sdk_default.run("store");
-    return "Opened App Store.";
+  async store([sub, ...rest]) {
+    if (!sub) {
+      await sdk_default.run("store");
+      return "Opened App Store.";
+    }
+    const installed = /* @__PURE__ */ new Set();
+    for (const e of await fs.list("/apps").catch(() => [])) if (e.name.endsWith(".wapp")) installed.add(e.name.slice(0, -5));
+    if (sub === "ls" || sub === "list") {
+      return INSTALLABLE.map((a) => `${installed.has(slugOf2(a)) ? "\u2713" : " "} ${pad(slugOf2(a), 14)} ${pad(a.size || "", 9)} ${pad(a.license, 11)} ${a.name}: ${a.desc.split(". ")[0].replace(/\.$/, "")}`).join("\n") + "\n\nstore install <app> downloads one into /apps/<app>/. The App Store also has websites; type `store` to browse.";
+    }
+    if (sub === "install") {
+      const want = rest.join(" ").toLowerCase();
+      if (!want) throw new Error("usage: store install <app>   (store ls lists them)");
+      const app = INSTALLABLE.find((a) => slugOf2(a) === want || a.name.toLowerCase() === want);
+      if (!app) throw Object.assign(new Error(`${want}: no such app in the store (store ls lists them)`), { status: 404, statusText: "Not Found" });
+      const bundled = !/--wapp-mode:\s*shared/.test(await fs.read("/etc/kernel.css").catch(() => ""));
+      const line = print(`${app.name}: asking for the file list of ${sourceId(app.install)}\u2026`, "term-dim");
+      const p = await install2(app, { bundled, onProgress: (x) => {
+        line.textContent = `${app.name}: ${x.done}/${x.total} files, ${sdk_default.fmtBytes(x.bytes)} of ${sdk_default.fmtBytes(x.totalBytes)} (via ${x.via})`;
+      } });
+      return `Installed ${app.name} (${app.license}) -> ${p}. Run it with: open ${slugOf2(app)}`;
+    }
+    throw new Error("usage: store [ls | install <app>]");
   },
   /* ---- developing WOrS in WOrS (docs/self-hosting.md) ---- */
   async gh(args2) {

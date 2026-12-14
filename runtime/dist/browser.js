@@ -4031,7 +4031,8 @@ for (const name of [
   "WritableStream",
   "AbortController",
   "Image",
-  "FileReader"
+  "FileReader",
+  "Intl"
 ]) if (name in window) bindings[name] = window[name];
 for (const name of [
   "fetch",

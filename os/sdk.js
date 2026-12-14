@@ -138,7 +138,7 @@ export async function exit() { if (pid) await proc.kill(pid, 'TERM').catch(() =>
 
 /* ----------------------------------------------------------------- apps */
 
-export const TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf)$/i;
+export const TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
 
 export async function launch(wappPath, extra = {}) {
   const w = await fs.readJson(wappPath);
@@ -157,6 +157,10 @@ const SYSTEM = {
   media: { name: 'Media Player', icon: '🎵', entry: 'apps/media/index.html' },
   store: { name: 'App Store', icon: '🛍️', entry: 'apps/store/index.html' },
   assistant: { name: 'Assistant', icon: '🤖', entry: 'apps/assistant/index.html' },
+  calendar: { name: 'Calendar', icon: '📅', entry: 'apps/calendar/index.html' },
+  clock: { name: 'Clock', icon: '⏰', entry: 'apps/clock/index.html' },
+  weather: { name: 'Weather', icon: '🌦️', entry: 'apps/weather/index.html' },
+  contacts: { name: 'Contacts', icon: '📇', entry: 'apps/contacts/index.html' },
 };
 
 export function run(app, a = {}) {
@@ -176,6 +180,8 @@ export function handlersFor(p) {
   if (/\.wapp$/i.test(p)) list.push(['Launch', () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(['Photos', () => run('photos', { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(['Media Player', () => run('media', { path: p })]);
+  if (/\.ics$/i.test(p)) list.push(['Calendar', () => run('calendar', { path: p })]);
+  if (/\.vcf$/i.test(p)) list.push(['Contacts', () => run('contacts', { path: p })]);
   if (/\.zip$/i.test(p)) list.push(['Files (extract)', () => run('files', { path: p.slice(0, p.lastIndexOf('/')) || '/', extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(['Browser', () => run('browser', { url: fs.url(p) })]);
   if (CODE_EXT.test(p)) list.push(['Code', () => run('code', { path: p })]);

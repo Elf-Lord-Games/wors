@@ -652,7 +652,7 @@ async function exit() {
   if (pid) await proc.kill(pid, "TERM").catch(() => {
   });
 }
-var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf)$/i;
+var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
 async function launch(wappPath, extra = {}) {
   const w = await fs.readJson(wappPath);
   return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
@@ -668,7 +668,11 @@ var SYSTEM = {
   photos: { name: "Photos", icon: "\u{1F5BC}\uFE0F", entry: "apps/photos/index.html" },
   media: { name: "Media Player", icon: "\u{1F3B5}", entry: "apps/media/index.html" },
   store: { name: "App Store", icon: "\u{1F6CD}\uFE0F", entry: "apps/store/index.html" },
-  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" }
+  assistant: { name: "Assistant", icon: "\u{1F916}", entry: "apps/assistant/index.html" },
+  calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
+  clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
+  weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -684,6 +688,8 @@ function handlersFor(p) {
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
+  if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
+  if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
   if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
@@ -1457,7 +1463,15 @@ var APPS = {
   music: "media",
   "app store": "store",
   store: "store",
-  calculator: "Calculator"
+  calculator: "Calculator",
+  calendar: "calendar",
+  clock: "clock",
+  alarm: "clock",
+  timer: "clock",
+  stopwatch: "clock",
+  weather: "weather",
+  contacts: "contacts",
+  "address book": "contacts"
 };
 function place2(raw) {
   let s = String(raw).trim().replace(/^["'`]|["'`]$/g, "").replace(/[?.!]+$/, "").trim();
@@ -1646,7 +1660,7 @@ function toHttpError(e) {
 var str = (description) => ({ type: "string", description });
 var object = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 var PATH = str("Absolute WOrS path. ~ means /home/user.");
-var APPS2 = ["terminal", "files", "notepad", "code", "browser", "taskmgr", "settings", "photos", "media", "store", "assistant"];
+var APPS2 = ["terminal", "files", "notepad", "code", "browser", "taskmgr", "settings", "photos", "media", "store", "assistant", "calendar", "clock", "weather", "contacts"];
 var TOOLS = [
   { name: "list_directory", description: "List a directory (GET fs/<path>). Returns one line per entry: type, size, name.", input_schema: object({ path: PATH }) },
   { name: "read_file", description: "Read a text file (GET fs/<path>). Large files are cut off at 100,000 characters.", input_schema: object({ path: PATH }) },
@@ -1925,7 +1939,7 @@ The filesystem:
 Syscalls (paths are relative to WOrS):
 GET/HEAD/PUT/DELETE/MKCOL/MOVE/COPY fs/<path>; GET sys/proc, POST sys/proc {name, entry, args}, DELETE sys/proc/<pid>; GET sys/time, sys/uname, sys/meminfo, sys/dmesg, sys/machines; POST sys/notify {title, body} shows a notification; GET sys/update answers 426 Upgrade Required if a newer WOrS exists, POST sys/update (sudo) installs it; POST sys/panic panics the kernel; POST sys/reset (sudo) is a factory reset; GET dev/null, dev/zero, dev/random.
 
-System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store. Notepad and code take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch update gh code hack, with pipes, > and >>.
+System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts. Notepad and code take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch update gh code hack, with pipes, > and >>.
 
 Some tools ask the user before they run: deleting, killing processes, replacing files, moving over files, sudo, syscalls other than GET and HEAD, Terminal commands that change things, and power. You don't need to ask in chat first; the confirmation card does that. If a result is 403 Forbidden because the user declined, don't try the same thing another way. Ask what they want instead.
 
