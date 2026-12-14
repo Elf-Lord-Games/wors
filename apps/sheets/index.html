@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sheets</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <link rel="stylesheet" href="../office/office.css">
+  <style>
+    :root { --row-h: 24px; --head-w: 46px; }
+    .fbar { display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--wors-border); background: var(--wors-surface); flex: none; }
+    #name { width: 88px; font-family: var(--wors-mono); text-align: center; }
+    #formula { flex: 1; min-width: 0; font-family: var(--wors-mono); }
+    .fx { color: var(--wors-muted); font-style: italic; font-family: Georgia, serif; }
+    #nf { width: 150px; }
+    .grid { flex: 1; overflow: auto; position: relative; outline: none; background: var(--wors-window-bg); overscroll-behavior: contain; }
+    .grid table { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: max-content; font: 13px var(--wors-font); }
+    .grid th, .grid td { height: var(--row-h); padding: 0 5px; border-right: 1px solid var(--wors-border); border-bottom: 1px solid var(--wors-border);
+      white-space: nowrap; overflow: hidden; text-overflow: clip; line-height: calc(var(--row-h) - 1px); box-sizing: border-box; text-align: left; position: static; font-weight: 400; }
+    .grid td { cursor: cell; user-select: none; }
+    .grid td.n { text-align: right; } .grid td.b { text-align: center; } .grid td.e { color: var(--wors-danger); text-align: center; }
+    .grid thead th { position: sticky; top: 0; z-index: 2; background: var(--wors-surface-2); text-align: center; color: var(--wors-muted); font-size: 12px; user-select: none; cursor: default; }
+    .grid tbody th { position: sticky; left: 0; z-index: 1; background: var(--wors-surface-2); text-align: center; color: var(--wors-muted); font-size: 12px; user-select: none; cursor: default; }
+    .grid thead th.corner { left: 0; z-index: 3; }
+    .grid th.hl { color: var(--wors-fg); background: color-mix(in srgb, var(--wors-accent) 30%, var(--wors-surface-2)); }
+    .grid td.in { background: color-mix(in srgb, var(--wors-accent) 16%, transparent); }
+    .grid td.act { outline: 2px solid var(--wors-accent); outline-offset: -2px; }
+    .grid tr.spacer td, .grid tr.spacer th { border: 0; padding: 0; height: auto; }
+    .grid thead th { position: sticky; }
+    .rz { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 4; }
+    .grid thead th.col { position: sticky; overflow: visible; }
+    .cell-editor { position: absolute; z-index: 5; height: var(--row-h); padding: 0 4px !important; border-radius: 0 !important; font: 13px var(--wors-font) !important;
+      border: 2px solid var(--wors-accent) !important; background: var(--wors-window-bg) !important; color: var(--wors-fg); outline: none !important; box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+    .tabs { display: flex; gap: 2px; align-items: center; padding: 3px 6px; border-top: 1px solid var(--wors-border); background: var(--wors-surface-2); flex: none; overflow-x: auto; }
+    .tabs .tab { border-radius: 0 0 6px 6px; border-top: 0; background: none; white-space: nowrap; }
+    .tabs .tab.cur { background: var(--wors-window-bg); color: var(--wors-fg); font-weight: 600; box-shadow: inset 0 -2px 0 var(--wors-accent); }
+    #sel { white-space: nowrap; }
+    .print-only { display: none; }
+    @media (max-width: 700px) {
+      :root { --row-h: 30px; --head-w: 38px; }
+      #nf { width: 120px; }
+      .grid td { font-size: 14px; }
+    }
+    @media print {
+      @page { margin: 1.5cm; }
+      .grid, .fbar, .tabs { display: none !important; }
+      .print-only { display: block; }
+      .print-only h1 { font: 600 14pt sans-serif; margin: 0 0 8px; }
+      .print-only table { border-collapse: collapse; font: 10pt Calibri, Carlito, sans-serif; }
+      .print-only td { border: 1px solid #bbb; padding: 2px 6px; white-space: nowrap; color: #000; }
+      .print-only td.n { text-align: right; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar office-bar" role="toolbar" aria-label="Spreadsheet">
+    <button id="new" title="New spreadsheet">New</button>
+    <button id="open" title="Open (Ctrl+O)">Open…</button>
+    <button id="save" title="Save (Ctrl+S)">Save</button>
+    <button id="saveas" title="Save as (Ctrl+Shift+S)">Save as…</button>
+    <button id="download" title="Download to this computer as .xlsx" aria-label="Download">⬇</button>
+    <button id="print" title="Print the sheet, or save it as PDF (Ctrl+P)">Print / PDF</button>
+    <span class="sep"></span>
+    <button id="undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+    <button id="redo" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
+    <span class="sep"></span>
+    <select id="nf" aria-label="Number format" title="Number format">
+      <option value="">General</option>
+      <option value="#,##0.00">Number (1,234.56)</option>
+      <option value="#,##0">Whole number (1,235)</option>
+      <option value="&quot;$&quot;#,##0.00">Currency ($1,234.56)</option>
+      <option value="&quot;€&quot;#,##0.00">Currency (€1,234.56)</option>
+      <option value="0%">Percent (12%)</option>
+      <option value="0.00%">Percent (12.34%)</option>
+      <option value="yyyy-mm-dd">Date (2026-12-31)</option>
+      <option value="m/d/yyyy">Date (12/31/2026)</option>
+      <option value="d mmm yyyy">Date (31 Dec 2026)</option>
+      <option value="h:mm">Time (13:30)</option>
+      <option value="yyyy-mm-dd h:mm">Date and time</option>
+      <option value="@">Text</option>
+    </select>
+    <button id="decLess" title="Fewer decimal places" aria-label="Fewer decimal places">.0←</button>
+    <button id="decMore" title="More decimal places" aria-label="More decimal places">.00→</button>
+    <span class="sep"></span>
+    <button id="sum" title="AutoSum: add up the numbers above (or the selection)" aria-label="AutoSum">Σ</button>
+    <button id="insRow" title="Insert a row above" aria-label="Insert row">+Row</button>
+    <button id="delRow" title="Delete the selected rows" aria-label="Delete row">−Row</button>
+    <button id="insCol" title="Insert a column to the left" aria-label="Insert column">+Col</button>
+    <button id="delCol" title="Delete the selected columns" aria-label="Delete column">−Col</button>
+    <button id="sortAsc" title="Sort the selected rows by the active column, A to Z" aria-label="Sort A to Z" class="hide-narrow">A→Z</button>
+    <button id="sortDesc" title="Sort the selected rows by the active column, Z to A" aria-label="Sort Z to A" class="hide-narrow">Z→A</button>
+  </div>
+  <div class="fbar">
+    <input id="name" aria-label="Cell" spellcheck="false" title="Go to a cell: type B12 and press Enter">
+    <span class="fx" aria-hidden="true">fx</span>
+    <input id="formula" aria-label="Formula" spellcheck="false" autocomplete="off" placeholder="Type a value or =SUM(A1:A9)">
+  </div>
+  <div class="grid" id="grid" tabindex="0" role="grid" aria-label="Cells">
+    <table id="table"><colgroup id="colgroup"></colgroup><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+    <input id="editor" class="cell-editor" hidden spellcheck="false" autocomplete="off" aria-label="Cell editor">
+  </div>
+  <div class="tabs" id="tabs" role="tablist" aria-label="Sheets"></div>
+  <div class="statusbar"><span id="sel"></span> <span class="muted">·</span> <span id="status">Ready.</span> <span class="muted">·</span> <span id="file" class="muted"></span></div>
+  <div id="printArea" class="print-only"></div>
+  <script type="application/wors" src="../../runtime/dist/apps-sheets-0.js" data-source="sheets.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

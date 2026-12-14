@@ -1,0 +1,58 @@
+/*
+ * Shared by Writer, Sheets and Slides. Everything uses the WOrS theme
+ * variables, so /etc/user.css restyles the office apps like everything else.
+ */
+[hidden] { display: none !important; }
+.office-bar { flex-wrap: wrap; row-gap: 4px; }
+.office-bar .sep { width: 1px; align-self: stretch; margin: 2px 2px; background: var(--wors-border); }
+.office-bar button { min-width: 30px; }
+.office-bar button.on { background: color-mix(in srgb, var(--wors-accent) 35%, var(--wors-surface-2)); border-color: var(--wors-accent); }
+.office-bar select { padding: 4px 6px; }
+.office-bar input[type="color"] { width: 32px; height: 28px; padding: 2px; cursor: pointer; }
+.office-bar .label { font-size: 12px; color: var(--wors-muted); }
+body.dirty #save { background: var(--wors-accent); color: var(--wors-accent-fg); border-color: transparent; }
+#file { font-family: var(--wors-mono); font-size: 12px; }
+
+/* The Open / Save as dialog. */
+.office-dialog { width: min(640px, 94vw); max-height: min(560px, 92vh); padding: 0; border: 1px solid var(--wors-border); border-radius: 12px;
+  background: var(--wors-surface); color: var(--wors-fg); box-shadow: var(--wors-shadow); font: 14px var(--wors-font); }
+.office-dialog::backdrop { background: rgba(0, 0, 0, .4); }
+.office-dialog form { display: flex; flex-direction: column; gap: 8px; padding: 14px; max-height: min(560px, 92vh); }
+.office-dialog .od-head { font-size: 15px; }
+.office-dialog .od-bar { display: flex; gap: 6px; }
+.office-dialog .od-path { flex: 1; font-family: var(--wors-mono); }
+.office-dialog .od-main { display: flex; gap: 8px; min-height: 0; flex: 1; }
+.office-dialog .od-places { display: flex; flex-direction: column; gap: 2px; flex: none; }
+.office-dialog .od-places button { text-align: left; background: none; border-color: transparent; white-space: nowrap; }
+.office-dialog .od-places button:hover { background: var(--wors-surface-2); }
+.office-dialog .od-list { flex: 1; list-style: none; margin: 0; padding: 4px; min-height: 220px; max-height: 300px; overflow: auto;
+  border: 1px solid var(--wors-border); border-radius: 8px; background: color-mix(in srgb, var(--wors-surface) 70%, #000); }
+.office-dialog .od-list li { display: flex; gap: 8px; align-items: center; padding: 5px 8px; border-radius: 6px; cursor: default; overflow-wrap: anywhere; }
+.office-dialog .od-list li:hover { background: var(--wors-surface-2); }
+.office-dialog .od-list li.sel { background: color-mix(in srgb, var(--wors-accent) 35%, transparent); }
+.office-dialog .od-list .od-empty { color: var(--wors-muted); }
+.office-dialog .od-save { display: flex; gap: 10px; flex-wrap: wrap; }
+.office-dialog .od-save label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 180px; font-size: 13px; color: var(--wors-muted); }
+.office-dialog .od-save input { flex: 1; min-width: 0; }
+.office-dialog .od-buttons { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.office-dialog .od-grow { flex: 1; }
+.office-dialog .od-msg { font-size: 12px; color: var(--wors-muted); min-height: 1em; }
+
+@media (max-width: 700px) {
+  .wors-app .toolbar.office-bar, .office-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .office-bar::-webkit-scrollbar { display: none; }
+  .office-bar > * { flex: none; }
+  .office-bar .hide-narrow { display: none; }
+  .office-dialog { width: 100vw; max-width: 100vw; height: 100%; max-height: 100%; border-radius: 0; margin: 0; }
+  .office-dialog form { max-height: 100%; height: 100%; }
+  .office-dialog .od-main { flex-direction: column; }
+  .office-dialog .od-places { flex-direction: row; overflow-x: auto; }
+  .office-dialog .od-list { max-height: none; }
+  .office-dialog .od-list li { min-height: 40px; }
+  #file { display: none; }
+}
+
+@media print {
+  body.wors-app { height: auto !important; overflow: visible !important; display: block !important; background: #fff !important; color: #000 !important; }
+  .toolbar, .statusbar, .office-bar, .no-print { display: none !important; }
+}

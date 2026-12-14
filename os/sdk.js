@@ -161,6 +161,9 @@ const SYSTEM = {
   clock: { name: 'Clock', icon: '⏰', entry: 'apps/clock/index.html' },
   weather: { name: 'Weather', icon: '🌦️', entry: 'apps/weather/index.html' },
   contacts: { name: 'Contacts', icon: '📇', entry: 'apps/contacts/index.html' },
+  writer: { name: 'Writer', icon: '📘', entry: 'apps/writer/index.html' },
+  sheets: { name: 'Sheets', icon: '📗', entry: 'apps/sheets/index.html' },
+  slides: { name: 'Slides', icon: '📙', entry: 'apps/slides/index.html' },
 };
 
 export function run(app, a = {}) {
@@ -171,6 +174,10 @@ export function run(app, a = {}) {
 
 export const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
 export const CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
+// The office apps: Writer, Sheets and Slides.
+export const DOC_EXT = /\.(docx|odt)$/i;
+export const SHEET_EXT = /\.(xlsx|xlsm|xls|ods|csv|tsv)$/i;
+export const SLIDE_EXT = /\.(pptx|wslides)$/i;
 export const MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 
 /** Which apps can open a path, best first. */
@@ -182,6 +189,9 @@ export function handlersFor(p) {
   if (MEDIA_EXT.test(p)) list.push(['Media Player', () => run('media', { path: p })]);
   if (/\.ics$/i.test(p)) list.push(['Calendar', () => run('calendar', { path: p })]);
   if (/\.vcf$/i.test(p)) list.push(['Contacts', () => run('contacts', { path: p })]);
+  if (DOC_EXT.test(p)) list.push(['Writer', () => run('writer', { path: p })]);
+  if (SHEET_EXT.test(p)) list.push(['Sheets', () => run('sheets', { path: p })]);
+  if (SLIDE_EXT.test(p)) list.push(['Slides', () => run('slides', { path: p })]);
   if (/\.zip$/i.test(p)) list.push(['Files (extract)', () => run('files', { path: p.slice(0, p.lastIndexOf('/')) || '/', extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(['Browser', () => run('browser', { url: fs.url(p) })]);
   if (CODE_EXT.test(p)) list.push(['Code', () => run('code', { path: p })]);
@@ -189,6 +199,7 @@ export function handlersFor(p) {
   if (!list.some(([n]) => n === 'Browser')) list.push(['Browser', () => run('browser', { url: fs.url(p) })]);
   if (!list.some(([n]) => n === 'Notepad')) list.push(['Notepad', () => run('notepad', { path: p })]);
   if (TEXT_EXT.test(p) && !list.some(([n]) => n === 'Code')) list.push(['Code', () => run('code', { path: p })]);
+  if (/\.(html?|md|markdown|txt)$/i.test(p)) list.push(['Writer', () => run('writer', { path: p })]);
   return list;
 }
 
@@ -539,7 +550,7 @@ import { npm } from './npm.js';
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
-  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, update, ask, npm,
+  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, DOC_EXT, SHEET_EXT, SLIDE_EXT, update, ask, npm,
 };
 globalThis.WOrS = WOrS;
 export default WOrS;

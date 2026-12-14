@@ -22,7 +22,7 @@ export const INSTALLABLE = [
     desc: 'A password manager for KeePass (.kdbx) files. Encrypted, offline, and on plain http it warns you about plain http, which is fair.',
     install: { gh: 'keeweb/keeweb', ref: 'ddd73ad740ee2a51c8c4bfb7b4617db5e076f3f3' } },
   { name: 'Luckysheet', icon: '📊', category: 'Office', license: 'MIT', size: '10.6 MB',
-    desc: 'An Excel-like spreadsheet: formulas, charts, pivot tables, conditional formatting. Opens on a demo workbook; your edits stay in its local cache.',
+    desc: 'An Excel-like spreadsheet: formulas, charts, pivot tables, conditional formatting. Opens on a demo workbook; your edits stay in its local cache. (For .xlsx, .ods and .csv files in your filesystem, use the built-in Sheets.)',
     install: { npm: 'luckysheet', version: '2.1.13', path: 'dist' } },
   { name: 'ZenPen', icon: '🖋️', category: 'Office', license: 'MIT', size: '0.1 MB',
     desc: 'A minimalist writing zone. Bold, italics, quotes, a word count, light or dark, and nothing else to distract you, including features.',

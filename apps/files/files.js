@@ -15,7 +15,8 @@ const PLACES = [
   ['🎬', 'Videos', '/home/user/Videos'], '-', ['🚀', 'Apps', '/apps'], ['⚙️', 'Config', '/etc'], ['💽', 'Root', '/'], '-', ['🗑️', 'Trash', TRASH],
 ];
 
-const ICONS = { dir: '📁', wapp: '🚀', txt: '📄', md: '📄', css: '🎨', js: '📜', json: '🧾', html: '🌐', png: '🖼️', jpg: '🖼️', jpeg: '🖼️', gif: '🖼️', svg: '🖼️', webp: '🖼️', mp3: '🎵', wav: '🎵', ogg: '🎵', flac: '🎵', m4a: '🎵', mp4: '🎬', webm: '🎬', mov: '🎬', zip: '🗜️', pdf: '📕' };
+const ICONS = { dir: '📁', wapp: '🚀', txt: '📄', md: '📄', css: '🎨', js: '📜', json: '🧾', html: '🌐', png: '🖼️', jpg: '🖼️', jpeg: '🖼️', gif: '🖼️', svg: '🖼️', webp: '🖼️', mp3: '🎵', wav: '🎵', ogg: '🎵', flac: '🎵', m4a: '🎵', mp4: '🎬', webm: '🎬', mov: '🎬', zip: '🗜️', pdf: '📕',
+  docx: '📘', odt: '📘', xlsx: '📗', xlsm: '📗', xls: '📗', ods: '📗', csv: '📗', tsv: '📗', pptx: '📙', wslides: '📙' };
 const iconFor = (e) => (e.type === 'dir' ? ICONS.dir : ICONS[(e.name.split('.').pop() || '').toLowerCase()] || '📄');
 const inTrash = () => cwd === TRASH;
 const full = (name) => norm(name, cwd);

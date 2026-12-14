@@ -672,7 +672,10 @@ var SYSTEM = {
   calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
   clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
   weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
-  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" },
+  writer: { name: "Writer", icon: "\u{1F4D8}", entry: "apps/writer/index.html" },
+  sheets: { name: "Sheets", icon: "\u{1F4D7}", entry: "apps/sheets/index.html" },
+  slides: { name: "Slides", icon: "\u{1F4D9}", entry: "apps/slides/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -681,6 +684,9 @@ function run(app, a = {}) {
 }
 var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
 var CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
+var DOC_EXT = /\.(docx|odt)$/i;
+var SHEET_EXT = /\.(xlsx|xlsm|xls|ods|csv|tsv)$/i;
+var SLIDE_EXT = /\.(pptx|wslides)$/i;
 var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
@@ -690,6 +696,9 @@ function handlersFor(p) {
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
   if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
   if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
+  if (DOC_EXT.test(p)) list.push(["Writer", () => run("writer", { path: p })]);
+  if (SHEET_EXT.test(p)) list.push(["Sheets", () => run("sheets", { path: p })]);
+  if (SLIDE_EXT.test(p)) list.push(["Slides", () => run("slides", { path: p })]);
   if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
@@ -697,6 +706,7 @@ function handlersFor(p) {
   if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
   if (TEXT_EXT.test(p) && !list.some(([n]) => n === "Code")) list.push(["Code", () => run("code", { path: p })]);
+  if (/\.(html?|md|markdown|txt)$/i.test(p)) list.push(["Writer", () => run("writer", { path: p })]);
   return list;
 }
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
@@ -1072,6 +1082,9 @@ var WOrS = {
   IMAGE_EXT,
   MEDIA_EXT,
   CODE_EXT,
+  DOC_EXT,
+  SHEET_EXT,
+  SLIDE_EXT,
   update,
   ask,
   npm
@@ -1103,7 +1116,42 @@ var PLACES = [
   "-",
   ["\u{1F5D1}\uFE0F", "Trash", TRASH]
 ];
-var ICONS = { dir: "\u{1F4C1}", wapp: "\u{1F680}", txt: "\u{1F4C4}", md: "\u{1F4C4}", css: "\u{1F3A8}", js: "\u{1F4DC}", json: "\u{1F9FE}", html: "\u{1F310}", png: "\u{1F5BC}\uFE0F", jpg: "\u{1F5BC}\uFE0F", jpeg: "\u{1F5BC}\uFE0F", gif: "\u{1F5BC}\uFE0F", svg: "\u{1F5BC}\uFE0F", webp: "\u{1F5BC}\uFE0F", mp3: "\u{1F3B5}", wav: "\u{1F3B5}", ogg: "\u{1F3B5}", flac: "\u{1F3B5}", m4a: "\u{1F3B5}", mp4: "\u{1F3AC}", webm: "\u{1F3AC}", mov: "\u{1F3AC}", zip: "\u{1F5DC}\uFE0F", pdf: "\u{1F4D5}" };
+var ICONS = {
+  dir: "\u{1F4C1}",
+  wapp: "\u{1F680}",
+  txt: "\u{1F4C4}",
+  md: "\u{1F4C4}",
+  css: "\u{1F3A8}",
+  js: "\u{1F4DC}",
+  json: "\u{1F9FE}",
+  html: "\u{1F310}",
+  png: "\u{1F5BC}\uFE0F",
+  jpg: "\u{1F5BC}\uFE0F",
+  jpeg: "\u{1F5BC}\uFE0F",
+  gif: "\u{1F5BC}\uFE0F",
+  svg: "\u{1F5BC}\uFE0F",
+  webp: "\u{1F5BC}\uFE0F",
+  mp3: "\u{1F3B5}",
+  wav: "\u{1F3B5}",
+  ogg: "\u{1F3B5}",
+  flac: "\u{1F3B5}",
+  m4a: "\u{1F3B5}",
+  mp4: "\u{1F3AC}",
+  webm: "\u{1F3AC}",
+  mov: "\u{1F3AC}",
+  zip: "\u{1F5DC}\uFE0F",
+  pdf: "\u{1F4D5}",
+  docx: "\u{1F4D8}",
+  odt: "\u{1F4D8}",
+  xlsx: "\u{1F4D7}",
+  xlsm: "\u{1F4D7}",
+  xls: "\u{1F4D7}",
+  ods: "\u{1F4D7}",
+  csv: "\u{1F4D7}",
+  tsv: "\u{1F4D7}",
+  pptx: "\u{1F4D9}",
+  wslides: "\u{1F4D9}"
+};
 var iconFor = (e) => e.type === "dir" ? ICONS.dir : ICONS[(e.name.split(".").pop() || "").toLowerCase()] || "\u{1F4C4}";
 var inTrash = () => cwd === TRASH;
 var full = (name) => norm(name, cwd);

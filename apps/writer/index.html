@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Writer</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <link rel="stylesheet" href="../office/office.css">
+  <style>
+    .desk { flex: 1; overflow: auto; background: color-mix(in srgb, var(--wors-surface) 80%, #000); padding: 24px 12px 48px; }
+    /* Paper is white in every theme, like paper. */
+    .page { box-sizing: border-box; width: 816px; max-width: 100%; min-height: 1056px; margin: 0 auto; padding: 72px 84px; background: #fff; color: #1b1b1f;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, .35); outline: none; font: 12pt/1.5 Calibri, Carlito, "Segoe UI", system-ui, sans-serif; user-select: text; cursor: text; overflow-wrap: break-word; }
+    .page:focus { outline: none; }
+    .page h1 { font-size: 22pt; margin: .4em 0 .3em; } .page h2 { font-size: 17pt; margin: .5em 0 .3em; } .page h3 { font-size: 14pt; margin: .5em 0 .3em; }
+    .page h4, .page h5, .page h6 { font-size: 12pt; margin: .5em 0 .3em; }
+    .page p { margin: 0 0 .6em; }
+    .page blockquote { margin: .4em 0 .8em; padding: .1em 1.2em; border-left: 3px solid #c8c8d4; color: #555; font-style: italic; }
+    .page pre { font: 10.5pt/1.45 Consolas, "Courier New", monospace; background: #f4f4f7; padding: 8px 10px; border-radius: 4px; white-space: pre-wrap; }
+    .page code { font-family: Consolas, "Courier New", monospace; background: #f4f4f7; padding: 0 3px; border-radius: 3px; }
+    .page a { color: #0563c1; }
+    .page img { max-width: 100%; height: auto; }
+    .page table { border-collapse: collapse; width: 100%; margin: .4em 0 .8em; }
+    .page td, .page th { border: 1px solid #b9b9c6; padding: 4px 8px; vertical-align: top; min-width: 2em; }
+    .page th { background: #eef0f6; }
+    .page hr { border: 0; border-top: 1px solid #b9b9c6; margin: 1em 0; }
+    .page ul, .page ol { margin: 0 0 .6em; padding-left: 2em; }
+    .page:empty::before { content: attr(data-placeholder); color: #9a9aa6; }
+    #block { width: 128px; } #font { width: 110px; } #size { width: 64px; }
+    #words { font-size: 12px; white-space: nowrap; }
+    @media (max-width: 700px) {
+      .desk { padding: 0; }
+      .page { width: 100%; min-height: 100%; padding: 20px 16px; box-shadow: none; }
+    }
+    @media print {
+      @page { margin: 2cm; }
+      .desk { overflow: visible; padding: 0; background: none; }
+      .page { width: auto; min-height: 0; padding: 0; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar office-bar" role="toolbar" aria-label="Document">
+    <button id="new" title="New document">New</button>
+    <button id="open" title="Open (Ctrl+O)">Open…</button>
+    <button id="save" title="Save (Ctrl+S)">Save</button>
+    <button id="saveas" title="Save as (Ctrl+Shift+S)">Save as…</button>
+    <button id="download" title="Download to this computer as .docx" aria-label="Download">⬇</button>
+    <button id="print" title="Print, or save as PDF (Ctrl+P)">Print / PDF</button>
+    <span class="grow"></span>
+    <span id="words" class="muted" aria-live="polite"></span>
+  </div>
+  <div class="toolbar office-bar" role="toolbar" aria-label="Formatting" id="fmt">
+    <button data-cmd="undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+    <button data-cmd="redo" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
+    <span class="sep"></span>
+    <select id="block" aria-label="Paragraph style">
+      <option value="p">Normal text</option><option value="h1">Heading 1</option><option value="h2">Heading 2</option><option value="h3">Heading 3</option>
+      <option value="blockquote">Quote</option><option value="pre">Code</option>
+    </select>
+    <select id="font" aria-label="Font" class="hide-narrow">
+      <option value="">Default font</option><option value="Calibri">Calibri</option><option value="Arial">Arial</option><option value="Georgia">Georgia</option>
+      <option value="Times New Roman">Times New Roman</option><option value="Courier New">Courier New</option><option value="Comic Sans MS">Comic Sans MS</option>
+    </select>
+    <select id="size" aria-label="Text size">
+      <option value="">Size</option><option value="1">8</option><option value="2">10</option><option value="3">12</option><option value="4">14</option>
+      <option value="5">18</option><option value="6">24</option><option value="7">36</option>
+    </select>
+    <span class="sep"></span>
+    <button data-cmd="bold" data-state title="Bold (Ctrl+B)" aria-label="Bold"><b>B</b></button>
+    <button data-cmd="italic" data-state title="Italic (Ctrl+I)" aria-label="Italic"><i>I</i></button>
+    <button data-cmd="underline" data-state title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
+    <button data-cmd="strikeThrough" data-state title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+    <input type="color" id="color" value="#c0392b" title="Text colour" aria-label="Text colour">
+    <span class="sep"></span>
+    <button data-cmd="insertUnorderedList" data-state title="Bulleted list" aria-label="Bulleted list">•≡</button>
+    <button data-cmd="insertOrderedList" data-state title="Numbered list" aria-label="Numbered list">1≡</button>
+    <button data-cmd="outdent" title="Decrease indent" aria-label="Decrease indent">⇤</button>
+    <button data-cmd="indent" title="Increase indent" aria-label="Increase indent">⇥</button>
+    <span class="sep"></span>
+    <button data-cmd="justifyLeft" data-state title="Align left" aria-label="Align left">⬅</button>
+    <button data-cmd="justifyCenter" data-state title="Center" aria-label="Center">↔</button>
+    <button data-cmd="justifyRight" data-state title="Align right" aria-label="Align right">➡</button>
+    <button data-cmd="justifyFull" data-state title="Justify" aria-label="Justify">☰</button>
+    <span class="sep"></span>
+    <button id="link" title="Link (Ctrl+K)" aria-label="Insert link">🔗</button>
+    <button id="image" title="Picture" aria-label="Insert picture">🖼️</button>
+    <button id="table" title="Table" aria-label="Insert table">▦</button>
+    <button data-cmd="insertHorizontalRule" title="Horizontal line" aria-label="Horizontal line">―</button>
+    <button data-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">T̸</button>
+  </div>
+  <div class="desk" id="desk">
+    <div id="page" class="page" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Document" data-placeholder="Start typing…"></div>
+  </div>
+  <div class="statusbar"><span id="status">Ready.</span> <span class="muted">·</span> <span id="file" class="muted"></span></div>
+  <script type="application/wors" src="../../runtime/dist/apps-writer-0.js" data-source="writer.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

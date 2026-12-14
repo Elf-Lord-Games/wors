@@ -466,7 +466,10 @@ Things to try:
     { file: "calendar", name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html", size: "17 KB", opens: ["ics"] },
     { file: "clock", name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html", size: "15 KB" },
     { file: "weather", name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html", size: "12 KB (the sky not included)" },
-    { file: "contacts", name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html", size: "13 KB", opens: ["vcf"] }
+    { file: "contacts", name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html", size: "13 KB", opens: ["vcf"] },
+    { file: "writer", name: "Writer", icon: "\u{1F4D8}", entry: "apps/writer/index.html", size: "0.1 MB (plus mammoth and docx, 0.7 MB, loaded the first time you open or save a .docx)", opens: ["docx", "odt"] },
+    { file: "sheets", name: "Sheets", icon: "\u{1F4D7}", entry: "apps/sheets/index.html", size: "0.1 MB (plus SheetJS, 0.5 MB, loaded the first time you open or save an .xlsx or .ods)", opens: ["xlsx", "xls", "ods", "csv", "tsv"] },
+    { file: "slides", name: "Slides", icon: "\u{1F4D9}", entry: "apps/slides/index.html", size: "0.1 MB (plus PptxGenJS and JSZip, 0.4 MB, loaded the first time you export or import a .pptx)", opens: ["wslides", "pptx"] }
   ];
   var HOME_DIRS = ["/home/user/Desktop", "/home/user/Documents", "/home/user/Downloads", "/home/user/Pictures", "/home/user/Music", "/home/user/Videos", "/home/user/.Trash", "/var/lib"];
   async function ensureBasics(m) {
