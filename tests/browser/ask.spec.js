@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openTerminal } from './terminal.js';
 
 // The desktop app (Electron) has no prompt(), so WOrS asks with its own dialog.
 // Make prompt() throw the way Electron does, then name a new folder in Files.
@@ -10,11 +11,8 @@ test('Files asks for a folder name without prompt()', async ({ page, context }) 
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(page.locator('#wors-desktop')).toBeVisible({ timeout: 30000 });
 
-  await page.keyboard.press('Alt+t');
-  await expect.poll(() => page.frames().some((f) => f.url().includes('apps/terminal/'))).toBe(true);
-  await page.waitForTimeout(2000);
-  await page.keyboard.type('open /home/user/Documents');
-  await page.keyboard.press('Enter');
+  const input = (await openTerminal(page)).getByRole('textbox', { name: 'Command', exact: true });
+  await input.fill('open /home/user/Documents'); await input.press('Enter');
   await expect.poll(() => page.frames().some((f) => f.url().includes('apps/files/'))).toBe(true);
   const files = page.frames().find((f) => f.url().includes('apps/files/'));
 

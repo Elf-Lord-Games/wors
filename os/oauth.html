@@ -31,8 +31,8 @@
     <p>Signed in as <b>user</b>. This will allow <span id="client2">WOrS Desktop</span> to:</p>
     <ul id="scopes"></ul>
     <div class="row">
-      <button id="deny" type="button">Cancel</button>
-      <button id="allow" class="allow" type="button">Allow</button>
+      <button id="deny" type="button" disabled>Cancel</button>
+      <button id="allow" class="allow" type="button" disabled>Allow</button>
     </div>
     <div class="fine">You are granting an operating system permission to access your computer, via OAuth, from a web page hosted by your computer. Nobody involved has thought this through.</div>
   </div>
@@ -74,6 +74,8 @@
       document.getElementById('denied').style.display = 'block';
     };
     document.getElementById('retry').onclick = () => location.reload();
+    // The buttons start disabled: until the runtime has run this script they do nothing.
+    document.getElementById('allow').disabled = document.getElementById('deny').disabled = false;
   </script>
   <script type="module" src="../runtime/dist/browser.js"></script>
 </body>

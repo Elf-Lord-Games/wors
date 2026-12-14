@@ -1,0 +1,53 @@
+name: Publish to npm
+
+# On a v* tag, publish WOrS to npm as `wors`, so `npx wors` boots it.
+# Needs an NPM_TOKEN repository secret: an npm "automation" (or granular
+# publish) token for the account that owns the `wors` package.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # npm provenance
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+
+      - name: The tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME, but package.json says $v. 409 Conflict."; exit 1; }
+
+      - name: Generated files are up to date
+        run: npm run build && git diff --exit-code -- runtime/dist sw.js
+
+      - run: npm test
+
+      - name: Smoke-test the package
+        run: |
+          npm pack
+          mkdir /tmp/smoke && cd /tmp/smoke && npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE"/wors-*.tgz
+          npx wors --version
+          (npx wors --no-open --port 8765 &) ; sleep 2
+          curl -fsS http://127.0.0.1:8765/ | grep -q WOrS
+          curl -fsS http://127.0.0.1:8765/sw.js >/dev/null
+
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
