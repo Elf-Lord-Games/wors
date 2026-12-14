@@ -400,6 +400,11 @@
      tell me to reboot. off: leave me alone. Settings > Updates checks anytime. */
   --auto-update: notify;
 
+  /* Phone mode: a home screen, one full-screen app at a time, and Back, Home
+     and Recents buttons. auto: on small touch screens. on | off.
+     ?mobile=1 or ?mobile=0 in the address bar overrides this, for that tab. */
+  --phone-mode: auto;
+
   /* The Browser's search engine. It has to allow being embedded in an iframe,
      which rules out most of the famous ones. %s is the query. */
   --browser-search: "https://search.marginalia.nu/search?query=%s";

@@ -1119,7 +1119,20 @@ function syncMode(text) {
   document.querySelectorAll("input[name=mode]").forEach((r) => {
     r.checked = r.value === mode;
   });
+  $("phoneMode").value = (text.match(PHONE_RE) || [])[1] || "auto";
 }
+var PHONE_RE = /--phone-mode:\s*([a-z]+)\s*;/;
+$("phoneMode").addEventListener("change", async () => {
+  const v = $("phoneMode").value;
+  let t = $("kernelCss").value || ":root {\n}\n";
+  t = PHONE_RE.test(t) ? t.replace(PHONE_RE, `--phone-mode: ${v};`) : t.replace(/:root\s*\{/, `:root {
+  /* Phone mode: auto | on | off */
+  --phone-mode: ${v};
+`);
+  $("kernelCss").value = t;
+  await fs.write("/etc/kernel.css", t);
+  $("kernelSaved").textContent = v === "on" ? "Phone mode on. Your windows have been told to take turns." : v === "off" ? "Phone mode off. Windows everywhere, even where they don't fit." : "Phone mode is automatic: on for small touch screens, off for everything else.";
+});
 document.querySelectorAll("input[name=mode]").forEach((r) => r.addEventListener("change", async () => {
   let t = $("kernelCss").value;
   if (/--wapp-mode:\s*[a-z]+/.test(t)) t = t.replace(/--wapp-mode:\s*[a-z]+/, `--wapp-mode: ${r.value}`);

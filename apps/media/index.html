@@ -15,7 +15,12 @@
     .list button { display: block; width: 100%; text-align: left; border: 0 !important; border-radius: 0 !important; background: none !important; padding: 7px 10px !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .list button.playing { background: color-mix(in srgb, var(--wors-accent) 30%, transparent) !important; }
     .list .empty { padding: 14px; color: var(--wors-muted); font-size: 13px; }
-    @media (max-width: 560px) { .list { display: none; } }
+    /* Narrow: the playlist goes under the player instead of disappearing. */
+    @media (max-width: 560px) {
+      .main { flex-direction: column; }
+      .list { width: auto; max-height: 40%; border-left: 0; border-top: 1px solid var(--wors-border); }
+      .list button { min-height: 44px; }
+    }
   </style>
 </head>
 <body>
