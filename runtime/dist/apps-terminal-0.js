@@ -1,4 +1,390 @@
 (async () => {
+// os/npm.js
+var WORLD = "/var/lib/npm/world.json";
+var ROOT = "/node_modules";
+var DEFAULT_REGISTRY = "https://registry.npmjs.org/";
+var STATUS = { 400: "Bad Request", 404: "Not Found", 409: "Conflict", 416: "Range Not Satisfiable", 422: "Unprocessable Content", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable" };
+var fail = (status2, message) => Object.assign(new Error(message), { status: status2, statusText: STATUS[status2] || "" });
+var FULL = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+var PARTIAL = /^v?(\d+|[xX*])?(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+var ver = (major, minor, patch, pre = []) => ({ major, minor, patch, pre });
+function parse(v) {
+  const m = FULL.exec(String(v).trim());
+  return m && ver(+m[1], +m[2], +m[3], m[4] ? m[4].split(".") : []);
+}
+function partial(s) {
+  const m = PARTIAL.exec(s);
+  if (!m) return null;
+  const n = (x) => x === void 0 || /^[xX*]$/.test(x) ? null : +x;
+  return ver(n(m[1]), n(m[2]), n(m[3]), m[4] ? m[4].split(".") : []);
+}
+var fill = (p) => ver(p.major ?? 0, p.minor ?? 0, p.patch ?? 0, p.pre);
+function compare(a, b) {
+  if (typeof a === "string") a = parse(a);
+  if (typeof b === "string") b = parse(b);
+  for (const k of ["major", "minor", "patch"]) if (a[k] !== b[k]) return a[k] - b[k];
+  if (!a.pre.length || !b.pre.length) return b.pre.length - a.pre.length;
+  for (let i = 0; ; i++) {
+    const x = a.pre[i], y = b.pre[i];
+    if (x === void 0 && y === void 0) return 0;
+    if (x === void 0) return -1;
+    if (y === void 0) return 1;
+    if (x === y) continue;
+    const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+    if (nx && ny) return +x - +y;
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+}
+function comparators(range) {
+  const out = [];
+  const hyphen = /^\s*(\S+)\s+-\s+(\S+)\s*$/.exec(range);
+  if (hyphen) {
+    const lo = partial(hyphen[1]), hi = partial(hyphen[2]);
+    if (!lo || !hi) throw fail(400, `invalid range: ${range}`);
+    out.push([">=", fill(lo)]);
+    if (hi.major === null) return out;
+    if (hi.minor === null) out.push(["<", ver(hi.major + 1, 0, 0)]);
+    else if (hi.patch === null) out.push(["<", ver(hi.major, hi.minor + 1, 0)]);
+    else out.push(["<=", hi]);
+    return out;
+  }
+  for (const token2 of range.replace(/(>=|<=|>|<|=|\^|~>?)\s+/g, "$1").split(/\s+/).filter(Boolean)) {
+    const m = /^(>=|<=|>|<|=|\^|~>?|)(.*)$/.exec(token2);
+    const op = m[1], p = partial(m[2]);
+    if (!p) throw fail(400, `invalid range: ${range}`);
+    if (p.major === null) {
+      if (op === "<" || op === ">") out.push(["<", ver(0, 0, 0)]);
+      continue;
+    }
+    const full = p.minor !== null && p.patch !== null;
+    const next = p.minor === null ? ver(p.major + 1, 0, 0) : ver(p.major, p.minor + 1, 0);
+    if (op === "^") {
+      const hi = p.major > 0 || p.minor === null ? ver(p.major + 1, 0, 0) : p.minor > 0 || p.patch === null ? ver(0, p.minor + 1, 0) : ver(0, 0, p.patch + 1);
+      out.push([">=", fill(p)], ["<", hi]);
+    } else if (op === "~" || op === "~>") out.push([">=", fill(p)], ["<", next]);
+    else if (op === ">") out.push(full ? [">", p] : [">=", next]);
+    else if (op === ">=") out.push([">=", fill(p)]);
+    else if (op === "<") out.push(["<", fill(p)]);
+    else if (op === "<=") out.push(full ? ["<=", p] : ["<", next]);
+    else out.push(...full ? [["=", p]] : [[">=", fill(p)], ["<", next]]);
+  }
+  return out;
+}
+function satisfies(version, range = "*") {
+  const v = parse(version);
+  if (!v) return false;
+  return String(range).split("||").some((part) => {
+    const cs = comparators(part.trim() || "*");
+    if (v.pre.length && !cs.some(([, c]) => c.pre.length && c.major === v.major && c.minor === v.minor && c.patch === v.patch)) return false;
+    return cs.every(([op, c]) => {
+      const d = compare(v, c);
+      return op === ">=" ? d >= 0 : op === ">" ? d > 0 : op === "<" ? d < 0 : op === "<=" ? d <= 0 : d === 0;
+    });
+  });
+}
+var NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+function parseSpec(spec) {
+  spec = String(spec).trim();
+  const at = spec.lastIndexOf("@");
+  const name = at > 0 ? spec.slice(0, at) : spec;
+  const range = at > 0 ? spec.slice(at + 1) || "latest" : "latest";
+  if (!NAME.test(name)) {
+    if (/^(https?:|git[+:]|github:|file:|\.{0,2}\/)/.test(spec)) throw fail(501, `${spec}: WOrS installs from the registry only. (It has fetch(), not git.)`);
+    throw fail(400, `${spec}: not a valid package name`);
+  }
+  if (/^(https?:|git[+:]|github:|file:|npm:)/.test(range)) throw fail(501, `${spec}: WOrS installs from the registry only`);
+  return { name, range };
+}
+async function registry() {
+  try {
+    const m = /^\s*registry\s*=\s*(\S+)/m.exec(await fs.read("/etc/npmrc"));
+    if (m) return m[1].endsWith("/") ? m[1] : m[1] + "/";
+  } catch {
+  }
+  return DEFAULT_REGISTRY;
+}
+async function get(url2, what, init = {}) {
+  let r;
+  try {
+    r = await fetch(url2, { cache: "no-store", ...init });
+  } catch (e) {
+    throw fail(503, `${what}: the registry is unreachable (${e.message})`);
+  }
+  if (r.status === 404) throw fail(404, `${what} is not in the npm registry. (Typo? Squatter? Left-pad incident?)`);
+  if (!r.ok) throw fail(502, `${what}: the registry answered ${r.status} ${r.statusText}`);
+  return r;
+}
+async function packument(ctx, name) {
+  if (!ctx.packuments.has(name)) {
+    const url2 = ctx.registry + name.replace("/", "%2f");
+    ctx.packuments.set(name, get(url2, `'${name}'`, { headers: { Accept: "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8" } }).then((r) => r.json()));
+  }
+  return ctx.packuments.get(name);
+}
+function pickVersion(doc, range) {
+  const tags = doc["dist-tags"] || {};
+  const versions = doc.versions || {};
+  if (tags[range] && versions[tags[range]]) return versions[tags[range]];
+  if (versions[range]) return versions[range];
+  if (tags.latest && versions[tags.latest] && satisfies(tags.latest, range)) return versions[tags.latest];
+  const best = Object.keys(versions).filter((v) => satisfies(v, range)).sort(compare).pop();
+  if (!best) throw fail(416, `no version of ${doc.name} satisfies '${range}' (latest is ${tags.latest || "nothing"})`);
+  return versions[best];
+}
+var td = new TextDecoder();
+async function untgz(tgz) {
+  const tar = await new Response(tgz.stream().pipeThrough(new DecompressionStream("gzip"))).blob();
+  const files = [];
+  let off = 0, longName = null, paxPath = null;
+  while (off + 512 <= tar.size) {
+    const h = new Uint8Array(await tar.slice(off, off + 512).arrayBuffer());
+    if (h.every((b) => b === 0)) break;
+    const str = (a, b) => {
+      const s = td.decode(h.subarray(a, b));
+      const z = s.indexOf("\0");
+      return z < 0 ? s : s.slice(0, z);
+    };
+    const size = parseInt(str(124, 136).trim() || "0", 8) || 0;
+    const type = h[156];
+    const data = off + 512;
+    off = data + Math.ceil(size / 512) * 512;
+    if (type === 76) {
+      longName = (await tar.slice(data, data + size).text()).replace(/\0[\s\S]*$/, "");
+      continue;
+    }
+    if (type === 120) {
+      const m = /\d+ path=([^\n]*)\n/.exec(await tar.slice(data, data + size).text());
+      paxPath = m ? m[1] : null;
+      continue;
+    }
+    if (type === 103) continue;
+    let name = str(0, 100);
+    const ustarPrefix = str(345, 500);
+    if (ustarPrefix) name = `${ustarPrefix}/${name}`;
+    if (paxPath) name = paxPath;
+    else if (longName) name = longName;
+    paxPath = longName = null;
+    if (type !== 0 && type !== 48 && type !== 55) continue;
+    files.push({ name, blob: tar.slice(data, data + size) });
+  }
+  return files;
+}
+async function verify(blob, dist, name) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  const sri = String(dist.integrity || "").split(/\s+/).find((s) => s.startsWith("sha512-"));
+  if (!subtle) return "unchecked (no SubtleCrypto here: not a secure context)";
+  if (!sri && !dist.shasum) return "unchecked (the registry sent no checksum)";
+  const algo = sri ? "SHA-512" : "SHA-1";
+  const digest = new Uint8Array(await blob.arrayBuffer().then(subtle.digest.bind(subtle, algo)));
+  let ok;
+  if (sri) ok = btoa(String.fromCharCode(...digest)) === sri.slice(7);
+  else ok = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("") === dist.shasum;
+  if (!ok) throw fail(422, `${name}: integrity check failed. The tarball is not what the registry promised. Not installing it.`);
+  return algo.toLowerCase();
+}
+async function readPkg(dir) {
+  try {
+    return JSON.parse(await fs.read(`${dir}/package.json`));
+  } catch {
+    return null;
+  }
+}
+async function readWorld() {
+  try {
+    return { explicit: {}, added: {}, ...JSON.parse(await fs.read(WORLD)) };
+  } catch {
+    return { explicit: {}, added: {} };
+  }
+}
+var writeWorld = (w) => fs.write(WORLD, JSON.stringify(w, null, 2), { parents: true });
+async function place(ctx, name, range, root, top) {
+  const dir = `${root}/${name}`;
+  const doc = await packument(ctx, name);
+  const v = pickVersion(doc, range);
+  const existing = await readPkg(dir);
+  if (existing && (existing.version === v.version || !top && satisfies(existing.version, range))) {
+    ctx.claimed.set(dir, existing.version);
+    return { name, version: existing.version, dir, pkg: existing, fresh: false };
+  }
+  ctx.claimed.set(dir, v.version);
+  const dist = v.dist || {};
+  if (!dist.tarball) throw fail(502, `${name}@${v.version} has no tarball`);
+  ctx.log(`GET ${dist.tarball}`);
+  const tgz = await (await get(dist.tarball, `${name}@${v.version}`)).blob();
+  const checked = await verify(tgz, dist, `${name}@${v.version}`);
+  const files = await untgz(tgz);
+  if (existing) await fs.rm(dir, { recursive: true });
+  let pkg = null;
+  for (const f of files) {
+    const rel = f.name.replace(/^\/*[^/]+\//, "");
+    if (!rel || rel.split("/").includes("..")) continue;
+    await fs.write(`${dir}/${rel}`, f.blob, { parents: true });
+    if (rel === "package.json") pkg = JSON.parse(await f.blob.text());
+  }
+  pkg = pkg || { name, version: v.version };
+  ctx.added.push({ name, version: v.version, dir, size: tgz.size, integrity: checked });
+  ctx.log(`+ ${name}@${v.version}  ${fmtBytes(tgz.size)}  integrity: ${checked}${v.deprecated ? `  (deprecated: ${v.deprecated})` : ""}`);
+  for (const [dep, depRange] of Object.entries(v.dependencies || {})) {
+    const topDir = `${ROOT}/${dep}`;
+    const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
+    if (claimed && satisfies(claimed, depRange)) continue;
+    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
+  }
+  return { name, version: v.version, dir, pkg, fresh: true };
+}
+var slugOf = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+async function appFor(name) {
+  for (const e of await fs.list("/apps").catch(() => [])) {
+    if (!e.name.endsWith(".wapp")) continue;
+    try {
+      const w = await fs.readJson(`/apps/${e.name}`);
+      if (w.npm && w.npm.replace(/@[^@]*$/, "") === name) return `/apps/${e.name}`;
+    } catch {
+    }
+  }
+  return null;
+}
+async function makeApp(pkg, dir) {
+  let w = pkg.wors;
+  if (w === true) w = {};
+  if (typeof w === "string") w = { entry: w };
+  if (!w || typeof w !== "object") {
+    if (!await fs.exists(`${dir}/index.html`)) return null;
+    w = {};
+  }
+  const entry = String(w.entry || "index.html").replace(/^\.?\/+/, "");
+  if (!await fs.exists(`${dir}/${entry}`)) throw fail(422, `${pkg.name}'s package.json says its WOrS entry is ${entry}, and the package has no such file`);
+  const appName = String(w.name || pkg.name);
+  const path = await appFor(pkg.name) || `/apps/${slugOf(appName)}.wapp`;
+  const other = await fs.readJson(path).catch(() => null);
+  if (other && !other.npm) throw fail(409, `${path} already exists and wasn't installed by npm. Uninstall ${other.name} first.`);
+  const deps = Object.keys(pkg.dependencies || {});
+  if (deps.length && /\.html?$/i.test(entry)) {
+    const file = `${dir}/${entry}`;
+    const html = await fs.read(file);
+    if (!/type=["']?importmap/i.test(html)) {
+      const imports = {};
+      for (const d of deps) {
+        imports[d] = `${prefix}node_modules/${d}`;
+        imports[d + "/"] = `${prefix}node_modules/${d}/`;
+      }
+      const tag = `<script type="importmap">${JSON.stringify({ imports })}<\/script>`;
+      await fs.write(file, /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}
+${tag}`) : tag + "\n" + html);
+    }
+  }
+  const bundled = !/--wapp-mode:\s*shared/.test(await fs.read("/etc/kernel.css").catch(() => ""));
+  const wapp = {
+    name: appName,
+    icon: String(w.icon || "\u{1F4E6}"),
+    entry: `fs:${dir}/${entry}`,
+    bundled,
+    size: bundled ? "2.4 GB (node_modules not included)" : "see node_modules",
+    npm: `${pkg.name}@${pkg.version}`,
+    description: pkg.description || "",
+    installed: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await fs.write(path, JSON.stringify(wapp, null, 2));
+  return path;
+}
+async function install(specs, { log = () => {
+} } = {}) {
+  if (typeof specs === "string") specs = [specs];
+  if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
+  const t0 = performance.now();
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log };
+  const world = await readWorld();
+  const packages = [];
+  for (const spec of specs) {
+    const { name, range } = parseSpec(spec);
+    const placed = await place(ctx, name, range, ROOT, true);
+    const app = await makeApp(placed.pkg, placed.dir);
+    world.explicit[name] = { version: placed.version, range: range === "latest" ? `^${placed.version}` : range, ...app ? { app } : {} };
+    packages.push({ name, version: placed.version, dir: placed.dir, app, fresh: placed.fresh });
+  }
+  for (const a of ctx.added) if (a.dir.split("/node_modules/").length === 2) world.added[a.name] = a.version;
+  await writeWorld(world);
+  const secs = ((performance.now() - t0) / 1e3).toFixed(1);
+  log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} in ${secs}s` : `up to date in ${secs}s`);
+  return { added: ctx.added, packages };
+}
+async function ls() {
+  const world = await readWorld();
+  const out = [];
+  const names = [];
+  for (const e of await fs.list(ROOT).catch(() => [])) {
+    if (e.type !== "dir" || e.name.startsWith(".")) continue;
+    if (e.name.startsWith("@")) for (const s of await fs.list(`${ROOT}/${e.name}`).catch(() => [])) names.push(`${e.name}/${s.name}`);
+    else names.push(e.name);
+  }
+  for (const name of names) {
+    const pkg = await readPkg(`${ROOT}/${name}`);
+    if (!pkg) continue;
+    out.push({ name, version: pkg.version, description: pkg.description || "", explicit: !!world.explicit[name], app: world.explicit[name]?.app || null, dependencies: pkg.dependencies || {} });
+  }
+  return out;
+}
+async function uninstall(names, { log = () => {
+} } = {}) {
+  if (typeof names === "string") names = [names];
+  if (!names.length) throw fail(400, "usage: npm uninstall <package> ...");
+  const world = await readWorld();
+  const removed = [];
+  for (const name of names) {
+    const { name: n } = parseSpec(name);
+    if (!await fs.exists(`${ROOT}/${n}`)) throw fail(404, `${n} is not installed`);
+    const app = world.explicit[n]?.app || await appFor(n);
+    if (app) await fs.rm(app).catch(() => {
+    });
+    await fs.rm(`${ROOT}/${n}`, { recursive: true });
+    delete world.explicit[n];
+    delete world.added[n];
+    removed.push(n);
+    log(`- ${n}${app ? ` (and ${app})` : ""}`);
+  }
+  const needed = /* @__PURE__ */ new Set();
+  const queue = Object.keys(world.explicit);
+  while (queue.length) {
+    const n = queue.pop();
+    if (needed.has(n)) continue;
+    needed.add(n);
+    const pkg = await readPkg(`${ROOT}/${n}`);
+    queue.push(...Object.keys(pkg?.dependencies || {}));
+  }
+  for (const n of Object.keys(world.added)) {
+    if (needed.has(n)) continue;
+    await fs.rm(`${ROOT}/${n}`, { recursive: true }).catch(() => {
+    });
+    delete world.added[n];
+    removed.push(n);
+    log(`- ${n} (nothing needs it now)`);
+  }
+  await writeWorld(world);
+  log(`removed ${removed.length} package${removed.length === 1 ? "" : "s"}`);
+  return { removed };
+}
+async function search(text, { size = 20 } = {}) {
+  if (!String(text || "").trim()) throw fail(400, "usage: npm search <words>");
+  const r = await get(`${await registry()}-/v1/search?text=${encodeURIComponent(text)}&size=${size}`, `search '${text}'`);
+  return ((await r.json()).objects || []).map((o) => ({
+    name: o.package.name,
+    version: o.package.version,
+    description: o.package.description || "",
+    keywords: o.package.keywords || []
+  }));
+}
+var url = (spec) => `${prefix}node_modules/${spec}`;
+async function importMap() {
+  const imports = {};
+  for (const p of await ls()) {
+    imports[p.name] = url(p.name);
+    imports[p.name + "/"] = url(p.name) + "/";
+  }
+  return { imports };
+}
+var npm = { install, uninstall, ls, search, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+
 // os/sdk.js
 var VERSION = "0.5.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
@@ -38,15 +424,15 @@ async function req(method, path, { body, headers = {} } = {}) {
     h["Content-Type"] = h["Content-Type"] || "application/json";
   }
   if (sudoNext) h["X-WOrS-Sudo"] = "please";
-  const url = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
+  const url2 = /^[a-z]+:/i.test(path) ? path : prefix + path.replace(/^\//, "");
   const t0 = performance.now();
   let res;
   try {
-    res = await fetch(url, { method, body: b, headers: h, cache: "no-store" });
+    res = await fetch(url2, { method, body: b, headers: h, cache: "no-store" });
   } catch (e) {
-    const r2 = { status: 0, statusText: "Network Error", ok: false, method, url, ms: performance.now() - t0, error: e };
+    const r2 = { status: 0, statusText: "Network Error", ok: false, method, url: url2, ms: performance.now() - t0, error: e };
     traceListeners.forEach((fn) => fn(r2));
-    throw new SysError(r2, `${method} ${url}: ${e.message}`);
+    throw new SysError(r2, `${method} ${url2}: ${e.message}`);
   }
   const blob = await res.blob();
   const r = {
@@ -54,8 +440,8 @@ async function req(method, path, { body, headers = {} } = {}) {
     statusText: res.statusText,
     ok: res.ok,
     method,
-    url,
-    path: url.startsWith(prefix) ? "/" + url.slice(prefix.length) : url,
+    url: url2,
+    path: url2.startsWith(prefix) ? "/" + url2.slice(prefix.length) : url2,
     ms: performance.now() - t0,
     headers: res.headers,
     blob,
@@ -336,7 +722,7 @@ async function unzip(blob) {
   const count = dv.getUint16(eocd + 10, true);
   let off = dv.getUint32(eocd + 16, true);
   const out = [];
-  const td = new TextDecoder();
+  const td2 = new TextDecoder();
   for (let n = 0; n < count; n++) {
     if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
     const method = dv.getUint16(off + 10, true);
@@ -345,7 +731,7 @@ async function unzip(blob) {
     const extraLen = dv.getUint16(off + 30, true);
     const commentLen = dv.getUint16(off + 32, true);
     const local = dv.getUint32(off + 42, true);
-    const name = td.decode(buf.subarray(off + 46, off + 46 + nameLen));
+    const name = td2.decode(buf.subarray(off + 46, off + 46 + nameLen));
     off += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith("/")) continue;
     const lNameLen = dv.getUint16(local + 26, true);
@@ -469,9 +855,9 @@ async function installFiles(appName, files, { icon = "\u{1F4E6}", bundled = true
   await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug2}.wapp`;
 }
-async function installUrl(appName, url, { icon = "\u{1F30D}", bundled = true } = {}) {
+async function installUrl(appName, url2, { icon = "\u{1F30D}", bundled = true } = {}) {
   const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
-  const wapp = { name: appName, icon, entry: url, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
+  const wapp = { name: appName, icon, entry: url2, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
   await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug2}.wapp`;
 }
@@ -569,7 +955,8 @@ var WOrS = {
   MEDIA_EXT,
   CODE_EXT,
   update,
-  ask
+  ask,
+  npm
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -626,7 +1013,7 @@ async function api(method, path, body, { tok } = {}) {
   }
   return { data, headers: r.headers };
 }
-var get = async (path) => (await api("GET", path)).data;
+var get2 = async (path) => (await api("GET", path)).data;
 var post = async (path, body) => (await api("POST", path, body)).data;
 function parseRepo(s) {
   const m = String(s || DEFAULT_REPO).trim().replace(/\.git$/, "").match(/(?:github\.com[/:])?([\w.-]+)\/([\w.-]+)\/?$/);
@@ -699,7 +1086,7 @@ async function pool(items, n, fn) {
 var rawUrl = (repo, sha, path) => `${RAW}/${repo}/${sha}/${path.split("/").map(encodeURIComponent).join("/")}`;
 async function fetchBlob(repo, commit, path, sha, tok) {
   if (tok) {
-    const b = await get(`/repos/${repo}/git/blobs/${sha}`);
+    const b = await get2(`/repos/${repo}/git/blobs/${sha}`);
     return new Blob([fromBase64(b.content)]);
   }
   const r = await req("GET", rawUrl(repo, commit, path));
@@ -710,9 +1097,9 @@ async function resolveRef(repo, ref) {
   if (/^[0-9a-f]{40}$/i.test(ref)) return ref;
   for (const kind of ["heads", "tags"]) {
     try {
-      const r = await get(`/repos/${repo}/git/ref/${kind}/${ref.split("/").map(encodeURIComponent).join("/")}`);
+      const r = await get2(`/repos/${repo}/git/ref/${kind}/${ref.split("/").map(encodeURIComponent).join("/")}`);
       if (r.object.type === "commit") return r.object.sha;
-      if (r.object.type === "tag") return (await get(`/repos/${repo}/git/tags/${r.object.sha}`)).object.sha;
+      if (r.object.type === "tag") return (await get2(`/repos/${repo}/git/tags/${r.object.sha}`)).object.sha;
     } catch (e) {
       if (e.status !== 404) throw e;
     }
@@ -728,11 +1115,11 @@ async function clone(repoArg, dir = DEFAULT_DIR, { ref, onProgress = () => {
     const list = existing.type === "dir" ? await fs.list(dir) : [1];
     if (list.length) throw new GhError(409, "Conflict", `${dir} already exists and is not empty`);
   }
-  const info = await get(`/repos/${repo}`);
+  const info = await get2(`/repos/${repo}`);
   const base2 = ref || info.default_branch;
   const commit = await resolveRef(repo, base2);
-  const c = await get(`/repos/${repo}/git/commits/${commit}`);
-  const tree = await get(`/repos/${repo}/git/trees/${c.tree.sha}?recursive=1`);
+  const c = await get2(`/repos/${repo}/git/commits/${commit}`);
+  const tree = await get2(`/repos/${repo}/git/trees/${c.tree.sha}?recursive=1`);
   if (tree.truncated) throw new GhError(507, "Insufficient Storage", `${repo} is too big for GitHub to list in one request`);
   const files = tree.tree.filter((e) => e.type === "blob" && e.mode !== "120000");
   onProgress(`${repo}@${base2} (${commit.slice(0, 7)}): ${files.length} files`);
@@ -899,10 +1286,10 @@ async function pullRequest(from, { title, body = "", branch, draft = false, onPr
     if (meta.pr) return { pr: meta.pr, pushed: 0, branch: meta.branch };
     throw new GhError(304, "Not Modified", "nothing to commit: every file matches " + meta.commit.slice(0, 7));
   }
-  const me = await get("/user");
+  const me = await get2("/user");
   let pushRepo = meta.pushRepo;
   if (!pushRepo) {
-    const info = await get(`/repos/${meta.repo}`);
+    const info = await get2(`/repos/${meta.repo}`);
     if (info.permissions && info.permissions.push) pushRepo = meta.repo;
     else {
       onProgress(`You can't push to ${meta.repo}, so forking it to ${me.login}/...`);
@@ -910,7 +1297,7 @@ async function pullRequest(from, { title, body = "", branch, draft = false, onPr
       pushRepo = f.full_name;
       for (let i = 0; ; i++) {
         try {
-          await get(`/repos/${pushRepo}/git/commits/${meta.commit}`);
+          await get2(`/repos/${pushRepo}/git/commits/${meta.commit}`);
           break;
         } catch (e) {
           if (i > 30) throw new GhError(504, "Gateway Timeout", `GitHub is still making the fork ${pushRepo}. Try again in a minute.`);
@@ -4598,22 +4985,22 @@ var Memory = class {
 };
 
 // os/arm/elf.js
-var fail = (message) => {
+var fail2 = (message) => {
   throw new Error(`Cannot execute ARM ELF: ${message}`);
 };
 function parseELF(input2) {
   const bytes = input2 instanceof Uint8Array ? input2 : new Uint8Array(input2);
-  if (bytes.length < 52) fail("truncated ELF header");
+  if (bytes.length < 52) fail2("truncated ELF header");
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (v.getUint32(0, false) !== 2135247942) fail("not an ELF file");
-  if (bytes[4] !== 1 || bytes[5] !== 1 || bytes[6] !== 1) fail("expected 32-bit little-endian ELF");
-  if (v.getUint16(18, true) !== 40) fail("expected an ARM executable (EM_ARM)");
+  if (v.getUint32(0, false) !== 2135247942) fail2("not an ELF file");
+  if (bytes[4] !== 1 || bytes[5] !== 1 || bytes[6] !== 1) fail2("expected 32-bit little-endian ELF");
+  if (v.getUint16(18, true) !== 40) fail2("expected an ARM executable (EM_ARM)");
   const type = v.getUint16(16, true);
-  if (type !== 2 && type !== 3) fail("expected ET_EXEC or ET_DYN");
-  if (v.getUint32(36, true) & 1024) fail("hard-float ABI requires an FPU; use -march=armv4t -mfloat-abi=soft");
+  if (type !== 2 && type !== 3) fail2("expected ET_EXEC or ET_DYN");
+  if (v.getUint32(36, true) & 1024) fail2("hard-float ABI requires an FPU; use -march=armv4t -mfloat-abi=soft");
   const entry = v.getUint32(24, true), phoff = v.getUint32(28, true);
   const phsize = v.getUint16(42, true), phnum = v.getUint16(44, true);
-  if (v.getUint32(20, true) !== 1 || phsize !== 32 || !phnum || phnum > 1024 || phoff + phsize * phnum > bytes.length) fail("invalid program header table");
+  if (v.getUint32(20, true) !== 1 || phsize !== 32 || !phnum || phnum > 1024 || phoff + phsize * phnum > bytes.length) fail2("invalid program header table");
   const segments = [];
   let interpreter = null, dynamic = false;
   for (let i = 0; i < phnum; i++) {
@@ -4622,17 +5009,17 @@ function parseELF(input2) {
     const filesz = v.getUint32(h + 16, true), memsz = v.getUint32(h + 20, true), flags2 = v.getUint32(h + 24, true);
     if (kind === 2) dynamic = true;
     if (kind === 3) {
-      if (interpreter !== null || filesz < 2 || filesz > 4096 || offset + filesz > bytes.length) fail("invalid PT_INTERP");
+      if (interpreter !== null || filesz < 2 || filesz > 4096 || offset + filesz > bytes.length) fail2("invalid PT_INTERP");
       const path = bytes.subarray(offset, offset + filesz);
-      if (path[path.length - 1] !== 0 || path.subarray(0, -1).includes(0) || path[0] !== 47) fail("PT_INTERP must be an absolute, NUL-terminated path");
+      if (path[path.length - 1] !== 0 || path.subarray(0, -1).includes(0) || path[0] !== 47) fail2("PT_INTERP must be an absolute, NUL-terminated path");
       interpreter = new TextDecoder().decode(path.subarray(0, -1));
     }
     if (kind !== 1) continue;
     const alignment = v.getUint32(h + 28, true);
-    if (filesz > memsz || offset + filesz > bytes.length || addr + memsz > 1073741824 || alignment > 1 && ((alignment & alignment - 1) !== 0 || addr % alignment !== offset % alignment)) fail("invalid or oversized load segment");
+    if (filesz > memsz || offset + filesz > bytes.length || addr + memsz > 1073741824 || alignment > 1 && ((alignment & alignment - 1) !== 0 || addr % alignment !== offset % alignment)) fail2("invalid or oversized load segment");
     segments.push({ offset, addr, filesz, memsz, flags: flags2, alignment });
   }
-  if (!segments.some((s) => s.flags & 1 && (entry & ~1) >= s.addr && (entry & ~1) < s.addr + s.memsz)) fail("entry point is not in an executable segment");
+  if (!segments.some((s) => s.flags & 1 && (entry & ~1) >= s.addr && (entry & ~1) < s.addr + s.memsz)) fail2("entry point is not in an executable segment");
   return { bytes, type, entry, phoff, phsize, phnum, segments, interpreter, dynamic };
 }
 function getELFInterpreter(input2) {
@@ -4643,9 +5030,9 @@ function mapELF(memory, elf, preferredBase) {
   let end = 0, phdr = 0;
   for (const s of elf.segments) {
     const addr = base2 + s.addr;
-    if (addr < PAGE || addr + s.memsz > 1073741824 || s.alignment > 1 && base2 % s.alignment) fail("invalid relocated load segment");
+    if (addr < PAGE || addr + s.memsz > 1073741824 || s.alignment > 1 && base2 % s.alignment) fail2("invalid relocated load segment");
     for (let p = Math.floor(addr / PAGE) * PAGE; s.memsz && p < align(addr + s.memsz); p += PAGE) {
-      if (memory.pages.has(p)) fail("executable and interpreter load segments overlap");
+      if (memory.pages.has(p)) fail2("executable and interpreter load segments overlap");
     }
   }
   for (const s of elf.segments) {
@@ -4659,22 +5046,22 @@ function mapELF(memory, elf, preferredBase) {
 }
 function loadELF(input2, { argv = ["/bin/program"], env = ["PATH=/bin:/usr/bin", "HOME=/home/user", "TERM=dumb"], random, interpreter } = {}) {
   const elf = parseELF(input2);
-  if (!elf.interpreter && (elf.type === 3 || elf.dynamic)) fail("PIE/dynamic executables require PT_INTERP; static PIE relocation is not supported");
-  if (elf.interpreter && !interpreter) fail(`missing interpreter ${elf.interpreter}; install it in the WOrS filesystem`);
+  if (!elf.interpreter && (elf.type === 3 || elf.dynamic)) fail2("PIE/dynamic executables require PT_INTERP; static PIE relocation is not supported");
+  if (elf.interpreter && !interpreter) fail2(`missing interpreter ${elf.interpreter}; install it in the WOrS filesystem`);
   const memory = new Memory(), main = mapELF(memory, elf, 268435456);
   let loader = null;
   if (elf.interpreter) {
     const ld = parseELF(interpreter);
-    if (ld.interpreter) fail("the interpreter cannot request another interpreter");
+    if (ld.interpreter) fail2("the interpreter cannot request another interpreter");
     loader = mapELF(memory, ld, 536870912);
-    if (!main.phdr) fail("dynamic executable program headers must be in a load segment");
+    if (!main.phdr) fail2("dynamic executable program headers must be in a load segment");
   }
   const stackTop = 2146435072;
   memory.map(stackTop - 1024 * 1024, 1024 * 1024, 3);
   let sp = stackTop;
   const pushBytes = (b) => {
     sp -= b.length;
-    if (sp < stackTop - 1024 * 1024) fail("arguments exceed the stack size");
+    if (sp < stackTop - 1024 * 1024) fail2("arguments exceed the stack size");
     memory.write(sp, b);
     return sp;
   };
@@ -4687,7 +5074,7 @@ function loadELF(input2, { argv = ["/bin/program"], env = ["PATH=/bin:/usr/bin",
   const aux = [3, main.phdr, 4, elf.phsize, 5, elf.phnum, 6, PAGE, 7, loader?.base || 0, 8, 0, 9, main.entry, 11, 1e3, 12, 1e3, 13, 1e3, 14, 1e3, 15, platform, 16, 0, 17, 100, 23, 0, 25, randomPtr, 31, execfn, 0, 0];
   const words = [argv.length, ...argPointers, 0, ...envPointers, 0, ...aux];
   sp = Math.floor((sp - words.length * 4) / 16) * 16;
-  if (sp < stackTop - 1024 * 1024) fail("arguments exceed the stack size");
+  if (sp < stackTop - 1024 * 1024) fail2("arguments exceed the stack size");
   words.forEach((word, i) => memory.store32(sp + i * 4, word));
   return {
     memory,
@@ -5556,6 +5943,8 @@ ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args
            Pipes, redirects and Ctrl+C work.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
+npm        npm install <pkg>[@range]..   npm uninstall <pkg>..   npm ls   npm search <words>
+           npx <pkg> (install and launch a WOrS app package)   Packages go in /node_modules.
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
            sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
 Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b ref]   gh status
@@ -5750,7 +6139,7 @@ var COMMANDS = {
     return out.join("\n");
   },
   async curl(args2) {
-    let method = "GET", data, include = false, url;
+    let method = "GET", data, include = false, url2;
     const headers = {};
     for (let i = 0; i < args2.length; i++) {
       const a = args2[i];
@@ -5765,10 +6154,10 @@ var COMMANDS = {
       else if (a === "-I") {
         include = true;
         method = "HEAD";
-      } else url = a;
+      } else url2 = a;
     }
-    if (!url) throw new Error('usage: curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/...>');
-    const target = /^https?:\/\//.test(url) ? url : url.replace(/^\//, "");
+    if (!url2) throw new Error('usage: curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/...>');
+    const target = /^https?:\/\//.test(url2) ? url2 : url2.replace(/^\//, "");
     const r = await req(method, target, { body: data, headers });
     let out = "";
     if (include) {
@@ -5786,22 +6175,22 @@ var COMMANDS = {
     else out += `[${sdk_default.fmtBytes(r.blob.size)} of ${ct}]`;
     return out;
   },
-  async wget([url, file]) {
-    if (!url) throw new Error("usage: wget <url> [file]");
-    const r = await req("GET", url);
+  async wget([url2, file]) {
+    if (!url2) throw new Error("usage: wget <url> [file]");
+    const r = await req("GET", url2);
     if (!r.ok) throw Object.assign(new Error(`server said ${r.status} ${r.statusText}`), { status: r.status, statusText: r.statusText });
-    const name = file || decodeURIComponent(new URL(url, location.href).pathname.split("/").pop() || "index.html");
+    const name = file || decodeURIComponent(new URL(url2, location.href).pathname.split("/").pop() || "index.html");
     await fs.write(P(name), r.blob);
     return `Saved ${sdk_default.fmtBytes(r.blob.size)} to ${P(name)}`;
   },
   async ping([host2]) {
     if (!host2) throw new Error("usage: ping <host>");
-    const url = /^https?:/.test(host2) ? host2 : `https://${host2}/`;
+    const url2 = /^https?:/.test(host2) ? host2 : `https://${host2}/`;
     const out = [`PING ${host2} via HTTPS (because ICMP is not a web API)`];
     for (let i = 0; i < 4; i++) {
       const t0 = performance.now();
       try {
-        await fetch(url, { mode: "no-cors", cache: "no-store" });
+        await fetch(url2, { mode: "no-cors", cache: "no-store" });
         out.push(`response from ${host2}: seq=${i} time=${(performance.now() - t0).toFixed(1)} ms`);
       } catch {
         out.push(`request to ${host2} failed: seq=${i}`);
@@ -5809,18 +6198,18 @@ var COMMANDS = {
     }
     return out.join("\n");
   },
-  async install([url, ...nameParts]) {
-    if (!url) throw new Error("usage: install <url> [name]");
+  async install([url2, ...nameParts]) {
+    if (!url2) throw new Error("usage: install <url> [name]");
     let name = nameParts.join(" ");
     if (!name) {
       try {
-        name = new URL(url).hostname.replace(/^www\./, "");
+        name = new URL(url2).hostname.replace(/^www\./, "");
       } catch {
         throw new Error("not a URL");
       }
     }
     const bundled = (await fs.read("/etc/kernel.css")).match(/--wapp-mode:\s*shared/) ? false : true;
-    const p = await sdk_default.installUrl(name, url, { bundled });
+    const p = await sdk_default.installUrl(name, url2, { bundled });
     return `Installed ${name} -> ${p}${bundled ? " (2.4 GB, includes a complimentary copy of WOrS)" : ""}`;
   },
   async uninstall([name]) {
@@ -5836,6 +6225,69 @@ var COMMANDS = {
       });
     }
     return `Uninstalled ${w.name}.`;
+  },
+  async npm([sub, ...rest]) {
+    const log = (line) => print(line, line.startsWith("GET ") ? "term-http" : "");
+    const usage = "usage: npm install <pkg>[@range].. | uninstall <pkg>.. | ls | search <words> | prefix | root";
+    switch (sub) {
+      case "i":
+      case "install":
+      case "add": {
+        const specs = rest.filter((a) => !a.startsWith("-"));
+        if (!specs.length) throw Object.assign(new Error("npm install with no package: WOrS has no package.json of its own to read. Name one."), { status: 400, statusText: "Bad Request" });
+        const { packages } = await sdk_default.npm.install(specs, { log });
+        return packages.map((p) => p.app ? `${p.name}@${p.version} is a WOrS app: it's on your desktop (${p.app}). Or run: npx ${p.name}` : `${p.name}@${p.version} is a library: import it from '/node_modules/${p.name}'`).join("\n");
+      }
+      case "un":
+      case "rm":
+      case "remove":
+      case "uninstall":
+        await sdk_default.npm.uninstall(rest.filter((a) => !a.startsWith("-")), { log });
+        return "";
+      case "ls":
+      case "list": {
+        const list = await sdk_default.npm.ls();
+        if (!list.length) return `${sdk_default.npm.ROOT}
+\u2514\u2500\u2500 (empty)`;
+        return [sdk_default.npm.ROOT, ...list.map((p, i) => `${i === list.length - 1 ? "\u2514\u2500\u2500" : "\u251C\u2500\u2500"} ${p.name}@${p.version}${p.app ? "  (app)" : ""}${p.explicit ? "" : "  (dependency)"}`)].join("\n");
+      }
+      case "s":
+      case "find":
+      case "search": {
+        const hits = await sdk_default.npm.search(rest.join(" "));
+        if (!hits.length) return "No matches. Somehow. On npm.";
+        return hits.map((h) => `${pad(h.name, 28)} ${pad(h.version, 10)} ${h.description.slice(0, 70)}${h.keywords.includes("wors-app") ? "  [WOrS app]" : ""}`).join("\n");
+      }
+      case "root":
+        return sdk_default.npm.ROOT;
+      case "prefix":
+        return "/";
+      case "publish":
+        throw Object.assign(new Error("publishing needs an npm token, and WOrS keeps no secrets. Publish from a computer with Node, then npm install it here. (docs/npm.md)"), { status: 501, statusText: "Not Implemented" });
+      case "run":
+      case "start":
+      case "exec":
+      case "test":
+        throw Object.assign(new Error(`npm ${sub} runs Node scripts. WOrS has no Node, only fetch(). Try npx for WOrS apps.`), { status: 501, statusText: "Not Implemented" });
+      case "-v":
+      case "--version":
+      case "version":
+        return `${VERSION}-wors (npm, but the registry is spoken to over fetch())`;
+      default:
+        return usage;
+    }
+  },
+  async npx([spec]) {
+    if (!spec) throw new Error("usage: npx <pkg>[@range]");
+    const { name } = sdk_default.npm.parseSpec(spec);
+    let app = (await sdk_default.npm.ls()).find((p) => p.name === name)?.app;
+    if (!app || spec.includes("@", 1)) {
+      const log = (line) => print(line, line.startsWith("GET ") ? "term-http" : "");
+      app = (await sdk_default.npm.install([spec], { log })).packages[0].app;
+    }
+    if (!app) throw Object.assign(new Error(`${name} is a library, not a WOrS app, and WOrS has no Node to run its bin. Import it from '/node_modules/${name}'.`), { status: 501, statusText: "Not Implemented" });
+    await sdk_default.launch(app);
+    return `Launched ${app}`;
   },
   async uname(args2) {
     const t = await (await req("GET", "sys/uname")).text();
