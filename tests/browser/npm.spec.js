@@ -58,6 +58,33 @@ function packages() {
         'lib.mjs': 'export const answer = 42;\n', 'lib.cjs': 'exports.answer = 41;\n', 'extra.js': 'export const extra = true;\n',
       },
     }],
+    // A site that never heard of WOrS: built into dist/, with root-relative
+    // asset paths. Its dependency is already bundled into the build.
+    'page-app': [{ version: '2.0.0', deps: { 'cjs-lib': '^1.0.0' }, files: {
+      'package.json': JSON.stringify({ name: 'page-app', version: '2.0.0', description: 'A web page.', dependencies: { 'cjs-lib': '^1.0.0' } }),
+      'index.js': 'module.exports = {};\n',
+      'dist/index.html': "<!DOCTYPE html><html><head><link rel='stylesheet' href='/assets/app.css'></head><body><h1 id='out'>...</h1><script type='module' src='/assets/app.js'></script></body></html>",
+      'dist/assets/app.css': 'h1 { color: rebeccapurple; }\n',
+      'dist/assets/app.js': "document.getElementById('out').textContent = 'PAGE APP, bundled';\n",
+    } }],
+    // CommonJS, the way most of npm still is: require, a JSON file, a Node built-in, process.env.
+    'cjs-lib': [{ version: '1.0.0', files: {
+      'package.json': JSON.stringify({ name: 'cjs-lib', version: '1.0.0', main: 'index.js' }),
+      'index.js': "const util = require('./util');\nconst path = require('path');\nexports.shout = (s) => util.upper(s) + '!';\nexports.data = require('./data.json');\nexports.env = process.env.NODE_ENV;\nexports.hasPath = typeof path === 'object';\n",
+      'util.js': 'module.exports = { upper: function (s) { return String(s).toUpperCase(); } };\n',
+      'data.json': '{ "n": 7 }',
+    } }],
+    // An ES module with a "#private" import.
+    'hash-lib': [{ version: '1.0.0', files: {
+      'package.json': JSON.stringify({ name: 'hash-lib', version: '1.0.0', type: 'module', exports: './index.js', imports: { '#impl': './impl.js' } }),
+      'index.js': "export { value } from '#impl';\n",
+      'impl.js': 'export const value = "private import";\n',
+    } }],
+    // A library that needs a peer, like a React component needs React.
+    'peer-lib': [{ version: '1.0.0', peer: { 'cjs-lib': '^1.0.0' }, files: {
+      'package.json': JSON.stringify({ name: 'peer-lib', version: '1.0.0', type: 'module', main: 'index.js', peerDependencies: { 'cjs-lib': '^1.0.0' } }),
+      'index.js': "import { shout } from 'cjs-lib';\nexport const hi = shout('peer');\n",
+    } }],
     'tampered': [{ version: '1.0.0', files: { 'package.json': JSON.stringify({ name: 'tampered', version: '1.0.0' }) }, tamper: true }],
   };
   const deps = { 'wors-dice': JSON.parse(dice('package.json')).dependencies };
@@ -69,17 +96,26 @@ function packages() {
       const url = `${REGISTRY}/${name}/-/${name}-${v.version}.tgz`;
       tarballs[url] = v.tamper ? Buffer.concat([tgz.subarray(0, -1), Buffer.from([tgz.at(-1) ^ 1])]) : tgz;
       doc.versions[v.version] = {
-        name, version: v.version, dependencies: deps[name] || {},
+        name, version: v.version, dependencies: deps[name] || v.deps || {}, ...(v.peer ? { peerDependencies: v.peer } : {}),
         dist: { tarball: url, integrity: 'sha512-' + createHash('sha512').update(tgz).digest('base64') },
       };
     }
     docs[name] = doc;
   }
-  return { docs, tarballs };
+  // jsDelivr's file lists, for finding apps.
+  const listings = Object.fromEntries(Object.entries(defs).map(([name, vs]) => [name, Object.keys(vs.at(-1).files).map((f) => ({ name: '/' + f }))]));
+  return { docs, tarballs, listings };
 }
 
 async function fakeRegistry(context) {
-  const { docs, tarballs } = packages();
+  const { docs, tarballs, listings } = packages();
+  await context.route('https://data.jsdelivr.com/v1/packages/npm/**', (route) => {
+    const spec = decodeURIComponent(new URL(route.request().url()).pathname.slice('/v1/packages/npm/'.length));
+    const name = spec.slice(0, spec.lastIndexOf('@'));
+    const headers = { 'Access-Control-Allow-Origin': '*' };
+    if (!listings[name]) return route.fulfill({ status: 404, headers, contentType: 'application/json', body: '{"status":404}' });
+    return route.fulfill({ headers, contentType: 'application/json', body: JSON.stringify({ type: 'npm', name, files: listings[name] }) });
+  });
   const seen = [];
   await context.route(`${REGISTRY}/**`, (route) => {
     const url = route.request().url();
@@ -89,8 +125,9 @@ async function fakeRegistry(context) {
     const u = new URL(url);
     if (u.pathname === '/-/v1/search') {
       const text = u.searchParams.get('text') || '';
-      const objects = text.includes('keywords:wors-app')
-        ? [{ package: { name: 'wors-dice', version: '1.0.0', description: 'Roll a die.', keywords: ['wors-app'] } }] : [];
+      const objects = text.includes('keywords:wors-app') && !text.includes('page')
+        ? [{ package: { name: 'wors-dice', version: '1.0.0', description: 'Roll a die.', keywords: ['wors-app'] } }]
+        : text.includes('page') ? ['page-app', 'cjs-lib'].map((n) => ({ package: { name: n, version: docs[n]['dist-tags'].latest, description: n, keywords: [] } })) : [];
       return route.fulfill({ headers, contentType: 'application/json', body: JSON.stringify({ objects, total: objects.length }) });
     }
     const name = decodeURIComponent(u.pathname.slice(1));
@@ -201,7 +238,7 @@ test('the App Store installs WOrS apps from npm', async ({ page, context }) => {
   // The catalog renders once the store's script is running, so its buttons work.
   await expect(store.locator('#grid .card').first()).toBeVisible();
   await page.getByRole('dialog', { name: 'App Store' }).getByRole('button', { name: /^Maximize/ }).click();
-  await store.getByRole('button', { name: 'Search npm' }).click();
+  await store.getByRole('button', { name: 'Find apps' }).click();
   const card = store.locator('.npm-card[data-package="wors-dice"]');
   await expect(card).toContainText('wors-dice@1.0.0');
   await card.getByRole('button', { name: 'Install' }).click();
@@ -209,6 +246,46 @@ test('the App Store installs WOrS apps from npm', async ({ page, context }) => {
   await expect(card.getByRole('button', { name: 'Open' })).toBeVisible();
   await expect(page.locator('#wors-desktop')).toContainText('Dice');
   await page.screenshot({ path: test.info().outputPath('npm-store.png') });
+});
+
+test('npm finds and runs apps that never heard of WOrS, and imports CommonJS', async ({ page, context }) => {
+  await fakeRegistry(context);
+  await bootToDesktop(page);
+  const npm = (fn, ...a) => page.evaluate(async ([fn, a]) => { const { npm } = await import('/os/sdk.js'); return npm[fn](...a); }, [fn, a]);
+
+  // Discovery: of what the search finds, only the package with a built page is an app.
+  const found = await npm('discover', 'page');
+  expect(found.map((h) => [h.name, h.why, h.entry])).toEqual([['page-app', 'page', 'dist/index.html']]);
+
+  // Installing it makes an app from dist/, with its root-relative paths pointed
+  // back at the package, and skips the dependencies its build already bundles.
+  const { packages, added } = await npm('install', ['page-app']);
+  expect(packages[0].app).toBe('/apps/page-app.wapp');
+  expect(added.map((a) => a.name)).toEqual(['page-app']);
+  const wapp = await page.evaluate(() => fetch('/fs/apps/page-app.wapp').then((r) => r.json()));
+  expect(wapp.entry).toBe('fs:/node_modules/page-app/dist/index.html');
+  const html = await page.evaluate(() => fetch('/fs/node_modules/page-app/dist/index.html').then((r) => r.text()));
+  expect(html).toContain("src='./assets/app.js'");
+  expect(html).toContain("href='./assets/app.css'");
+  // And it runs.
+  const app = await context.newPage();
+  await app.goto('/fs/node_modules/page-app/dist/index.html');
+  await expect(app.locator('#out')).toHaveText('PAGE APP, bundled');
+  await expect(app.locator('#out')).toHaveCSS('color', 'rgb(102, 51, 153)');
+
+  // CommonJS: default and named exports, JSON, a stubbed built-in, process.env.
+  await npm('install', ['cjs-lib']);
+  const cjs = await page.evaluate(async () => { const m = await import('/node_modules/cjs-lib'); return [m.shout('x'), m.default.data.n, m.hasPath, m.env]; });
+  expect(cjs).toEqual(['X!', 7, true, 'production']);
+
+  // "#private" imports and peer dependencies.
+  await npm('install', ['hash-lib', 'peer-lib']);
+  const map = await npm('importMap');
+  expect(map.scopes).toBeTruthy();
+  await page.evaluate((m) => fetch('/fs/tmp/t.html', { method: 'PUT', body: `<!DOCTYPE html><script type="importmap">${JSON.stringify(m)}</script><script type="module">import { value } from 'hash-lib'; import { hi } from 'peer-lib'; document.title = value + ' / ' + hi;</script>` }), map);
+  await app.goto('/fs/tmp/t.html');
+  await expect(app).toHaveTitle('private import / PEER!');
+  expect((await npm('ls')).map((p) => p.name).sort()).toEqual(['cjs-lib', 'hash-lib', 'page-app', 'peer-lib']);
 });
 
 test('npm works with WOrS hosted at a subpath', async ({ page, context }) => {

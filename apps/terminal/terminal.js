@@ -305,7 +305,7 @@ ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args
            Pipes, redirects and Ctrl+C work.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
-npm        npm install <pkg>[@range]..   npm uninstall <pkg>..   npm ls   npm search <words>
+npm        npm install <pkg>[@range]..   npm uninstall <pkg>..   npm ls   npm search <words>   npm apps [words]
            npx <pkg> (install and launch a WOrS app package)   Packages go in /node_modules.
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
            sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
@@ -548,7 +548,7 @@ const COMMANDS = {
 
   async npm([sub, ...rest]) {
     const log = (line) => print(line, line.startsWith('GET ') ? 'term-http' : '');
-    const usage = 'usage: npm install <pkg>[@range].. | uninstall <pkg>.. | ls | search <words> | prefix | root';
+    const usage = 'usage: npm install <pkg>[@range].. | uninstall <pkg>.. | ls | search <words> | apps [words] | prefix | root';
     switch (sub) {
       case 'i': case 'install': case 'add': {
         const specs = rest.filter((a) => !a.startsWith('-'));
@@ -570,6 +570,13 @@ const COMMANDS = {
         const hits = await W.npm.search(rest.join(' '));
         if (!hits.length) return 'No matches. Somehow. On npm.';
         return hits.map((h) => `${pad(h.name, 28)} ${pad(h.version, 10)} ${h.description.slice(0, 70)}${h.keywords.includes('wors-app') ? '  [WOrS app]' : ''}`).join('\n');
+      }
+      case 'apps': {
+        // Packages that ship a web page WOrS can run, whatever they were made for.
+        const hits = await W.npm.discover(rest.join(' '));
+        if (!hits.length) return 'No package in the results ships a web page. Try other words.';
+        const label = { wors: 'made for WOrS', checked: 'checked', page: 'has a page' };
+        return [...hits.map((h) => `${pad(h.name, 30)} ${pad(label[h.why], 14)} ${h.entry || ''}  ${(h.description || '').slice(0, 60)}`), '', 'Install one with npm install <name>, or run it with npx <name>.'].join('\n');
       }
       case 'root': return W.npm.ROOT;
       case 'prefix': return '/';
