@@ -14,6 +14,7 @@
 import W, { fs, proc, req, norm, esc, TEXT_EXT, SysError } from '../../os/sdk.js';
 import { PROVIDERS, provider, needsKey, call, listModels, HttpError, STATUS_TEXT } from './providers.js';
 import { eliza } from './eliza.js';
+import { GUIDES, USER_GUIDES, REQUIRES, writtenPaths, guidesRead, guideIndex } from './guides.js';
 
 W.applyTheme('assistant');
 
@@ -82,6 +83,7 @@ const TOOLS = [
   { name: 'run_command', description: 'Run a wsh command line in a new Terminal window and return what it printed. Pipes, > and >> work. Commands that only look at things run at once; anything else asks the user first. Interactive commands time out after 90 s.', input_schema: object({ command: str('One wsh command line, e.g. "ls -l ~ | grep txt".'), cwd: str('Working directory. Default /home/user.') }, ['command']) },
   { name: 'syscall', description: 'Make any WOrS syscall: an HTTP request to a path relative to the OS, like "sys/uname" or "fs/etc/motd". GET and HEAD run at once; other methods and sudo ask the user first. Returns the status line and body.', input_schema: object({ method: { type: 'string', enum: ['GET', 'HEAD', 'PUT', 'POST', 'PATCH', 'DELETE', 'MKCOL', 'MOVE', 'COPY'] }, path: str('Syscall path, e.g. "sys/proc" or "fs/home/user/notes.txt".'), body: str('Optional request body. JSON is sent as application/json.'), headers: { type: 'object', description: 'Optional extra request headers, e.g. {"Destination": "..."}.' }, sudo: { type: 'boolean', description: 'Add X-WOrS-Sudo: please. Needed for /etc, /boot, sys/update and sys/reset.' } }, ['method', 'path']) },
   { name: 'power', description: 'Shut down or reboot WOrS. Always asks the user first.', input_schema: object({ action: { type: 'string', enum: ['shutdown', 'reboot'] } }) },
+  { name: 'read_guide', description: 'Load one of the guides listed in the system prompt: reference text for a kind of task, kept out of the prompt until needed. Read it before the task it names; once per chat is enough.', input_schema: object({ topic: str('A guide name from the list, e.g. "theming".') }) },
 ];
 for (const tool of TOOLS) tool.eager_input_streaming = true;
 
@@ -259,6 +261,14 @@ const IMPLEMENTATIONS = {
       : /^(text\/|application\/(json|javascript|xml))/.test(type) || !type ? await r.text() : `(${type}, ${r.blob.size} bytes)`;
     return { status: r.status, statusText: r.statusText, text: clip(text), error: !r.ok };
   },
+  async read_guide({ topic }) {
+    const t = String(topic).trim().toLowerCase();
+    if (GUIDES[t]) return { status: 200, statusText: 'OK', text: GUIDES[t].text };
+    const own = `${USER_GUIDES}/${t.replace(/[^\w.-]/g, '')}.md`;
+    if (await fs.exists(own)) return { status: 200, statusText: 'OK', text: clip(await fs.read(own)) };
+    const names = [...Object.keys(GUIDES), ...(await ownGuides()).map((g) => g.topic)];
+    throw new HttpError(404, `there is no guide called "${topic}". Guides: ${names.join(', ')}.`);
+  },
   async power({ action }) {
     const wm = window.parent.wors;
     if (!wm || typeof wm[action] !== 'function') throw new HttpError(501, 'this Assistant is not running inside the WOrS desktop.');
@@ -279,6 +289,7 @@ function describe(name, input) {
     case 'run_command': return `$ ${input.command}`;
     case 'syscall': return `${input.method} ${String(input.path).replace(/^\/+/, '')}${input.sudo ? ' (sudo)' : ''}`;
     case 'power': return input.action;
+    case 'read_guide': return input.topic;
     default: return '';
   }
 }
@@ -296,6 +307,8 @@ async function runTool(block, { truncated = false } = {}) {
   if (!tool) return result(404, `There is no tool called ${block.name}.`, true);
   const problem = validate(tool, block.input);
   if (problem) return result(422, `Invalid input: ${problem}.`, true);
+  const needed = missingGuide(block.name, block.input);
+  if (needed) return result(428, `Nothing ran. Call read_guide with topic "${needed}" first, then try again: ${GUIDES[needed].when}.`, true);
   try {
     const ask = await confirmation(block.name, block.input);
     if (ask && !(await confirm(ask))) {
@@ -313,26 +326,46 @@ async function runTool(block, { truncated = false } = {}) {
 
 /* ------------------------------------------------------------ the prompt */
 
-const SYSTEM_PROMPT = `You are the Assistant, the AI agent built into WOrS, the Web Operating System (the r is in OpeRating). In WOrS everything is a web app, including the OS: the kernel is a service worker, syscalls are HTTP requests, errors are real HTTP status codes, processes are iframes, the scheduler is CSS, and the filesystem is IndexedDB spoken to over WebDAV. You run in a window like any other app, and you operate the computer through tools. Each tool is one or more HTTP syscalls, and each tool result starts with the HTTP status line the kernel answered with (404 Not Found, 403 Forbidden, 409 Conflict, 418 I'm a teapot, ...).
+const PROMPT = `You are the Assistant, the AI agent built into WOrS, the Web Operating System (the r is in OpeRating). In WOrS everything is a web app, including the OS: the kernel is a service worker, syscalls are HTTP requests, errors are real HTTP status codes, processes are iframes, the scheduler is CSS, and the filesystem is IndexedDB spoken to over WebDAV. You run in a window like any other app, and you operate the computer through tools. Each tool is one or more HTTP syscalls, and each tool result starts with the HTTP status line the kernel answered with (404 Not Found, 403 Forbidden, 409 Conflict, 418 I'm a teapot, ...).
 
 The filesystem:
 - /home/user (also ~) is the user's home: Desktop, Documents, Downloads, Pictures, Music, Videos, .Trash. Files on ~/Desktop show up on the desktop.
-- /etc/user.css restyles everything (boot screen, windows, taskbar, every app) live when saved. /etc/kernel.css holds kernel settings as CSS custom properties (--wapp-mode, --scheduler-quantum, --auto-update, --browser-search). /etc/motd, /etc/hostname.
-- Theming: WOrS's base theme only reads these custom properties, so set these in :root in /etc/user.css. Generic names like --accent, --primary or --background do nothing in WOrS.
-  Colors: --wors-bg (the desktop background; may be a gradient), --wors-fg (text), --wors-muted, --wors-accent (buttons, highlights, focus), --wors-accent-fg (text on accent), --wors-danger, --wors-ok, --wors-surface and --wors-surface-2 (window and panel backgrounds), --wors-border, --wors-window-bg, --wors-titlebar-bg, --wors-titlebar-fg, --wors-titlebar-inactive-bg, --wors-taskbar-bg, --wors-boot-bg, --wors-boot-fg, --wors-panic-bg, --wors-panic-fg, and on phones --wors-statusbar-bg and --wors-navbar-bg.
-  Shape and type: --wors-font, --wors-mono, --wors-radius, --wors-shadow, --wors-taskbar-height, --wors-statusbar-height, --wors-navbar-height, --wors-safe-top/right/bottom/left.
-  A theme that should look different changes several of them together (for a green theme: --wors-accent plus --wors-bg, --wors-surface, --wors-surface-2 and the titlebar and taskbar colors). Read /etc/user.css first and keep what is there unless asked to replace it. Classes are restyleable too: .wors-window, .wors-panic, and body[data-app="<app>"] targets one app.
+- /etc/user.css restyles everything (boot screen, windows, taskbar, every app) live when saved. /etc/kernel.css holds kernel settings as CSS custom properties, each explained by a comment in the file. /etc/motd, /etc/hostname.
 - /apps/*.wapp are installed apps (JSON: name, icon, entry). /boot/kernel.js is the kernel's source. Never delete it.
 - Writing under /etc or /boot needs sudo: use the syscall tool with sudo: true, or "sudo" in run_command.
 
-Syscalls (paths are relative to WOrS):
-GET/HEAD/PUT/DELETE/MKCOL/MOVE/COPY fs/<path>; GET sys/proc, POST sys/proc {name, entry, args}, DELETE sys/proc/<pid>; GET sys/time, sys/uname, sys/meminfo, sys/dmesg, sys/machines; POST sys/notify {title, body} shows a notification; GET sys/update answers 426 Upgrade Required if a newer WOrS exists, POST sys/update (sudo) installs it; POST sys/panic panics the kernel; POST sys/reset (sudo) is a factory reset; GET dev/null, dev/zero, dev/random.
+System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts. Notepad and code take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: Unix-like, with pipes, > and >>.
 
-System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts. Notepad and code take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch update gh code hack, with pipes, > and >>.
+Guides: reference text you load with read_guide when a task needs it, instead of guessing. Load the one that fits before you start; you don't need to say so. Some writes answer 428 Precondition Required until you have read their guide.
+{{guides}}
 
 Some tools ask the user before they run: deleting, killing processes, replacing files, moving over files, sudo, syscalls other than GET and HEAD, Terminal commands that change things, and power. You don't need to ask in chat first; the confirmation card does that. If a result is 403 Forbidden because the user declined, don't try the same thing another way. Ask what they want instead.
 
 Keep replies short: your window is small. Use plain text with the occasional \`code\` or **bold**. Match WOrS's tone: dry and a little jokey, but get the job done first. When you finish a task, say what you changed in one or two sentences.`;
+
+/** The user's own guides: [{topic, when}], from the first line of each ~/.config/assistant/guides/*.md. */
+async function ownGuides() {
+  const out = [];
+  for (const e of await fs.list(USER_GUIDES).catch(() => [])) {
+    if (e.type === 'dir' || !e.name.endsWith('.md')) continue;
+    const first = (await fs.read(`${USER_GUIDES}/${e.name}`).catch(() => '')).split('\n').find((l) => l.trim()) || '';
+    out.push({ topic: e.name.slice(0, -3).toLowerCase(), when: first.replace(/^[#\s]+/, '').slice(0, 160) || 'the user wrote this one' });
+  }
+  return out;
+}
+
+/** The system prompt: the fixed text plus the guide index. Only the index of the user's own guides can change. */
+async function systemPrompt() {
+  return PROMPT.replace('{{guides}}', guideIndex(await ownGuides()));
+}
+
+/** The guide a tool call has to read first, or null. */
+function missingGuide(name, input) {
+  if (current().kind === 'eliza') return null; // ELIZA can't read; she has never needed to.
+  const paths = writtenPaths(name, input, wpath);
+  const need = REQUIRES.find((r) => paths.some((p) => r.path.test(p)));
+  return need && !guidesRead(history).has(need.guide) ? need.guide : null;
+}
 
 /* ------------------------------------------------------------ the model */
 
@@ -376,7 +409,7 @@ async function callModel(signal) {
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      const message = await call({ p, model: modelFor(p), key: keys[p.id], system: SYSTEM_PROMPT, tools: TOOLS, history, signal, view });
+      const message = await call({ p, model: modelFor(p), key: keys[p.id], system: await systemPrompt(), tools: TOOLS, history, signal, view });
       for (const b of message.content) if (b && b.view && b.view.empty) b.view.remove();
       return message;
     } catch (e) {
