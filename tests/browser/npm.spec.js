@@ -3,6 +3,10 @@ import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+// playwright.config.js serves WOrS on WORS_TEST_PORT, and at /wors/ on the port after it.
+const PORT = Number(process.env.WORS_TEST_PORT || 8000);
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+
 // The npm registry, faked with real gzipped tarballs. The kernel runs in a
 // service worker, so routes go on the context, which also sees its traffic.
 
@@ -177,7 +181,7 @@ test('npm install, import, npx and uninstall from the Terminal', async ({ page, 
   // The GNU long name came through whole.
   expect(await fsText(`/fs/node_modules/canvas-confetti/dist/${'deep/'.repeat(22)}long.js`)).toBe('export default 1;\n');
   // The app's page got an import map for its dependency.
-  expect(await fsText('/fs/node_modules/wors-dice/index.html')).toContain('<script type="importmap">{"imports":{"canvas-confetti":"http://127.0.0.1:8000/node_modules/canvas-confetti"');
+  expect(await fsText('/fs/node_modules/wors-dice/index.html')).toContain(`<script type="importmap">{"imports":{"canvas-confetti":"${ORIGIN}/node_modules/canvas-confetti"`);
 
   // The kernel route picks the ES module, not main.
   const resolved = await page.evaluate(async () => { const r = await fetch('/node_modules/canvas-confetti'); return [r.status, r.url, await r.text()]; });
@@ -290,7 +294,7 @@ test('npm finds and runs apps that never heard of WOrS, and imports CommonJS', a
 
 test('npm works with WOrS hosted at a subpath', async ({ page, context }) => {
   await fakeRegistry(context);
-  await bootToDesktop(page, 'http://127.0.0.1:8001/wors/');
+  await bootToDesktop(page, `http://127.0.0.1:${PORT + 1}/wors/`);
   const { run, out } = await openTerminal(page);
   await run('npm install esm-lib');
   await expect(out).toContainText('added 1 package', { timeout: 20000 });
