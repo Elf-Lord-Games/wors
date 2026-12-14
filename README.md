@@ -199,6 +199,15 @@ Writing your own WOrS-aware app? Import [`os/sdk.js`](os/sdk.js) (`fs`, `proc`, 
 
 ## Running it locally
 
+The quickest way, with Node 18 or later:
+
+```sh
+npx wors            # serves WOrS on 127.0.0.1:8000 and opens your browser
+npx wors --port 9000 --no-open
+```
+
+Writing a WOrS app? `npm install wors` and `import W, { fs, proc } from 'wors/sdk'` (with TypeScript types). The SDK runs in a page inside WOrS, where its syscalls reach the kernel.
+
 For the desktop app, see [WOrS, the desktop app](#wors-the-desktop-app). For WOrS Lite: the checkout includes generated runtime assets and the WASM engine, so it can
 be served directly as static files without installing dependencies. Service
 workers need `localhost` or HTTPS:
