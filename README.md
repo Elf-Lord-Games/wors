@@ -57,6 +57,7 @@ WOrS runs ordinary web apps without modification, because of course it does, the
 - **From the App Store, as websites:** a curated catalog of existing web apps checked to allow embedding: Photopea, Excalidraw, tldraw, JS Paint, Squoosh, draw.io, StackEdit, CyberChef, Desmos, GeoGebra, Webamp, Radio Garden, Wikipedia, Project Gutenberg, the Internet Archive, v86, Windows 93, and WOrS itself. Each install ships with its own 2.4 GB copy of WOrS. The catalog is [`apps/store/catalog.js`](apps/store/catalog.js); pull requests welcome.
 - **From a URL:** open it in Browser and click **Install**, or run `install https://example.com MyApp` in Terminal. (Sites that send `X-Frame-Options: DENY` refuse to become WOrS processes. Their loss.)
 - **From files:** in Files, click **Install app** and pick a folder or a `.zip` containing an `index.html`. The app is copied into `/apps/<name>/` and served out of the filesystem by the kernel, so relative paths, CSS, JS, images and `fetch()` of its own files all work.
+- **From npm:** `npx wors-dice` in Terminal, or the App Store's **From npm** section. npm is WOrS's package manager: the real registry, real tarballs, sha512-checked, unpacked into `/node_modules`. Libraries are importable (`import('/node_modules/canvas-confetti')`), and packages with a `"wors"` field in `package.json` land on the desktop. See [docs/npm.md](docs/npm.md) to publish your own; [`examples/npm-dice`](examples/npm-dice) is one.
 - **The included Calculator** ([`examples/calculator`](examples/calculator)) is a plain web app that knows nothing about WOrS. It's installed into the filesystem on first boot.
 
 Installed apps bundle their own WOrS by default (`--wapp-mode: bundled`). To make them share the kernel, set `--wapp-mode: shared` in `/etc/kernel.css` or flip the switch in Settings > Kernel. You'll be judged for it.
@@ -213,11 +214,21 @@ POST   sys/hack/<name>           make one {src: "/home/user/src/wors"}; it runs 
 DELETE sys/hack/<name>           delete it, and its disk
 
 GET    dev/null | dev/zero | dev/random | dev/urandom
+GET    node_modules/<pkg>[/sub]  302 to the file `import '<pkg>/sub'` means (404 if not installed: npm install it)
 ```
 
 Writing your own WOrS-aware app? Import [`os/sdk.js`](os/sdk.js) (`fs`, `proc`, `open`, `run`, `applyTheme`, ...). Plain web apps don't need it.
 
 ## Running it locally
+
+The quickest way, with Node 18 or later:
+
+```sh
+npx wors            # serves WOrS on 127.0.0.1:8000 and opens your browser
+npx wors --port 9000 --no-open
+```
+
+Writing a WOrS app? `npm install wors` and `import W, { fs, proc } from 'wors/sdk'` (with TypeScript types). The SDK runs in a page inside WOrS, where its syscalls reach the kernel.
 
 For the desktop app, see [WOrS, the desktop app](#wors-the-desktop-app). For WOrS Lite: the checkout includes generated runtime assets and the WASM engine, so it can
 be served directly as static files without installing dependencies. Service

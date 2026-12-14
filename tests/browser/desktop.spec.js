@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openTerminal } from './terminal.js';
 import { helloARM, helloThumb, elf, words, dynamicELF } from '../fixtures/elf.js';
 test('boots the QuickJS kernel and desktop, then opens Terminal', async ({ page }) => {
   const errors = [];
@@ -13,8 +14,7 @@ test('boots the QuickJS kernel and desktop, then opens Terminal', async ({ page 
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(page.locator('#wors-desktop')).toBeVisible();
   expect(await page.evaluate(() => window.__worsRuntime)).toEqual({ engine: 'QuickJS', backend: 'WebAssembly' });
-  await page.keyboard.press('Alt+t');
-  const terminal = page.frameLocator('iframe[src*="apps/terminal/index.html"]');
+  const terminal = await openTerminal(page);
   const input = terminal.getByRole('textbox', { name: 'Command', exact: true });
   await expect(input).toBeVisible();
   await input.fill('http off'); await input.press('Enter');
@@ -79,7 +79,7 @@ test('boots the QuickJS kernel and desktop, then opens Terminal', async ({ page 
 });
 
 test('runs under a GitHub Pages-style subpath and preserves the filesystem across reload', async ({ page }) => {
-  await page.goto('http://127.0.0.1:8001/wors/');
+  await page.goto(`http://127.0.0.1:${Number(process.env.WORS_TEST_PORT || 8000) + 1}/wors/`);
   await page.keyboard.press('Space');
   await page.getByRole('button', { name: /sign in/i }).click();
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
@@ -92,8 +92,7 @@ test('runs under a GitHub Pages-style subpath and preserves the filesystem acros
   await page.keyboard.press('Space');
   await expect(page.locator('#wors-desktop')).toBeVisible();
   await expect.poll(() => page.evaluate(async () => (await fetch('/wors/fs/home/user/persist.txt')).text())).toBe('still here');
-  await page.keyboard.press('Alt+t');
-  const terminal = page.frameLocator('iframe[src*="apps/terminal/index.html"]');
+  const terminal = await openTerminal(page);
   const input = terminal.getByRole('textbox', { name: 'Command', exact: true });
   await input.fill('arm-hello subpath'); await input.press('Enter');
   await expect(terminal.locator('#term')).toContainText('argument: subpath');

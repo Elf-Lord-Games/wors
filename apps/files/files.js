@@ -73,7 +73,8 @@ function render(list) {
     } else b.querySelector('.glyph').textContent = iconFor(e);
     b.querySelector('.name').textContent = e.name;
     b.title = e.type === 'dir' ? e.name : `${e.name}\n${W.fmtBytes(e.size)}\n${e.mime || ''}`;
-    b.addEventListener('click', () => select(e, b));
+    // On a touch screen, tap selects (for Rename, Delete and friends) and a second tap opens: double-clicking with a finger is a lot to ask.
+    b.addEventListener('click', () => { if (touch.matches && selected === e) openEntry(e); else select(e, b); });
     b.addEventListener('dblclick', () => openEntry(e));
     b.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') openEntry(e); if (ev.key === 'Delete') del(); if (ev.key === 'F2') rename(); });
     b.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); select(e, b); itemMenu(ev.clientX, ev.clientY, e); });
@@ -82,6 +83,7 @@ function render(list) {
   updateButtons();
 }
 
+const touch = matchMedia('(pointer: coarse)');
 function select(e, el) {
   document.querySelectorAll('.item.selected').forEach((x) => x.classList.remove('selected'));
   selected = e;

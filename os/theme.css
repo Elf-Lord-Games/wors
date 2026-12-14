@@ -224,6 +224,187 @@ body.wors-dragging { cursor: grabbing; }
 .wors-shutdown-text { font: 28px var(--wors-font); }
 .wors-shutdown-button { justify-self: center; padding: 8px 18px; border-radius: 8px; border: 1px solid #444; background: #111; color: #ddd; font: 14px var(--wors-font); cursor: pointer; }
 
+/* ----------------------------------------------------------- phone mode */
+/*
+ * body.wors-phone: WOrS on a phone. Same windows, same apps, same DOM; the
+ * window manager just stops pretending you have room for more than one.
+ * It turns on by itself on small touch screens (--phone-mode: auto in
+ * /etc/kernel.css), or with ?mobile=1 / ?mobile=0.
+ */
+
+:root {
+  --wors-statusbar-height: 28px;
+  --wors-navbar-height: 52px;
+  --wors-statusbar-bg: rgba(10, 11, 24, .55);
+  --wors-navbar-bg: rgba(16, 18, 36, .9);
+  --wors-safe-top: env(safe-area-inset-top, 0px);
+  --wors-safe-right: env(safe-area-inset-right, 0px);
+  --wors-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --wors-safe-left: env(safe-area-inset-left, 0px);
+}
+
+.wors-statusbar, .wors-navbar, .wors-phone-home, .wors-recents { display: none; }
+
+body.wors-phone { touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+body.wors-phone .wors-taskbar, body.wors-phone .wors-snap-preview { display: none; }
+
+body.wors-phone .wors-statusbar {
+  position: fixed; left: 0; right: 0; top: 0; z-index: 100000;
+  height: calc(var(--wors-statusbar-height) + var(--wors-safe-top));
+  padding: var(--wors-safe-top) calc(12px + var(--wors-safe-right)) 0 calc(12px + var(--wors-safe-left));
+  display: flex; align-items: center; gap: 10px;
+  background: var(--wors-statusbar-bg); backdrop-filter: blur(14px);
+  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.wors-status-left, .wors-status-right { display: flex; align-items: center; gap: 8px; flex: none; }
+.wors-status-title { flex: 1; min-width: 0; text-align: center; font-weight: 500; color: var(--wors-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.wors-phone .wors-clock { padding: 0; font-weight: 600; }
+
+body.wors-phone .wors-navbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 100000;
+  height: calc(var(--wors-navbar-height) + var(--wors-safe-bottom));
+  padding: 0 var(--wors-safe-right) var(--wors-safe-bottom) var(--wors-safe-left);
+  display: flex; align-items: stretch; justify-content: space-around;
+  background: var(--wors-navbar-bg); backdrop-filter: blur(14px); border-top: 1px solid var(--wors-border);
+}
+.wors-nav-btn {
+  flex: 1; max-width: 120px; min-height: 44px; display: grid; place-items: center; border: 0; border-radius: 12px; margin: 4px;
+  background: none; color: var(--wors-fg); cursor: pointer; touch-action: manipulation;
+}
+.wors-nav-btn:active { background: rgba(255, 255, 255, .12); }
+.wors-nav-btn:focus-visible { outline: 2px solid var(--wors-accent); outline-offset: -2px; }
+.wors-nav-glyph { display: block; width: 18px; height: 18px; border: 2px solid currentColor; }
+.wors-nav-back .wors-nav-glyph { width: 0; height: 0; border-width: 9px 14px 9px 0; border-color: transparent currentColor transparent transparent; }
+.wors-nav-home .wors-nav-glyph { border-radius: 50%; width: 20px; height: 20px; }
+.wors-nav-recents .wors-nav-glyph { border-radius: 4px; }
+
+body.wors-phone .wors-desktop {
+  top: calc(var(--wors-statusbar-height) + var(--wors-safe-top));
+  bottom: calc(var(--wors-navbar-height) + var(--wors-safe-bottom));
+  left: var(--wors-safe-left); right: var(--wors-safe-right);
+}
+body.wors-phone .wors-phone-home {
+  display: flex; flex-direction: column; gap: 14px; position: absolute; left: 0; right: 0; top: 0; padding: 18px 16px 6px;
+}
+.wors-phone-clock { font-size: 52px; font-weight: 300; line-height: 1; letter-spacing: -1px; text-shadow: 0 2px 10px rgba(0, 0, 0, .5); font-variant-numeric: tabular-nums; }
+.wors-phone-date { font-size: 14px; color: var(--wors-fg); opacity: .85; margin-top: 4px; text-shadow: 0 1px 4px rgba(0, 0, 0, .7); }
+.wors-phone-search {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 0 16px; border-radius: 23px;
+  border: 1px solid var(--wors-border); background: color-mix(in srgb, var(--wors-surface) 80%, transparent); backdrop-filter: blur(10px);
+  color: var(--wors-muted); font: 15px var(--wors-font); text-align: left; cursor: pointer;
+}
+body.wors-phone .wors-icons {
+  position: absolute; inset: 168px 0 0 0; padding: 8px 10px 16px; overflow-y: auto; overflow-x: hidden;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: min-content; gap: 10px 4px; align-content: start;
+  overscroll-behavior: contain;
+}
+body.wors-phone .wors-icon { width: auto; min-width: 0; min-height: 84px; padding: 8px 2px; border: 0; touch-action: manipulation; -webkit-touch-callout: none; }
+body.wors-phone .wors-icon:hover, body.wors-phone .wors-icon:focus, body.wors-phone .wors-icon.wors-selected { background: none; border-color: transparent; }
+body.wors-phone .wors-icon:active { background: rgba(255, 255, 255, .1); }
+body.wors-phone .wors-icon:focus-visible { outline: 2px solid var(--wors-accent); }
+body.wors-phone .wors-icon-glyph {
+  font-size: 30px; width: 56px; height: 56px; display: grid; place-items: center; border-radius: 16px;
+  background: color-mix(in srgb, var(--wors-surface-2) 80%, transparent); box-shadow: 0 4px 12px rgba(0, 0, 0, .3);
+}
+body.wors-phone .wors-icon-label {
+  font-size: 12px; line-height: 1.25; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal;
+}
+/* A phone on its side: no room for the big clock; more icons per row. */
+@media (orientation: landscape) and (max-height: 500px) {
+  body.wors-phone .wors-phone-clock, body.wors-phone .wors-phone-date { display: none; }
+  body.wors-phone .wors-phone-home { padding: 10px 16px 4px; gap: 0; }
+  body.wors-phone .wors-icons { top: 66px; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); }
+}
+body.wors-phone.wors-phone-app-open .wors-phone-home, body.wors-phone.wors-phone-app-open .wors-icons { visibility: hidden; }
+
+/* One app at a time, full screen. Everything else is still running, just off stage. */
+body.wors-phone .wors-window {
+  left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important;
+  min-width: 0; min-height: 0; border: 0; border-radius: 0; box-shadow: none; animation: wors-phone-open .18s ease-out;
+}
+body.wors-phone .wors-window:not(.wors-focused):not(.wors-closing) { display: none; }
+body.wors-phone .wors-window.wors-closing { transform: translateY(24px); }
+body.wors-phone .wors-titlebar, body.wors-phone .wors-resize { display: none; }
+@keyframes wors-phone-open { from { opacity: 0; transform: translateY(16px) scale(.98); } }
+
+/* Recents: the app switcher. */
+body.wors-phone .wors-recents {
+  position: fixed; z-index: 100001; left: 0; right: 0;
+  top: calc(var(--wors-statusbar-height) + var(--wors-safe-top)); bottom: calc(var(--wors-navbar-height) + var(--wors-safe-bottom));
+  display: flex; flex-direction: column; background: color-mix(in srgb, #000 55%, transparent); backdrop-filter: blur(18px);
+}
+body.wors-phone .wors-recents[hidden] { display: none; }
+.wors-recents-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px 0 calc(16px + var(--wors-safe-left)); }
+.wors-recents-heading { font-size: 15px; font-weight: 600; }
+.wors-recents-hint { font-size: 12px; color: var(--wors-muted); }
+.wors-recents-list {
+  flex: 1; min-height: 0; display: flex; align-items: center; gap: 16px; padding: 12px 18vw; overflow-x: auto; overflow-y: hidden;
+  scroll-snap-type: x mandatory; overscroll-behavior: contain; scrollbar-width: none;
+}
+.wors-recents-list::-webkit-scrollbar { display: none; }
+.wors-recent {
+  position: relative; flex: none; width: 64vw; max-width: 300px; height: min(72%, 460px); scroll-snap-align: center;
+  display: flex; flex-direction: column; border-radius: 18px; overflow: hidden; touch-action: pan-x;
+  background: var(--wors-window-bg); border: 1px solid var(--wors-border); box-shadow: var(--wors-shadow);
+  transition: transform .2s ease-out, opacity .2s ease-out;
+}
+.wors-recent.wors-recent-dragging { transition: none; }
+.wors-recent.wors-recent-gone { transform: translateY(-120%) !important; opacity: 0 !important; }
+.wors-recent-bar { display: flex; align-items: center; gap: 8px; padding: 0 4px 0 12px; min-height: 48px; background: var(--wors-titlebar-bg); }
+.wors-recent-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wors-recent-close {
+  flex: none; width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; color: var(--wors-fg);
+  font: 22px/1 var(--wors-font); cursor: pointer;
+}
+.wors-recent-close:active { background: var(--wors-danger); color: #fff; }
+.wors-recent-open {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 0; padding: 16px;
+  background: radial-gradient(circle at 50% 40%, var(--wors-surface-2), var(--wors-window-bg)); color: var(--wors-muted); font: 12px var(--wors-font); cursor: pointer;
+}
+.wors-recent-glyph { font-size: 64px; line-height: 1; filter: drop-shadow(0 4px 10px rgba(0, 0, 0, .4)); }
+.wors-recent-current { outline: 2px solid var(--wors-accent); outline-offset: 2px; }
+.wors-recents-empty { margin: auto; max-width: 260px; text-align: center; color: var(--wors-muted); font-size: 14px; line-height: 1.5; }
+.wors-recents-foot { display: flex; justify-content: center; padding: 0 16px 14px; }
+.wors-recents-clear {
+  min-height: 44px; padding: 0 20px; border-radius: 22px; border: 1px solid var(--wors-border);
+  background: color-mix(in srgb, var(--wors-surface) 80%, transparent); color: var(--wors-fg); font: 14px var(--wors-font); cursor: pointer;
+}
+
+/* Menus become sheets above the nav bar; toasts drop from the top, clear of it. */
+body.wors-phone .wors-menu {
+  left: calc(8px + var(--wors-safe-left)); right: calc(8px + var(--wors-safe-right)); width: auto;
+  bottom: calc(var(--wors-navbar-height) + var(--wors-safe-bottom) + 8px);
+  max-height: calc(100% - var(--wors-statusbar-height) - var(--wors-navbar-height) - var(--wors-safe-top) - var(--wors-safe-bottom) - 24px);
+}
+body.wors-phone .wors-menu:not([hidden]) { display: flex; flex-direction: column; }
+body.wors-phone .wors-menu-apps { flex: 1 1 auto; min-height: 88px; max-height: none; }
+body.wors-phone .wors-menu-search, body.wors-phone .wors-menu-header, body.wors-phone .wors-menu-footer, body.wors-phone .wors-menu > .wors-menu-sep { flex: none; }
+body.wors-phone .wors-menu-item, body.wors-phone .wors-context .wors-menu-item { min-height: 44px; padding: 8px 12px; font-size: 15px; }
+body.wors-phone .wors-menu-power .wors-menu-item { padding: 8px 4px; font-size: 13px; }
+body.wors-phone .wors-menu-search { min-height: 44px; font-size: 16px; }
+body.wors-phone .wors-context {
+  left: calc(8px + var(--wors-safe-left)) !important; right: calc(8px + var(--wors-safe-right)); top: auto !important; min-width: 0;
+  bottom: calc(var(--wors-navbar-height) + var(--wors-safe-bottom) + 8px); max-height: 70%; overflow-y: auto; animation: wors-sheet .16s ease-out;
+}
+@keyframes wors-sheet { from { transform: translateY(20px); opacity: 0; } }
+body.wors-phone .wors-toasts {
+  left: calc(8px + var(--wors-safe-left)); right: calc(8px + var(--wors-safe-right)); bottom: auto;
+  top: calc(var(--wors-statusbar-height) + var(--wors-safe-top) + 8px);
+}
+body.wors-phone .wors-toast { max-width: none; }
+
+/* The boot log and the login screen, on a small screen (before any setting has loaded). */
+@media (max-width: 700px) {
+  .wors-boot { padding: calc(12px + var(--wors-safe-top)) calc(12px + var(--wors-safe-right)) calc(12px + var(--wors-safe-bottom)) calc(12px + var(--wors-safe-left)); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+  .wors-login { padding: 16px; }
+  .wors-login-card { width: 100%; max-width: 340px; padding: 28px 20px; }
+  .wors-login-button { min-height: 48px; width: 100%; justify-content: center; }
+  .wors-shutdown { padding: 16px; }
+  .wors-shutdown-text { font-size: 22px; }
+  .wors-shutdown-button { min-height: 44px; }
+  .wors-panic-text { font-size: 11px; }
+}
+
 /* ============================================================ app styles */
 /* System apps load this file too, with body.wors-app[data-app="..."]. */
 
@@ -258,3 +439,12 @@ body.wors-app {
 .status-4xx { color: #ffb347; }
 .status-5xx, .status-0xx { color: var(--wors-danger); }
 .status-418 { color: #ff7ad9; }
+
+/* Apps at phone size: no iOS zoom-on-focus (inputs under 16px trigger it), fingers instead of a mouse. */
+@media (max-width: 700px) and (pointer: coarse) {
+  .wors-app input, .wors-app select, .wors-app textarea { font-size: 16px; }
+  .wors-app button, .wors-app .btn, .wors-app select { min-height: 40px; }
+  .wors-app .toolbar { flex-wrap: wrap; }
+  .wors-app .toolbar input { min-width: 80px; }
+  body.wors-app { touch-action: manipulation; }
+}

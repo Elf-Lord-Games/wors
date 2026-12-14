@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openTerminal } from './terminal.js';
 
 // GitHub's release API and the bare-metal host are both faked here. The kernel
 // runs in a service worker, so routes go on the context, which also sees
@@ -46,8 +47,7 @@ test('sys/update checks GitHub releases and installs in WOrS Lite', async ({ pag
   await expect(settings.getByRole('button', { name: 'Install v9.9.9' })).toBeVisible();
 
   // The terminal has it too.
-  await page.keyboard.press('Alt+t');
-  const terminal = page.frameLocator('iframe[src*="apps/terminal/index.html"]');
+  const terminal = await openTerminal(page);
   const input = terminal.getByRole('textbox', { name: 'Command', exact: true });
   await input.fill('update'); await input.press('Enter');
   await expect(terminal.locator('#term')).toContainText('426 Upgrade Required. Run `update install` to install v9.9.9.');

@@ -4076,6 +4076,7 @@ bindings.clearInterval = (id) => {
   intervals.delete(id);
 };
 bindings.__random = (n) => crypto.getRandomValues(new Uint8Array(n));
+if (crypto.subtle) bindings.__subtle = crypto.subtle;
 bindings.console = Object.fromEntries(["log", "info", "warn", "error", "debug"].map((level) => [
   level,
   (...args) => console[level](...args.map((value) => value?.stack || value))
@@ -4087,7 +4088,8 @@ try {
       Object.defineProperty(globalThis, name, { get: () => __browser[name] });
     }
     globalThis.crypto = {
-      getRandomValues(array) { new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(__random(array.byteLength)); return array; }
+      getRandomValues(array) { new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(__random(array.byteLength)); return array; },
+      subtle: globalThis.__subtle,
     };
     globalThis.WORS_RUNTIME = Object.freeze({ engine: 'QuickJS', backend: 'WebAssembly' });
   `);

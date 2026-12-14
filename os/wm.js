@@ -199,7 +199,7 @@ async function login() {
 
 /* ---------------------------------------------------------------- desktop */
 
-let iconsEl, windowsEl, tasksEl, clockEl, menuEl, procTableEl, toastsEl, snapEl, netEl, battEl;
+let iconsEl, windowsEl, tasksEl, clockEl, menuEl, procTableEl, toastsEl, snapEl, netEl, battEl, trayEl, kernelTrayEl;
 let ctxEl = null;
 const wins = new Map();
 let zTop = 10;
@@ -223,7 +223,7 @@ async function desktop() {
   iconsEl = h('div', { class: 'wors-icons', role: 'list' });
   windowsEl = h('div', { class: 'wors-windows' });
   snapEl = h('div', { class: 'wors-snap-preview', hidden: true });
-  const desk = h('div', { id: 'wors-desktop', class: 'wors-desktop' }, iconsEl, windowsEl, snapEl);
+  const desk = h('div', { id: 'wors-desktop', class: 'wors-desktop' }, phoneHomeHeader(), iconsEl, windowsEl, snapEl);
   desk.addEventListener('pointerdown', (e) => {
     if (e.target === desk || e.target === iconsEl) { closeMenu(); document.querySelectorAll('.wors-icon.wors-selected').forEach((x) => x.classList.remove('wors-selected')); }
   });
@@ -251,20 +251,21 @@ async function desktop() {
   clockEl.addEventListener('click', () => toast(new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }), '', 'Today'));
   netEl = h('span', { class: 'wors-tray-net', title: '' });
   battEl = h('span', { class: 'wors-tray-battery', hidden: true });
-  const taskbar = h('div', { class: 'wors-taskbar', role: 'toolbar' }, startBtn, tasksEl,
-    h('div', { class: 'wors-tray' }, netEl, battEl, h('span', { class: 'wors-tray-kernel', title: `Kernel ${VERSION}, machine "${machine}"${HOST ? `, on ${hostLabel()}` : ''}` }, machine === 'main' ? '🧠' : '📦'), clockEl));
+  kernelTrayEl = h('span', { class: 'wors-tray-kernel', title: `Kernel ${VERSION}, machine "${machine}"${HOST ? `, on ${hostLabel()}` : ''}` }, machine === 'main' ? '🧠' : '📦');
+  trayEl = h('div', { class: 'wors-tray' }, netEl, battEl, kernelTrayEl, clockEl);
+  const taskbar = h('div', { class: 'wors-taskbar', role: 'toolbar' }, startBtn, tasksEl, trayEl);
   taskbar.addEventListener('contextmenu', (e) => { if (e.target === taskbar || e.target === tasksEl) { e.preventDefault(); taskbarMenu(e.clientX, e.clientY); } });
   menuEl = h('div', { class: 'wors-menu', role: 'menu', hidden: true });
   procTableEl = h('div', { id: 'wors-proctable', class: 'wors-proctable', 'aria-hidden': 'true' },
     h('div', { class: 'process', 'data-pid': '1', 'data-name': 'init' }, 'init'));
   toastsEl = h('div', { class: 'wors-toasts', 'aria-live': 'polite' });
-  document.body.append(desk, taskbar, menuEl, procTableEl, toastsEl);
+  document.body.append(desk, taskbar, ...phoneChrome(), menuEl, procTableEl, toastsEl);
   document.addEventListener('pointerdown', (e) => {
-    if (!menuEl.contains(e.target) && !startBtn.contains(e.target)) closeMenu();
+    if (!menuEl.contains(e.target) && !startBtn.contains(e.target) && !e.target.closest('.wors-phone-search')) closeMenu();
     if (ctxEl && !ctxEl.contains(e.target)) closeCtx();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeMenu(); closeCtx(); }
+    if (e.key === 'Escape') { closeMenu(); closeCtx(); closeRecents(); }
     const name = hotkeyName(e);
     if (name && hotkey(name)) e.preventDefault();
   });
@@ -277,7 +278,8 @@ async function desktop() {
   window.addEventListener('beforeunload', (e) => {
     if (!shuttingDown && !NESTED && !HOST && wins.size > 0) { e.preventDefault(); e.returnValue = ''; }
   });
-  window.addEventListener('resize', debounce(() => { for (const [, w] of wins) clampToScreen(w.el); }, 150));
+  window.addEventListener('resize', debounce(() => { if (!phone) for (const [, w] of wins) clampToScreen(w.el); }, 150));
+  watchPhoneMode();
 
   tick();
   schedule();
@@ -382,11 +384,45 @@ const FILE_ICONS = { dir: '📁', wapp: '🚀', txt: '📄', md: '📄', css: '�
 function iconButton({ glyph, label, title, dataApp, open, menu }) {
   const b = h('button', { class: 'wors-icon', type: 'button', role: 'listitem', 'data-app': dataApp, title },
     h('span', { class: 'wors-icon-glyph' }, glyph), h('span', { class: 'wors-icon-label' }, label));
-  b.addEventListener('click', () => { document.querySelectorAll('.wors-icon.wors-selected').forEach((x) => x.classList.remove('wors-selected')); b.classList.add('wors-selected'); });
-  b.addEventListener('dblclick', open);
-  b.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
-  b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); b.click(); contextMenu(e.clientX, e.clientY, menu()); });
+  let menuAt = 0; // when the long-press menu opened, so the tap that ends it doesn't also open the app
+  const showMenu = (x, y) => {
+    if (Date.now() - menuAt < 700) return;
+    menuAt = Date.now();
+    select();
+    contextMenu(x, y, menu());
+  };
+  const select = () => { document.querySelectorAll('.wors-icon.wors-selected').forEach((x) => x.classList.remove('wors-selected')); b.classList.add('wors-selected'); };
+  b.addEventListener('click', () => {
+    if (!phone) return select();
+    if (Date.now() - menuAt < 700) return;
+    open();
+  });
+  b.addEventListener('dblclick', () => { if (!phone) open(); });
+  b.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); open(); } });
+  b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); showMenu(e.clientX, e.clientY); });
+  longPress(b, (x, y) => showMenu(x, y));
   return b;
+}
+
+/** Calls fn(x, y) when a finger (or a patient mouse, in phone mode) stays put on el for half a second. */
+function longPress(el, fn) {
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || (e.pointerType === 'mouse' && !phone)) return;
+    const sx = e.clientX, sy = e.clientY;
+    const done = () => {
+      clearTimeout(timer);
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', done);
+      el.removeEventListener('pointercancel', done);
+      el.removeEventListener('pointerleave', done);
+    };
+    const move = (ev) => { if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 10) done(); };
+    const timer = setTimeout(() => { done(); fn(sx, sy); }, 500);
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', done);
+    el.addEventListener('pointercancel', done);
+    el.addEventListener('pointerleave', done);
+  });
 }
 
 function renderIcons() {
@@ -433,6 +469,11 @@ function renderIcons() {
 
 function launchApp(a, extra = {}) {
   closeMenu();
+  if (phone && !Object.keys(extra).length) {
+    // Phones don't open a second copy when you tap an icon; they take you back to the first.
+    const running = [...wins.values()].filter((w) => w.proc.name === a.name).sort((x, y) => (+y.el.style.zIndex || 0) - (+x.el.style.zIndex || 0))[0];
+    if (running) { phoneStack = [...phoneStack.filter((x) => x !== running.proc.pid), running.proc.pid]; return showApp(running.proc.pid); }
+  }
   if (wins.size >= cssMs('--max-processes', 64)) {
     toast('429 Too Many Requests: --max-processes reached. Edit /etc/kernel.css if you disagree.', 'wors-toast-error');
     return;
@@ -589,6 +630,211 @@ async function shutdown() {
     h('div', { class: 'wors-shutdown-text' }, HOST ? 'Shutting down…' : 'It is now safe to close your tab.'),
     HOST ? null : h('button', { class: 'wors-shutdown-button', type: 'button', onclick: () => location.reload() }, 'Turn on')));
   if (HOST) { await sleep(800); hostPower('poweroff'); }
+}
+
+
+/* ------------------------------------------------------------- phone mode */
+/*
+ * The same window manager, for a screen you hold in one hand: a status bar on
+ * top, a home screen of icons, one app at a time full screen, and Back, Home
+ * and Recents at the bottom. Windows are still windows (CSS makes them fill
+ * the screen and hides the ones you aren't looking at), so turning phone mode
+ * off gives you your desktop back exactly as it was.
+ *
+ * --phone-mode in /etc/kernel.css: auto | on | off. ?mobile=1 or ?mobile=0
+ * in the URL beats it, for this tab.
+ */
+
+const PHONE_QUERY = '(pointer: coarse) and (max-width: 700px), (pointer: coarse) and (max-height: 500px)';
+let phone = false;
+let phoneMq = null;
+let phoneStack = []; // pids, in the order you went into them: Back walks it
+let statusTitleEl, statusLeftEl, statusRightEl, recentsEl, homeClockEl, homeDateEl;
+
+const phoneTime = (d) => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+const phoneDate = (d) => `${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getDay()]}, ${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getMonth()]} ${d.getDate()}`;
+
+function phoneWanted() {
+  if (KIOSK) return false; // a bundled app's private WOrS is a window, not a phone
+  const p = (qs.get('mobile') || '').toLowerCase();
+  if (['1', 'on', 'true', 'yes'].includes(p)) return true;
+  if (['0', 'off', 'false', 'no'].includes(p)) return false;
+  const v = kernelVar('--phone-mode', 'auto').toLowerCase();
+  if (v === 'on') return true;
+  if (v === 'off') return false;
+  return !!(phoneMq && phoneMq.matches);
+}
+
+function watchPhoneMode() {
+  try {
+    phoneMq = matchMedia(PHONE_QUERY);
+    phoneMq.addEventListener('change', () => applyPhoneMode());
+  } catch { phoneMq = null; }
+  applyPhoneMode();
+}
+
+function applyPhoneMode() {
+  if (!trayEl) return;
+  const on = phoneWanted();
+  if (on === phone) return;
+  phone = on;
+  closeMenu(); closeCtx(); closeRecents();
+  document.body.classList.toggle('wors-phone', on);
+  if (on) {
+    statusLeftEl.append(clockEl);
+    statusRightEl.append(netEl, battEl);
+    const pid = focusedPid();
+    phoneStack = pid ? [pid] : [];
+    if (pid) restore(pid);
+  } else {
+    trayEl.append(netEl, battEl, kernelTrayEl, clockEl);
+    phoneStack = [];
+  }
+  phoneState();
+}
+
+function phoneHomeHeader() {
+  homeClockEl = h('div', { class: 'wors-phone-clock', 'aria-hidden': 'true' }, '--:--');
+  homeDateEl = h('div', { class: 'wors-phone-date' }, '');
+  const search = h('button', { class: 'wors-phone-search', type: 'button', 'aria-haspopup': 'menu' }, h('span', { 'aria-hidden': 'true' }, '🔎'), 'Search apps, files, the web…');
+  search.addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(); });
+  return h('div', { class: 'wors-phone-home' }, h('div', {}, homeClockEl, homeDateEl), search);
+}
+
+function phoneChrome() {
+  statusLeftEl = h('div', { class: 'wors-status-left' });
+  statusTitleEl = h('div', { class: 'wors-status-title' });
+  statusRightEl = h('div', { class: 'wors-status-right' });
+  const status = h('div', { class: 'wors-statusbar', role: 'status' }, statusLeftEl, statusTitleEl, statusRightEl);
+  const nav = (cls, label, fn) => {
+    const b = h('button', { class: `wors-nav-btn ${cls}`, type: 'button', 'aria-label': label, title: label }, h('span', { class: 'wors-nav-glyph', 'aria-hidden': 'true' }));
+    b.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+    return b;
+  };
+  const navbar = h('nav', { class: 'wors-navbar', 'aria-label': 'Navigation' },
+    nav('wors-nav-back', 'Back', phoneBack),
+    nav('wors-nav-home', 'Home', phoneHome),
+    nav('wors-nav-recents', 'Recents', () => (recentsEl.hidden ? openRecents() : closeRecents())));
+  recentsEl = h('div', { class: 'wors-recents', role: 'dialog', 'aria-label': 'Recent apps', hidden: true });
+  return [status, navbar, recentsEl];
+}
+
+/** The status bar names the app you're in; the home screen hides behind it. */
+function phoneState() {
+  if (!statusTitleEl) return;
+  const pid = phone ? focusedPid() : null;
+  const w = pid && wins.get(pid);
+  document.body.classList.toggle('wors-phone-app-open', !!w);
+  statusTitleEl.textContent = w ? (w.proc.title || w.proc.name) : '';
+}
+
+function showApp(pid) {
+  if (!wins.has(pid)) return;
+  closeRecents(); closeMenu(); closeCtx();
+  restore(pid);
+  focusWin(pid);
+}
+
+function phoneHome() {
+  closeRecents(); closeMenu(); closeCtx();
+  for (const [, o] of wins) { o.el.classList.remove('wors-focused'); o.task.classList.remove('wors-task-active'); }
+  phoneStack = [];
+  phoneState();
+}
+
+/** Back: shut whatever sheet is open, or leave this app for the one you came from. Leaving isn't quitting: it stays in Recents. */
+function phoneBack() {
+  if (ctxEl) return closeCtx();
+  if (!menuEl.hidden) return closeMenu();
+  if (!recentsEl.hidden) return closeRecents();
+  const pid = focusedPid();
+  if (!pid) return;
+  phoneStack = phoneStack.filter((x) => x !== pid);
+  phoneBackTo();
+}
+
+function phoneBackTo() {
+  while (phoneStack.length && !wins.has(phoneStack[phoneStack.length - 1])) phoneStack.pop();
+  if (phoneStack.length) showApp(phoneStack[phoneStack.length - 1]);
+  else phoneHome();
+}
+
+function closeRecents() {
+  if (!recentsEl || recentsEl.hidden) return;
+  recentsEl.hidden = true;
+  recentsEl.replaceChildren();
+}
+
+function openRecents() {
+  closeMenu(); closeCtx();
+  recentsEl.hidden = false;
+  renderRecents();
+}
+
+function renderRecents() {
+  const current = focusedPid();
+  const order = [...wins.values()].sort((a, b) => (+b.el.style.zIndex || 0) - (+a.el.style.zIndex || 0));
+  const list = h('div', { class: 'wors-recents-list', role: 'list' });
+  for (const w of order) list.append(recentCard(w, w.proc.pid === current));
+  const clear = h('button', { class: 'wors-recents-clear', type: 'button' }, 'Close all');
+  clear.addEventListener('click', () => { for (const pid of [...wins.keys()]) closeWin(pid); phoneHome(); });
+  recentsEl.replaceChildren(
+    h('div', { class: 'wors-recents-head' },
+      h('div', { class: 'wors-recents-heading' }, 'Recent apps'),
+      h('div', { class: 'wors-recents-hint' }, order.length ? `${order.length} running · swipe up to close` : '')),
+    order.length ? list : h('div', { class: 'wors-recents-empty' }, 'Nothing is running. This is the most efficient your phone will ever be.'),
+    order.length ? h('div', { class: 'wors-recents-foot' }, clear) : null);
+  const cur = list.querySelector('.wors-recent-current');
+  if (cur) cur.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+
+function recentCard(w, isCurrent) {
+  const pid = w.proc.pid;
+  const title = w.proc.title || w.proc.name;
+  const close = h('button', { class: 'wors-recent-close', type: 'button', 'aria-label': `Close ${title}`, title: `Close (SIGTERM to pid ${pid})` }, '×');
+  const open = h('button', { class: 'wors-recent-open', type: 'button', 'aria-label': `Open ${title}` },
+    h('span', { class: 'wors-recent-glyph', 'aria-hidden': 'true' }, w.proc.icon || '🗔'),
+    h('span', { class: 'wors-recent-meta' }, `pid ${pid}${w.proc.bundled ? ' · bundled WOrS, 2.4 GB' : ''}`));
+  const card = h('div', { class: 'wors-recent' + (isCurrent ? ' wors-recent-current' : ''), role: 'listitem', 'data-pid': pid },
+    h('div', { class: 'wors-recent-bar' }, h('span', { 'aria-hidden': 'true' }, w.proc.icon || '🗔'), h('span', { class: 'wors-recent-title' }, title), close), open);
+  const dismiss = () => {
+    card.classList.add('wors-recent-gone');
+    setTimeout(() => closeWin(pid), 180);
+  };
+  close.addEventListener('click', (e) => { e.stopPropagation(); dismiss(); });
+  let swiped = 0;
+  open.addEventListener('click', () => { if (Date.now() - swiped > 400) { phoneStack = [pid]; showApp(pid); } });
+  // Swipe a card up to close it, the way phones have taught everyone to.
+  card.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target === close) return;
+    const sx = e.clientX, sy = e.clientY;
+    let dragging = false, dy = 0;
+    const move = (ev) => {
+      dy = Math.min(0, ev.clientY - sy);
+      if (!dragging) {
+        if (Math.abs(ev.clientY - sy) < 10 || Math.abs(ev.clientY - sy) < Math.abs(ev.clientX - sx)) return;
+        dragging = true;
+        card.classList.add('wors-recent-dragging');
+        try { card.setPointerCapture(ev.pointerId); } catch { /* */ }
+      }
+      card.style.transform = `translateY(${dy}px)`;
+      card.style.opacity = String(Math.max(0.2, 1 + dy / 300));
+    };
+    const up = () => {
+      card.removeEventListener('pointermove', move);
+      card.removeEventListener('pointerup', up);
+      card.removeEventListener('pointercancel', up);
+      if (!dragging) return;
+      swiped = Date.now();
+      card.classList.remove('wors-recent-dragging');
+      if (dy < -90) dismiss();
+      else { card.style.transform = ''; card.style.opacity = ''; }
+    };
+    card.addEventListener('pointermove', move);
+    card.addEventListener('pointerup', up);
+    card.addEventListener('pointercancel', up);
+  });
+  return card;
 }
 
 /* ----------------------------------------------------------------- hotkeys */
@@ -748,6 +994,7 @@ function openWindow(p) {
   makeDraggable(w, titlebar);
   makeResizable(w, resize);
   if (KIOSK || (p.args && p.args.maximized)) el.classList.add('wors-maximized');
+  if (phone) { closeRecents(); closeMenu(); closeCtx(); phoneStack = [...phoneStack.filter((x) => x !== p.pid), p.pid]; }
   focusWin(p.pid);
   saveSession();
 }
@@ -759,6 +1006,7 @@ function focusWin(pid) {
   w.el.classList.add('wors-focused');
   w.task.classList.add('wors-task-active');
   w.el.style.zIndex = ++zTop;
+  if (phone) { if (w.minimized) restore(pid); phoneState(); }
 }
 function minimize(pid) { const w = wins.get(pid); if (!w) return; w.minimized = true; w.el.classList.add('wors-minimized'); w.el.classList.remove('wors-focused'); w.task.classList.remove('wors-task-active'); }
 function restore(pid) { const w = wins.get(pid); if (!w) return; w.minimized = false; w.el.classList.remove('wors-minimized'); }
@@ -774,11 +1022,18 @@ function closeWin(pid) { proc.kill(pid).catch(() => removeWindow(pid)); }
 function removeWindow(pid) {
   const w = wins.get(pid);
   if (!w) return;
+  const wasFront = w.el.classList.contains('wors-focused');
   w.el.classList.add('wors-closing');
   w.task.remove();
   w.procEl.remove();
   wins.delete(pid);
   setTimeout(() => w.el.remove(), 160);
+  phoneStack = phoneStack.filter((x) => x !== pid);
+  if (phone) {
+    if (wasFront) phoneBackTo();
+    if (recentsEl && !recentsEl.hidden) renderRecents();
+    phoneState();
+  }
   saveSession();
 }
 
@@ -889,9 +1144,13 @@ function makeResizable(w, handle) {
 /* --------------------------------------------------------------- session */
 
 function sessionData() {
+  // In phone mode every window measures as the whole screen, so save the desktop geometry it will go back to.
+  const geom = (el) => (phone
+    ? { left: parseFloat(el.style.left) || 0, top: parseFloat(el.style.top) || 0, width: parseFloat(el.style.width) || 820, height: parseFloat(el.style.height) || 540 }
+    : { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight });
   return [...wins.values()].sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0)).map((w) => ({
     name: w.proc.name, title: w.proc.title, icon: w.proc.icon, entry: w.proc.entry, bundled: !!w.proc.bundled,
-    args: { ...(w.proc.args || {}), geom: { left: w.el.offsetLeft, top: w.el.offsetTop, width: w.el.offsetWidth, height: w.el.offsetHeight }, maximized: w.el.classList.contains('wors-maximized') },
+    args: { ...(w.proc.args || {}), geom: geom(w.el), maximized: w.el.classList.contains('wors-maximized') },
   })).filter((s) => s.name !== 'Notepad' || (s.args && s.args.path));
 }
 async function saveSessionNow() {
@@ -928,6 +1187,7 @@ function onKernelMessage(msg) {
           w.titleText.textContent = msg.proc.title;
           w.task.querySelector('.wors-task-label').textContent = msg.proc.title;
           w.task.title = msg.proc.title;
+          if (phone) phoneState();
         }
       }
       break;
@@ -938,7 +1198,7 @@ function onKernelMessage(msg) {
       if (paths.some((p) => p === '/apps' || /^\/apps\/[^/]+\.wapp$/.test(p) || p === '/')) refreshApps();
       if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + '/') || DESKTOP_DIR.startsWith(p + '/'))) refreshDesktopFiles();
       if (paths.includes('/etc/user.css')) loadCss('wors-user-css', '/etc/user.css');
-      if (paths.includes('/etc/kernel.css')) loadCss('wors-kernel-css', '/etc/kernel.css');
+      if (paths.includes('/etc/kernel.css')) loadCss('wors-kernel-css', '/etc/kernel.css').then(applyPhoneMode);
       if (paths.some((p) => p.startsWith('/home/user'))) fileIndex = null;
       break;
     }
@@ -976,8 +1236,15 @@ async function tick() {
   try {
     const r = await req('GET', 'sys/time');
     const j = await r.json();
-    clockEl.textContent = new Date(j.now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const now = new Date(j.now);
+    // A phone status bar has room for hours and minutes, not for seconds and AM/PM (QuickJS ignores toLocaleTimeString's options).
+    clockEl.textContent = phone ? phoneTime(now) : now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     clockEl.title = `GET /sys/time -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`;
+    if (phone && homeClockEl) {
+      if (homeClockEl.textContent !== clockEl.textContent) homeClockEl.textContent = clockEl.textContent;
+      const d = phoneDate(now);
+      if (homeDateEl.textContent !== d) homeDateEl.textContent = d;
+    }
   } catch {
     clockEl.textContent = '--:--';
     clockEl.title = 'The time API is down, so time has stopped.';
@@ -1014,7 +1281,7 @@ Press any key to reboot.`;
   }, 600);
 }
 
-window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu };
+window.wors = { wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu, phone: () => phone, home: () => phoneHome(), recents: () => openRecents() };
 if (typeof __publish === 'function') __publish(window.wors);
 
 boot().catch((e) => {

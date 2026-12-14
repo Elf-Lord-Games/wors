@@ -227,7 +227,7 @@ const startAssistant = (page) => page.evaluate(() => fetch('sys/proc', { method:
 test('ELIZA mode works with no network, no account and no model', async ({ page, context }) => {
   test.setTimeout(90000);
   const outside = [];
-  context.on('request', (r) => { if (!/^(http:\/\/127\.0\.0\.1:8000\/|data:|blob:)/.test(r.url())) outside.push(r.url()); });
+  context.on('request', (r) => { if (!r.url().startsWith(`http://127.0.0.1:${process.env.WORS_TEST_PORT || 8000}/`) && !/^(data|blob):/.test(r.url())) outside.push(r.url()); });
   await bootToDesktop(page);
   await startAssistant(page);
   const assistant = page.frameLocator('iframe[src*="apps/assistant/index.html"]');

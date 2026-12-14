@@ -30,6 +30,19 @@ body[data-app="code"] {
 .code-tree-item[data-change="A"] .badge { color: var(--wors-ok); }
 .code-tree-item.active .badge { color: inherit; }
 
+/* Phone width: the file tree goes on top, so the editor gets the whole width. */
+@media (max-width: 600px) {
+  .code-toolbar .code-path { flex-basis: 100%; }
+  .code-main { flex-direction: column; }
+  .code-tree { width: auto; max-height: 32%; flex: none; border-right: 0; border-bottom: 1px solid var(--wors-border); }
+}
+@media (max-width: 700px) and (pointer: coarse) {
+  .code-tree-item { padding: 8px 12px; font-size: 14px; }
+  /* Inputs under 16px make phones zoom in; both layers have to change together or the colours drift off the text. */
+  body[data-app="code"] { --wors-code-font: 16px/1.5 var(--wors-mono); }
+  .code-hl, .code-input, .code-gutter { font: var(--wors-code-font) !important; }
+}
+
 .code-editor { flex: 1; display: flex; min-width: 0; background: var(--wors-code-bg); }
 .code-gutter { margin: 0; padding: 10px 8px 10px 12px; text-align: right; color: var(--wors-code-gutter); font: var(--wors-code-font); overflow: hidden; user-select: none; min-width: 3.5ch; border-right: 1px solid var(--wors-border); }
 .code-stack { position: relative; flex: 1; min-width: 0; }

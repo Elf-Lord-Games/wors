@@ -1,9 +1,12 @@
 import { defineConfig } from '@playwright/test';
+// WORS_TEST_PORT moves both test servers (PORT and PORT+1), so two checkouts can test at once.
+const port = Number(process.env.WORS_TEST_PORT || 8000);
+process.env.WORS_TEST_PORT = String(port);
 export default defineConfig({
   testDir: './tests/browser', timeout: 60000, workers: 1,
-  use: { baseURL: 'http://127.0.0.1:8000', browserName: 'chromium', channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true },
+  use: { baseURL: `http://127.0.0.1:${port}`, browserName: 'chromium', channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true },
   webServer: [
-    { command: 'node scripts/serve.mjs', url: 'http://127.0.0.1:8000', reuseExistingServer: true },
-    { command: 'node scripts/serve.mjs', env: { PORT: '8001', WORS_BASE_PATH: '/wors' }, url: 'http://127.0.0.1:8001/wors/', reuseExistingServer: true },
+    { command: 'node scripts/serve.mjs', env: { PORT: String(port) }, url: `http://127.0.0.1:${port}`, reuseExistingServer: true },
+    { command: 'node scripts/serve.mjs', env: { PORT: String(port + 1), WORS_BASE_PATH: '/wors' }, url: `http://127.0.0.1:${port + 1}/wors/`, reuseExistingServer: true },
   ],
 });

@@ -38,6 +38,8 @@
     .section { padding: 0 18px; margin-top: 6px; }
     .own { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 18px 22px; }
     .own input { flex: 1; min-width: 200px; }
+    .npm-hint { padding: 0 18px; margin: 0 0 8px; font-size: 12.5px; color: var(--wors-muted); max-width: 720px; }
+    .npm-hint code { font-size: 12px; }
   </style>
 </head>
 <body>
@@ -66,6 +68,17 @@
       </div>
       <div class="filters" id="filters"></div>
       <div class="grid" id="grid"></div>
+    </div>
+    <div id="npmSection">
+      <div class="section-head">
+        <h2>📦 From npm</h2>
+        <p class="npm-hint">Web apps on the npm registry. Hardly any were made for WOrS (keyword <code>wors-app</code>), so WOrS looks inside packages for a built web page it can run, whoever it was built for. <b>Checked</b> ones have been tried in WOrS; the rest probably work. Installing is <code>npm install</code>: it lands in /node_modules and on your desktop. Publish your own: see docs/npm.md.</p>
+      </div>
+      <div class="own npm-search">
+        <input id="npmQ" type="search" placeholder="Search npm for apps: a game, an editor… (blank for the checked list)" aria-label="Search npm">
+        <button id="npmGo">Find apps</button>
+      </div>
+      <div class="grid" id="npmGrid"></div>
     </div>
     <h3 class="section">Install any other web app</h3>
     <div class="own">
@@ -158,6 +171,50 @@
       $('ownUrl').value = $('ownName').value = '';
     };
     $('ownFiles').onclick = () => W.run('files', { path: '/home/user/Downloads' });
+
+    async function npmSearch({ quiet = false } = {}) {
+      const words = $('npmQ').value.trim();
+      if (!quiet) $('status').textContent = 'Asking the npm registry…';
+      let hits;
+      const progress = (n, of) => { if (!quiet) $('status').textContent = `Looking inside ${n} of ${of} packages for a web page…`; };
+      try { hits = await W.npm.discover(words, { onProgress: progress }); }
+      catch (e) { $('status').textContent = `npm: ${e.status || ''} ${e.statusText || ''} ${e.message}`; return; }
+      const mine = new Map((await W.npm.ls()).map((p) => [p.name, p]));
+      $('npmGrid').replaceChildren(...hits.map((h) => {
+        const card = document.createElement('div');
+        card.className = 'card npm-card';
+        card.dataset.package = h.name;
+        card.innerHTML = `<div class="ico"></div><div class="body"><div class="cat"></div><h3></h3><p></p><div class="actions"></div></div>`;
+        card.querySelector('.ico').textContent = h.icon || '📦';
+        card.querySelector('.cat').textContent = { wors: 'npm · made for WOrS', checked: 'npm · checked in WOrS', page: `npm · has a web page (${h.entry})` }[h.why];
+        card.querySelector('h3').textContent = h.title ? `${h.title} (${h.name})` : `${h.name}@${h.version}`;
+        card.querySelector('p').textContent = h.description;
+        const actions = card.querySelector('.actions');
+        const btn = (label, cls, fn) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = fn; actions.append(b); return b; };
+        const have = mine.get(h.name);
+        if (have && have.app) {
+          btn('Open', 'primary', () => W.launch(have.app));
+          btn('Uninstall', 'danger', async () => { await W.npm.uninstall([h.name]); $('status').textContent = `npm uninstall ${h.name}: done.`; npmSearch({ quiet: true }); });
+        } else {
+          btn('Install', 'primary', async (e) => {
+            e.target.disabled = true;
+            $('status').textContent = `npm install ${h.name}…`;
+            try {
+              const { packages, added } = await W.npm.install([h.name], { log: (l) => { $('status').textContent = l; } });
+              const p = packages[0];
+              $('status').textContent = p.app ? `Installed ${h.name}@${p.version} (${added.length} package${added.length === 1 ? '' : 's'}). It's on your desktop.`
+                : `Installed ${h.name}@${p.version}, but it's a library, not an app: import it from /node_modules/${h.name}.`;
+            } catch (err) { $('status').textContent = `npm: ${err.status || ''} ${err.statusText || ''} ${err.message}`; }
+            npmSearch({ quiet: true });
+          });
+        }
+        return card;
+      }));
+      if (!hits.length) $('npmGrid').innerHTML = '<p class="muted" style="padding:0 18px">No package in the results ships a web page WOrS can run. Try other words, or publish one: docs/npm.md.</p>';
+      if (!quiet) $('status').textContent = `${hits.length} app${hits.length === 1 ? '' : 's'} on npm.`;
+    }
+    $('npmGo').onclick = () => npmSearch();
+    $('npmQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') npmSearch(); });
     // Only .wapp files matter here, not every file an install writes into /apps/<name>/.
     W.on((m) => { if (m.type === 'fs-change' && m.machine === W.machine && [m.path, m.to].some((p) => /^\/apps(\/[^/]+\.wapp)?$/.test(p || ''))) loadInstalled().then(render); });
     await loadInstalled();
