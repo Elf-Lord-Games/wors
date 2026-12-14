@@ -21,6 +21,12 @@ export declare const TEXT_EXT: RegExp;
 export declare const IMAGE_EXT: RegExp;
 export declare const CODE_EXT: RegExp;
 export declare const MEDIA_EXT: RegExp;
+/** Documents Writer opens: .docx, .odt. */
+export declare const DOC_EXT: RegExp;
+/** Spreadsheets Sheets opens: .xlsx, .xls, .ods, .csv, .tsv. */
+export declare const SHEET_EXT: RegExp;
+/** Presentations Slides opens: .pptx, .wslides. */
+export declare const SLIDE_EXT: RegExp;
 
 export interface SysResponse {
   status: number;
@@ -81,7 +87,8 @@ export declare const proc: {
   update(pid: number, patch: Partial<Pick<Process, 'title'>> & Record<string, unknown>): Promise<Process>;
 };
 
-export type SystemApp = 'terminal' | 'files' | 'notepad' | 'code' | 'browser' | 'taskmgr' | 'settings' | 'photos' | 'media' | 'store' | 'assistant';
+export type SystemApp = 'terminal' | 'files' | 'notepad' | 'code' | 'browser' | 'taskmgr' | 'settings' | 'photos' | 'media' | 'store' | 'assistant'
+  | 'calendar' | 'clock' | 'weather' | 'contacts' | 'writer' | 'sheets' | 'slides';
 
 export declare function setTitle(title: string): Promise<void>;
 export declare function exit(): Promise<void>;
@@ -127,6 +134,6 @@ declare const WOrS: {
   installFiles: typeof installFiles; installUrl: typeof installUrl; SysError: typeof SysError; enc: typeof enc; notify: typeof notify;
   trash: typeof trash; restoreFromTrash: typeof restoreFromTrash; emptyTrash: typeof emptyTrash; TRASH: typeof TRASH;
   walk: typeof walk; download: typeof download; hotkeyName: typeof hotkeyName;
-  IMAGE_EXT: RegExp; MEDIA_EXT: RegExp; CODE_EXT: RegExp; update: typeof update; ask: typeof ask;
+  IMAGE_EXT: RegExp; MEDIA_EXT: RegExp; CODE_EXT: RegExp; DOC_EXT: RegExp; SHEET_EXT: RegExp; SLIDE_EXT: RegExp; update: typeof update; ask: typeof ask;
 };
 export default WOrS;

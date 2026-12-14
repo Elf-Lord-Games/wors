@@ -27,6 +27,6 @@ test('Files asks for a folder name without prompt()', async ({ page, context }) 
   await files.locator('.wors-ask-input').fill('Made without prompt');
   await files.locator('.wors-ask-input').press('Enter');
   await expect(files.locator('dialog.wors-ask')).toHaveCount(0);
-  const status = await page.evaluate(() => fetch('fs/home/user/Documents/Made%20without%20prompt/').then((r) => r.status));
-  expect(status).toBe(200);
+  // The dialog closes before Files sends the MKCOL, so wait for the folder rather than racing it.
+  await expect.poll(() => page.evaluate(() => fetch('fs/home/user/Documents/Made%20without%20prompt/').then((r) => r.status))).toBe(200);
 });

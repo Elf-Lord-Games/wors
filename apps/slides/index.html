@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Slides</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <link rel="stylesheet" href="../office/office.css">
+  <style>
+    .main { flex: 1; display: flex; min-height: 0; }
+    .rail { width: 190px; flex: none; overflow: auto; padding: 10px 10px 20px; border-right: 1px solid var(--wors-border); background: var(--wors-surface); display: flex; flex-direction: column; gap: 10px; }
+    .thumb { position: relative; display: flex; gap: 6px; align-items: flex-start; cursor: pointer; border: 0; background: none; padding: 0; text-align: left; color: var(--wors-muted); font-size: 11px; }
+    .thumb .n { width: 14px; text-align: right; padding-top: 2px; }
+    .thumb .frame { position: relative; width: 150px; height: 84.375px; overflow: hidden; border-radius: 4px; border: 2px solid transparent; box-shadow: 0 1px 4px rgba(0,0,0,.4); flex: none; }
+    .thumb.cur .frame { border-color: var(--wors-accent); }
+    .thumb .frame .slide { transform: scale(.15625); transform-origin: 0 0; pointer-events: none; }
+    .work { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .stage { flex: 1; position: relative; overflow: hidden; background: color-mix(in srgb, var(--wors-surface) 80%, #000); outline: none; }
+    .stage .holder { position: absolute; left: 50%; top: 50%; width: 960px; height: 540px; transform-origin: 0 0; box-shadow: 0 4px 24px rgba(0,0,0,.45); }
+    .slide { position: relative; width: 960px; height: 540px; overflow: hidden; font-size: 24px; line-height: 1.2; }
+    .slide .el { position: absolute; box-sizing: border-box; overflow: hidden; overflow-wrap: break-word; }
+    .slide .el-text { padding: 4px; white-space: normal; }
+    .slide .el-text ul, .slide .el-text ol { margin: 0; padding-left: 1.2em; }
+    .slide .el-text li { margin: .15em 0; }
+    .slide .el-text p { margin: 0; }
+    .slide .el-image img { width: 100%; height: 100%; object-fit: fill; display: block; }
+    .stage .el { cursor: move; }
+    .stage .el:hover { outline: 1px dashed color-mix(in srgb, var(--wors-accent) 70%, transparent); }
+    .stage .el.sel { outline: 2px solid var(--wors-accent); overflow: visible; }
+    .stage .el[contenteditable] { cursor: text; outline: 2px solid var(--wors-accent); user-select: text; }
+    .stage .handle { position: absolute; right: -7px; bottom: -7px; width: 14px; height: 14px; border-radius: 3px; background: var(--wors-accent); border: 2px solid #fff; cursor: nwse-resize; z-index: 5; }
+    .notes { flex: none; height: 84px; resize: vertical; margin: 0; border-radius: 0 !important; border: 0 !important; border-top: 1px solid var(--wors-border) !important; padding: 8px 12px !important; }
+    #theme { width: 100px; } #size { width: 64px; }
+    /* The slide show: the whole window (or screen), black around the slide. */
+    .show { position: fixed; inset: 0; z-index: 1000; background: #000; display: grid; place-items: center; cursor: none; touch-action: manipulation; }
+    .show .holder { position: absolute; left: 50%; top: 50%; width: 960px; height: 540px; transform-origin: 0 0; }
+    .show .count { position: absolute; right: 14px; bottom: 10px; color: rgba(255,255,255,.45); font: 12px var(--wors-font); }
+    .show .end { color: #bbb; font: 16px var(--wors-font); }
+    .show:hover { cursor: default; }
+    .print-only { display: none; }
+    @media (max-width: 700px) {
+      .main { flex-direction: column-reverse; }
+      .rail { width: auto; height: 92px; flex-direction: row; border-right: 0; border-top: 1px solid var(--wors-border); padding: 6px; overflow-x: auto; overflow-y: hidden; }
+      .thumb .frame { width: 128px; height: 72px; } .thumb .frame .slide { transform: scale(.13333); }
+      .notes { height: 56px; }
+    }
+    @media print {
+      @page { size: landscape; margin: 0.6cm; }
+      .main, .notes { display: none !important; }
+      .print-only { display: block; }
+      .print-page { break-after: page; page-break-after: always; width: 960px; height: 540px; overflow: hidden; }
+      .print-page .slide { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar office-bar" role="toolbar" aria-label="Presentation">
+    <button id="new" title="New presentation">New</button>
+    <button id="open" title="Open (Ctrl+O)">Open…</button>
+    <button id="save" title="Save (Ctrl+S)">Save</button>
+    <button id="saveas" title="Save as (Ctrl+Shift+S)">Save as…</button>
+    <button id="export" title="Export as a PowerPoint file (.pptx)">Export .pptx</button>
+    <button id="print" title="Print the slides, or save them as PDF (Ctrl+P)">Print / PDF</button>
+    <span class="sep"></span>
+    <button id="present" class="primary" title="Present from this slide (F5)">▶ Present</button>
+    <span class="sep"></span>
+    <select id="layout" aria-label="New slide" title="Add a slide">
+      <option value="">+ Slide</option><option value="content">Title and content</option><option value="title">Title slide</option><option value="blank">Blank</option>
+    </select>
+    <button id="dup" title="Duplicate this slide" aria-label="Duplicate slide">⧉</button>
+    <button id="up" title="Move this slide up" aria-label="Move slide up">↑</button>
+    <button id="down" title="Move this slide down" aria-label="Move slide down">↓</button>
+    <button id="delSlide" title="Delete this slide" aria-label="Delete slide">🗑</button>
+    <span class="sep"></span>
+    <button id="addText" title="Text box" aria-label="Add a text box">T+</button>
+    <button id="addImage" title="Picture" aria-label="Add a picture">🖼️</button>
+    <button id="addRect" title="Rectangle" aria-label="Add a rectangle">▭</button>
+    <button id="addEllipse" title="Ellipse" aria-label="Add an ellipse">◯</button>
+    <span class="sep"></span>
+    <select id="theme" aria-label="Theme" title="Theme"></select>
+    <label class="label" title="Slide background">Bg <input type="color" id="bg" aria-label="Slide background"></label>
+    <span class="sep"></span>
+    <select id="size" aria-label="Text size" title="Text size">
+      <option value="">Size</option><option>12</option><option>14</option><option>16</option><option>18</option><option>20</option><option>24</option><option>28</option><option>32</option><option>36</option><option>44</option><option>54</option><option>66</option><option>80</option>
+    </select>
+    <button id="bold" title="Bold" aria-label="Bold"><b>B</b></button>
+    <button id="italic" title="Italic" aria-label="Italic"><i>I</i></button>
+    <button id="underline" title="Underline" aria-label="Underline"><u>U</u></button>
+    <button id="bullets" title="Bulleted list" aria-label="Bulleted list">•≡</button>
+    <button id="alignL" title="Align left" aria-label="Align left">⬅</button>
+    <button id="alignC" title="Center" aria-label="Center">↔</button>
+    <button id="alignR" title="Align right" aria-label="Align right">➡</button>
+    <label class="label" title="Text colour">A <input type="color" id="color" aria-label="Text colour"></label>
+    <label class="label" title="Shape fill">Fill <input type="color" id="fill" aria-label="Shape fill"></label>
+    <button id="front" title="Bring to front" aria-label="Bring to front">⤒</button>
+    <button id="back" title="Send to back" aria-label="Send to back">⤓</button>
+    <button id="delEl" title="Delete the selected item (Delete)" aria-label="Delete item">✕</button>
+  </div>
+  <div class="main">
+    <nav class="rail" id="rail" aria-label="Slides"></nav>
+    <div class="work">
+      <div class="stage" id="stage" tabindex="0" aria-label="Slide"><div class="holder" id="holder"></div></div>
+      <textarea id="notes" class="notes" placeholder="Speaker notes" aria-label="Speaker notes"></textarea>
+    </div>
+  </div>
+  <div class="statusbar"><span id="status">Ready.</span> <span class="muted">·</span> <span id="file" class="muted"></span></div>
+  <div id="show" class="show" hidden role="dialog" aria-label="Slide show"><div class="holder" id="showHolder"></div><div class="count" id="showCount"></div></div>
+  <div id="printArea" class="print-only"></div>
+  <script type="application/wors" src="../../runtime/dist/apps-slides-0.js" data-source="slides.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

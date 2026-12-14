@@ -672,7 +672,10 @@ var SYSTEM = {
   calendar: { name: "Calendar", icon: "\u{1F4C5}", entry: "apps/calendar/index.html" },
   clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
   weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
-  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" }
+  contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" },
+  writer: { name: "Writer", icon: "\u{1F4D8}", entry: "apps/writer/index.html" },
+  sheets: { name: "Sheets", icon: "\u{1F4D7}", entry: "apps/sheets/index.html" },
+  slides: { name: "Slides", icon: "\u{1F4D9}", entry: "apps/slides/index.html" }
 };
 function run(app, a = {}) {
   const s = SYSTEM[app];
@@ -681,6 +684,9 @@ function run(app, a = {}) {
 }
 var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
 var CODE_EXT = /\.(js|mjs|cjs|ts|css|json|wapp|html?|svg|xml|py|sh|ya?ml|toml|diff|patch)$|(^|\/)(Makefile|Dockerfile|\.gitignore|\.gitattributes)$/i;
+var DOC_EXT = /\.(docx|odt)$/i;
+var SHEET_EXT = /\.(xlsx|xlsm|xls|ods|csv|tsv)$/i;
+var SLIDE_EXT = /\.(pptx|wslides)$/i;
 var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
@@ -690,6 +696,9 @@ function handlersFor(p) {
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
   if (/\.ics$/i.test(p)) list.push(["Calendar", () => run("calendar", { path: p })]);
   if (/\.vcf$/i.test(p)) list.push(["Contacts", () => run("contacts", { path: p })]);
+  if (DOC_EXT.test(p)) list.push(["Writer", () => run("writer", { path: p })]);
+  if (SHEET_EXT.test(p)) list.push(["Sheets", () => run("sheets", { path: p })]);
+  if (SLIDE_EXT.test(p)) list.push(["Slides", () => run("slides", { path: p })]);
   if (/\.zip$/i.test(p)) list.push(["Files (extract)", () => run("files", { path: p.slice(0, p.lastIndexOf("/")) || "/", extract: p })]);
   if (/\.(html?|pdf)$/i.test(p)) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (CODE_EXT.test(p)) list.push(["Code", () => run("code", { path: p })]);
@@ -697,6 +706,7 @@ function handlersFor(p) {
   if (!list.some(([n]) => n === "Browser")) list.push(["Browser", () => run("browser", { url: fs.url(p) })]);
   if (!list.some(([n]) => n === "Notepad")) list.push(["Notepad", () => run("notepad", { path: p })]);
   if (TEXT_EXT.test(p) && !list.some(([n]) => n === "Code")) list.push(["Code", () => run("code", { path: p })]);
+  if (/\.(html?|md|markdown|txt)$/i.test(p)) list.push(["Writer", () => run("writer", { path: p })]);
   return list;
 }
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
@@ -1072,6 +1082,9 @@ var WOrS = {
   IMAGE_EXT,
   MEDIA_EXT,
   CODE_EXT,
+  DOC_EXT,
+  SHEET_EXT,
+  SLIDE_EXT,
   update,
   ask,
   npm
@@ -1129,7 +1142,7 @@ var INSTALLABLE = [
     category: "Office",
     license: "MIT",
     size: "10.6 MB",
-    desc: "An Excel-like spreadsheet: formulas, charts, pivot tables, conditional formatting. Opens on a demo workbook; your edits stay in its local cache.",
+    desc: "An Excel-like spreadsheet: formulas, charts, pivot tables, conditional formatting. Opens on a demo workbook; your edits stay in its local cache. (For .xlsx, .ods and .csv files in your filesystem, use the built-in Sheets.)",
     install: { npm: "luckysheet", version: "2.1.13", path: "dist" }
   },
   {
