@@ -10,6 +10,9 @@ async function signIn(page) {
   await page.getByRole('button', { name: /sign in/i }).click();
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(page.locator('#wors-desktop')).toBeVisible({ timeout: 30000 });
+  // First boot opens the README a moment later (much more than a moment on a slow CI runner): wait for it,
+  // or it lands on top of the app under test and takes its clicks.
+  await expect(page.locator('.wors-window[data-app="notepad"]')).toBeVisible({ timeout: 60000 });
 }
 
 /** Alt+T, type a command, Enter; returns the frame of the app whose URL contains `app`. */

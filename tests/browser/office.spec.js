@@ -5,6 +5,12 @@ import { test, expect } from '@playwright/test';
 // opens it again (from Files, by double-clicking, for the .docx).
 
 test.beforeEach(() => test.setTimeout(180000));
+// A click that can't happen fails with what blocked it, instead of waiting out the test.
+test.use({ actionTimeout: 30000 });
+// WORS_CPU_THROTTLE=6 makes this machine about as slow as a CI runner.
+test.beforeEach(async ({ page }) => {
+  if (process.env.WORS_CPU_THROTTLE) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: +process.env.WORS_CPU_THROTTLE });
+});
 
 async function signIn(page) {
   await page.goto('/');
