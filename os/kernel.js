@@ -17,6 +17,7 @@
  *   fs/<path>            the filesystem       GET HEAD PUT DELETE MKCOL MOVE COPY
  *   sys/<call>           kernel syscalls      boot, proc, time, uname, meminfo, dmesg, ...
  *   dev/<device>         devices              null, zero, random, urandom
+ *   node_modules/<pkg>   302 to the file `import 'pkg'` means, from /node_modules (npm install)
  *   vm/<machine>/...     the same, for another machine (every bundled app gets one)
  *   hack/<name>/...      a dev machine: a copy of WOrS's source in the filesystem, booted
  *                        with its own (edited) kernel. See docs/self-hosting.md.
@@ -1014,6 +1015,261 @@ async function handleHack(event, url, name, rest) {
   return res;
 }
 
+/* ----------------------------------------------------------- node_modules */
+
+// GET node_modules/<pkg>[/<subpath>] answers what `import x from '<pkg>/<subpath>'`
+// means, from /node_modules (npm install puts packages there). WOrS is a
+// browser: it reads the "browser" and "import" conditions first.
+//   - An ES module: a redirect to its file, so its own relative imports
+//     resolve next to it.
+//   - CommonJS (most of npm, still): the browser can't run that, so the kernel
+//     does what Node does. It wraps each file in a function with require,
+//     module and exports, bundles everything the entry requires, and finds the
+//     export names by reading the source. The result is an ES module.
+//   - JSON: export default the data.
+// node_modules/<a>/node_modules/<b> is <b> as <a> sees it (a nested install),
+// and node_modules/<pkg>/%23name is the package's own "#name" import.
+const IMPORT_CONDITIONS = ['browser', 'import', 'module', 'default'];
+const REQUIRE_CONDITIONS = ['browser', 'require', 'default'];
+function pickExport(target, conds = IMPORT_CONDITIONS) {
+  if (typeof target === 'string') return target;
+  if (Array.isArray(target)) { for (const t of target) { const p = pickExport(t, conds); if (p) return p; } return null; }
+  if (!target || typeof target !== 'object') return null;
+  for (const c of conds) if (c in target) { const p = pickExport(target[c], conds); if (p) return p; }
+  return null;
+}
+function matchMap(map, key, conds) {
+  const found = key in map ? pickExport(map[key], conds) : null;
+  if (found) return found;
+  for (const [k, v] of Object.entries(map)) {
+    const star = k.indexOf('*');
+    if (star < 0) continue;
+    const before = k.slice(0, star), after = k.slice(star + 1);
+    if (key.length >= k.length - 1 && key.startsWith(before) && key.endsWith(after)) {
+      const t = pickExport(v, conds);
+      if (t) return t.split('*').join(key.slice(before.length, key.length - after.length));
+    }
+  }
+  return null;
+}
+function packageEntry(pkg, sub, conds = IMPORT_CONDITIONS) {
+  if (sub && sub.startsWith('#')) {
+    const t = pkg.imports ? matchMap(pkg.imports, sub, conds) : null;
+    return t && t.startsWith('./') ? t.slice(2) : null; // a bare target (another package) isn't handled
+  }
+  const key = sub ? './' + sub : '.';
+  let exp = pkg.exports;
+  if (exp !== undefined && exp !== null) {
+    if (typeof exp === 'string' || Array.isArray(exp) || !Object.keys(exp).some((k) => k.startsWith('.'))) exp = { '.': exp };
+    const found = matchMap(exp, key, conds);
+    if (found) return found.replace(/^\.\//, '');
+    if (sub) return null; // not exported: the package said no
+  }
+  if (sub) return sub;
+  const first = conds === REQUIRE_CONDITIONS ? '' : pkg.module;
+  return String(first || (typeof pkg.browser === 'string' ? pkg.browser : '') || pkg.main || 'index.js').replace(/^\.\//, '');
+}
+
+const nmFile = async (m, p) => { const f = await idbGet('files', fkey(m, p)); return f && f.type === 'file' ? f : null; };
+async function nmJson(m, p) { const f = await nmFile(m, p); if (!f) return null; try { return JSON.parse(await f.data.text()); } catch { return null; } }
+const NM_GUESSES = ['', '.js', '.mjs', '.cjs', '.json', '/index.js', '/index.mjs', '/index.cjs', '/index.json'];
+/** The first of p, p.js, p.json, p/index.js... that is a file, else null. */
+async function nmProbe(m, p, guesses = NM_GUESSES) {
+  for (const g of guesses) { const f = norm(p + g); if (await nmFile(m, f)) return f; }
+  const pkg = await nmJson(m, norm(p + '/package.json'));
+  const main = pkg && (typeof pkg.browser === 'string' ? pkg.browser : pkg.main);
+  if (main) return nmProbe(m, norm(p + '/' + main), NM_GUESSES.slice(0, 5));
+  return null;
+}
+/** The package a file belongs to: the nearest folder above it with a package.json. */
+async function nmPackageOf(m, file) {
+  for (let d = parentOf(file); d && d !== '/'; d = parentOf(d)) {
+    if (baseName(d) === 'node_modules') break;
+    const pkg = await nmJson(m, d + '/package.json');
+    if (pkg) return { dir: d, pkg };
+  }
+  return null;
+}
+// A package's object "browser" field swaps files or modules: { "./lib/node.js": "./lib/browser.js", "fs": false }.
+function browserSwap(owner, key) {
+  const b = owner && owner.pkg.browser;
+  if (!b || typeof b !== 'object') return undefined;
+  const bare = key.replace(/^\.\//, '');
+  for (const k of [key, bare, './' + bare, bare + '.js', './' + bare + '.js']) if (k in b) return b[k];
+  return undefined;
+}
+const NODE_BUILTINS = new Set('assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty url util v8 vm wasi worker_threads zlib'.split(' '));
+/** What require(spec) means in file `from`: a file path, 'builtin:<name>', or null for nothing. */
+async function nmResolveRequire(m, from, spec) {
+  if (spec.startsWith('node:')) return 'builtin:' + spec.slice(5).split('/')[0];
+  const owner = await nmPackageOf(m, from);
+  if (spec.startsWith('.') || spec.startsWith('/')) {
+    const target = spec.startsWith('/') ? norm(spec) : norm(parentOf(from) + '/' + spec);
+    if (owner && target.startsWith(owner.dir + '/')) {
+      const swapped = browserSwap(owner, './' + target.slice(owner.dir.length + 1));
+      if (swapped === false) return 'builtin:empty';
+      if (typeof swapped === 'string') return nmProbe(m, norm(owner.dir + '/' + swapped));
+    }
+    return nmProbe(m, target);
+  }
+  if (owner) {
+    const swapped = browserSwap(owner, spec);
+    if (swapped === false) return 'builtin:empty';
+    if (typeof swapped === 'string') {
+      if (swapped.startsWith('.')) return nmProbe(m, norm(owner.dir + '/' + swapped));
+      spec = swapped;
+    }
+    if (spec.startsWith('#')) { const t = packageEntry(owner.pkg, spec, REQUIRE_CONDITIONS); return t ? nmProbe(m, norm(owner.dir + '/' + t)) : null; }
+  }
+  const parts = spec.split('/');
+  const n = parts[0].startsWith('@') ? 2 : 1;
+  const name = parts.slice(0, n).join('/'), sub = parts.slice(n).join('/');
+  // Node's lookup: the node_modules folders from here up to the root.
+  for (let d = parentOf(from); d; d = parentOf(d)) {
+    if (baseName(d) !== 'node_modules') {
+      const dir = norm(d + '/node_modules/' + name);
+      const pkg = await nmJson(m, dir + '/package.json');
+      if (pkg) { const entry = packageEntry(pkg, sub, REQUIRE_CONDITIONS); return entry ? nmProbe(m, norm(dir + '/' + entry)) : null; }
+    }
+    if (d === '/') break;
+  }
+  // Not installed. A Node built-in becomes an empty stub; anything else fails when it's required.
+  return NODE_BUILTINS.has(name) ? 'builtin:' + name : null;
+}
+const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\'"`])\/\/[^\n]*/g, '$1');
+/** CommonJS, as Node decides it: .cjs, or .js outside a "type": "module" package, with no import/export in it. */
+async function nmIsCommonJS(m, file, text) {
+  if (/\.cjs$/i.test(file)) return true;
+  if (/\.(mjs|json)$/i.test(file)) return false;
+  const owner = await nmPackageOf(m, file);
+  if (owner && owner.pkg.type === 'module') return false;
+  return !/(^|[;\n}])\s*(import\s*[{*'"]|import\s+[\w$]|export\s*[{*]|export\s+[\w$])/.test(stripComments(text));
+}
+// Export names, found the way Node's cjs-module-lexer finds them: exports.x =,
+// Object.defineProperty(exports, 'x'), module.exports = { x, y }, and
+// re-exports via module.exports = require('...') and __exportStar(require(...)).
+function cjsNames(text) {
+  const src = stripComments(text);
+  const names = new Set(), reexports = [];
+  for (const mm of src.matchAll(/\b(?:module\.)?exports\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"])([^'"]+)\2\s*\])\s*=(?!=)/g)) names.add(mm[1] || mm[3]);
+  for (const mm of src.matchAll(/Object\.defineProperty\(\s*(?:module\.)?exports\s*,\s*(['"])([^'"]+)\1/g)) names.add(mm[2]);
+  for (const mm of src.matchAll(/\bmodule\.exports\s*=\s*require\(\s*(['"])([^'"]+)\1\s*\)/g)) reexports.push(mm[2]);
+  for (const mm of src.matchAll(/__exportStar\(\s*require\(\s*(['"])([^'"]+)\1\s*\)/g)) reexports.push(mm[2]);
+  for (const mm of src.matchAll(/\bmodule\.exports\s*=\s*\{/g)) {
+    let depth = 1, i = mm.index + mm[0].length, start = i;
+    for (; i < src.length && depth; i++) {
+      const c = src[i];
+      if (c === '{' || c === '(' || c === '[') depth++;
+      else if (c === '}' || c === ')' || c === ']') depth--;
+      if ((c === ',' && depth === 1) || depth === 0) {
+        const km = /^\s*(?:(['"])([^'"]+)\1|(?:get\s+|set\s+|async\s+)?([A-Za-z_$][\w$]*))/.exec(src.slice(start, i));
+        if (km) names.add(km[2] || km[3]);
+        start = i + 1;
+      }
+    }
+  }
+  names.delete('__esModule');
+  return { names, reexports };
+}
+async function cjsModule(m, entry) {
+  const files = new Map();
+  const queue = [entry];
+  let bytes = 0;
+  while (queue.length) {
+    const p = queue.shift();
+    if (files.has(p)) continue;
+    if (files.size >= 3000 || bytes > 40e6) return err(507, `${entry} requires more than WOrS will bundle (3000 files, 40 MB)`, m);
+    const text = await (await nmFile(m, p)).data.text();
+    bytes += text.length;
+    if (/\.json$/i.test(p)) { files.set(p, { json: text }); continue; }
+    if (!(await nmIsCommonJS(m, p, text))) { files.set(p, { esm: true }); continue; }
+    const deps = {};
+    for (const mm of stripComments(text).matchAll(/\brequire\s*\(\s*(['"`])([^'"`\n]+)\1\s*\)/g)) {
+      if (mm[2] in deps) continue;
+      const r = await nmResolveRequire(m, p, mm[2]);
+      deps[mm[2]] = r;
+      if (r && !r.startsWith('builtin:')) queue.push(r);
+    }
+    files.set(p, { code: text, deps });
+  }
+  // Named exports: the entry's own, plus whatever it re-exports.
+  const names = new Set();
+  const seen = new Set();
+  const collect = (p, depth) => {
+    const f = files.get(p);
+    if (seen.has(p) || depth > 8 || !f || !f.code) return;
+    seen.add(p);
+    const { names: ns, reexports } = cjsNames(f.code);
+    for (const n of ns) names.add(n);
+    for (const r of reexports) if (f.deps[r] && !f.deps[r].startsWith('builtin:')) collect(f.deps[r], depth + 1);
+  };
+  collect(entry, 0);
+  names.delete('default');
+  const out = [
+    `// ${entry}: CommonJS, made into an ES module by the WOrS kernel (see the node_modules route).`,
+    'const __process = globalThis.process || { env: { NODE_ENV: "production" }, browser: true, platform: "browser", version: "", versions: {}, argv: [], cwd: () => "/", nextTick: (f, ...a) => queueMicrotask(() => f(...a)), on() { return this; }, once() { return this; }, off() { return this; }, emit() { return false; } };',
+    'const __files = {',
+  ];
+  for (const [p, f] of files) {
+    if (f.json !== undefined) out.push(`${JSON.stringify(p)}: { json: ${JSON.stringify(f.json)} },`);
+    else if (f.esm) out.push(`${JSON.stringify(p)}: { esm: true },`);
+    // new Function, not a function written here: CommonJS is sloppy-mode code, and modules are strict.
+    else out.push(`${JSON.stringify(p)}: { deps: ${JSON.stringify(f.deps)}, fn: new Function("exports", "require", "module", "__filename", "__dirname", "process", "global", ${JSON.stringify(`${f.code}\n//# sourceURL=wors-cjs://${p}`)}) },`);
+  }
+  out.push(
+    '};',
+    'const __cache = {};',
+    'function __load(p) {',
+    '  if (p.startsWith("builtin:")) return p === "builtin:process" ? __process : {};',
+    '  if (__cache[p]) return __cache[p].exports;',
+    '  const f = __files[p];',
+    '  if (f.esm) throw new Error("WOrS: " + p + " is an ES module, and require() can\'t load one synchronously");',
+    '  const module = { exports: {}, id: p, filename: p, loaded: false, children: [] };',
+    '  __cache[p] = module;',
+    '  if (f.json !== undefined) { module.exports = JSON.parse(f.json); return module.exports; }',
+    '  const require = (s) => { const t = f.deps[s]; if (!t) { const e = new Error("Cannot find module \'" + s + "\' (required by " + p + ")"); e.code = "MODULE_NOT_FOUND"; throw e; } return __load(t); };',
+    '  require.resolve = (s) => f.deps[s] || s;',
+    '  require.cache = __cache;',
+    '  f.fn.call(module.exports, module.exports, require, module, p, p.slice(0, p.lastIndexOf("/")), __process, globalThis);',
+    '  module.loaded = true;',
+    '  return module.exports;',
+    '}',
+    `const __e = __load(${JSON.stringify(entry)});`,
+    'export default (__e && __e.__esModule && "default" in __e) ? __e.default : __e;',
+  );
+  const valid = [...names].filter((n) => /^[A-Za-z_$][\w$]*$/.test(n));
+  valid.forEach((n, i) => out.push(`const __n${i} = __e == null ? undefined : __e[${JSON.stringify(n)}];`));
+  if (valid.length) out.push(`export { ${valid.map((n, i) => `__n${i} as ${n}`).join(', ')} };`);
+  return respond(200, out.join('\n'), { 'Content-Type': 'text/javascript; charset=utf-8', 'X-WOrS-CommonJS': `${files.size} files` }, m);
+}
+async function handleNodeModules(req, m, path) {
+  const parts = path.split('/').filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const fsBase = new URL((m === 'main' ? '' : `vm/${m}/`) + 'fs', self.registration.scope).href;
+  if (!parts.length) return Response.redirect(fsBase + '/node_modules/', 302);
+  let root = '/node_modules', name, sub;
+  for (;;) {
+    const n = parts[0].startsWith('@') ? 2 : 1;
+    name = parts.splice(0, n).join('/');
+    if (parts[0] === 'node_modules' && parts.length > 1) { root = `${root}/${name}/node_modules`; parts.shift(); continue; }
+    sub = parts.join('/');
+    break;
+  }
+  const dir = `${root}/${name}`;
+  const pkg = await nmJson(m, dir + '/package.json');
+  if (!pkg) return err(404, `Cannot find module '${name}'. Try: npm install ${name}`, m);
+  const entry = packageEntry(pkg, sub);
+  if (!entry) return err(403, sub.startsWith('#') ? `${name} has no "imports" entry for '${sub}'` : `'./${sub}' is not exported by ${name} (see its package.json "exports")`, m);
+  const file = await nmProbe(m, norm(`${dir}/${entry}`), NM_GUESSES.slice(0, 8));
+  if (!file) {
+    const types = /\.d\.[cm]?ts$/.test(entry) || (!pkg.main && !pkg.module && !pkg.exports && (pkg.types || pkg.typings));
+    return err(404, types ? `${name} is only TypeScript types: there's no JavaScript in it to import` : `${name} says its entry is '${entry}', and there is no such file in ${dir}`, m);
+  }
+  const text = await (await nmFile(m, file)).data.text();
+  if (/\.json$/i.test(file)) return respond(200, `export default ${text};`, { 'Content-Type': 'text/javascript; charset=utf-8' }, m);
+  if (await nmIsCommonJS(m, file, text)) return cjsModule(m, file);
+  return Response.redirect(fsBase + enc(file), 302);
+}
+
 /* ------------------------------------------------------------------ router */
 
 self.addEventListener('fetch', (event) => {
@@ -1024,7 +1280,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(handleHack(event, url, hm[1], hm[2]).catch((e) => err(500, `Kernel oops: ${e && e.message ? e.message : e}`)));
     return;
   }
-  const mm = url.pathname.slice(SCOPE_PATH.length).match(/^(?:vm\/([a-z0-9-]+)\/)?(fs|sys|dev)(\/.*)?$/);
+  const mm = url.pathname.slice(SCOPE_PATH.length).match(/^(?:vm\/([a-z0-9-]+)\/)?(fs|sys|dev|node_modules)(\/.*)?$/);
   if (!mm) {
     // Not a syscall: the OS's own files. Always revalidate them, so an update
     // can't leave you running a new wm.js against a cached old sdk.js.
@@ -1042,6 +1298,7 @@ self.addEventListener('fetch', (event) => {
     try {
       if (kind === 'fs') res = await handleFs(event.request, url, machine, path);
       else if (kind === 'sys') res = await handleSys(event.request, url, machine, path);
+      else if (kind === 'node_modules') res = await handleNodeModules(event.request, machine, path);
       else res = handleDev(event.request, machine, path);
     } catch (e) {
       klog(`Oops: ${e && e.stack ? e.stack : e}`);

@@ -305,6 +305,8 @@ ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args
            Pipes, redirects and Ctrl+C work.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
+npm        npm install <pkg>[@range]..   npm uninstall <pkg>..   npm ls   npm search <words>   npm apps [words]
+           npx <pkg> (install and launch a WOrS app package)   Packages go in /node_modules.
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
            sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
 Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b ref]   gh status
@@ -542,6 +544,60 @@ const COMMANDS = {
       await fs.rm(dir, { recursive: true }).catch(() => {});
     }
     return `Uninstalled ${w.name}.`;
+  },
+
+  async npm([sub, ...rest]) {
+    const log = (line) => print(line, line.startsWith('GET ') ? 'term-http' : '');
+    const usage = 'usage: npm install <pkg>[@range].. | uninstall <pkg>.. | ls | search <words> | apps [words] | prefix | root';
+    switch (sub) {
+      case 'i': case 'install': case 'add': {
+        const specs = rest.filter((a) => !a.startsWith('-'));
+        if (!specs.length) throw Object.assign(new Error('npm install with no package: WOrS has no package.json of its own to read. Name one.'), { status: 400, statusText: 'Bad Request' });
+        const { packages } = await W.npm.install(specs, { log });
+        return packages.map((p) => p.app
+          ? `${p.name}@${p.version} is a WOrS app: it's on your desktop (${p.app}). Or run: npx ${p.name}`
+          : `${p.name}@${p.version} is a library: import it from '/node_modules/${p.name}'`).join('\n');
+      }
+      case 'un': case 'rm': case 'remove': case 'uninstall':
+        await W.npm.uninstall(rest.filter((a) => !a.startsWith('-')), { log });
+        return '';
+      case 'ls': case 'list': {
+        const list = await W.npm.ls();
+        if (!list.length) return `${W.npm.ROOT}\n└── (empty)`;
+        return [W.npm.ROOT, ...list.map((p, i) => `${i === list.length - 1 ? '└──' : '├──'} ${p.name}@${p.version}${p.app ? '  (app)' : ''}${p.explicit ? '' : '  (dependency)'}`)].join('\n');
+      }
+      case 's': case 'find': case 'search': {
+        const hits = await W.npm.search(rest.join(' '));
+        if (!hits.length) return 'No matches. Somehow. On npm.';
+        return hits.map((h) => `${pad(h.name, 28)} ${pad(h.version, 10)} ${h.description.slice(0, 70)}${h.keywords.includes('wors-app') ? '  [WOrS app]' : ''}`).join('\n');
+      }
+      case 'apps': {
+        // Packages that ship a web page WOrS can run, whatever they were made for.
+        const hits = await W.npm.discover(rest.join(' '));
+        if (!hits.length) return 'No package in the results ships a web page. Try other words.';
+        const label = { wors: 'made for WOrS', checked: 'checked', page: 'has a page' };
+        return [...hits.map((h) => `${pad(h.name, 30)} ${pad(label[h.why], 14)} ${h.entry || ''}  ${(h.description || '').slice(0, 60)}`), '', 'Install one with npm install <name>, or run it with npx <name>.'].join('\n');
+      }
+      case 'root': return W.npm.ROOT;
+      case 'prefix': return '/';
+      case 'publish': throw Object.assign(new Error('publishing needs an npm token, and WOrS keeps no secrets. Publish from a computer with Node, then npm install it here. (docs/npm.md)'), { status: 501, statusText: 'Not Implemented' });
+      case 'run': case 'start': case 'exec': case 'test':
+        throw Object.assign(new Error(`npm ${sub} runs Node scripts. WOrS has no Node, only fetch(). Try npx for WOrS apps.`), { status: 501, statusText: 'Not Implemented' });
+      case '-v': case '--version': case 'version': return `${VERSION}-wors (npm, but the registry is spoken to over fetch())`;
+      default: return usage;
+    }
+  },
+  async npx([spec]) {
+    if (!spec) throw new Error('usage: npx <pkg>[@range]');
+    const { name } = W.npm.parseSpec(spec);
+    let app = (await W.npm.ls()).find((p) => p.name === name)?.app;
+    if (!app || spec.includes('@', 1)) {
+      const log = (line) => print(line, line.startsWith('GET ') ? 'term-http' : '');
+      app = (await W.npm.install([spec], { log })).packages[0].app;
+    }
+    if (!app) throw Object.assign(new Error(`${name} is a library, not a WOrS app, and WOrS has no Node to run its bin. Import it from '/node_modules/${name}'.`), { status: 501, statusText: 'Not Implemented' });
+    await W.launch(app);
+    return `Launched ${app}`;
   },
 
   async uname(args) {
