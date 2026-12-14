@@ -1764,7 +1764,7 @@ function toHttpError(e) {
 var str = (description) => ({ type: "string", description });
 var object = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 var PATH = str("Absolute WOrS path. ~ means /home/user.");
-var APPS2 = ["terminal", "files", "notepad", "code", "browser", "taskmgr", "settings", "photos", "media", "store", "assistant", "calendar", "clock", "weather", "contacts"];
+var APPS2 = ["terminal", "files", "notepad", "code", "browser", "taskmgr", "settings", "photos", "media", "store", "assistant", "calendar", "clock", "weather", "contacts", "writer", "sheets", "slides"];
 var TOOLS = [
   { name: "list_directory", description: "List a directory (GET fs/<path>). Returns one line per entry: type, size, name.", input_schema: object({ path: PATH }) },
   { name: "read_file", description: "Read a text file (GET fs/<path>). Large files are cut off at 100,000 characters.", input_schema: object({ path: PATH }) },
@@ -2053,7 +2053,7 @@ The filesystem:
 - /apps/*.wapp are installed apps (JSON: name, icon, entry). /boot/kernel.js is the kernel's source. Never delete it.
 - Writing under /etc or /boot needs sudo: use the syscall tool with sudo: true, or "sudo" in run_command.
 
-System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts. Notepad and code take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: Unix-like, with pipes, > and >>.
+System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts, writer, sheets, slides. Notepad, code, writer (.docx), sheets (.xlsx, .csv) and slides (.pptx) take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: Unix-like, with pipes, > and >>.
 
 Guides: reference text you load with read_guide when a task needs it, instead of guessing. Load the one that fits before you start; you don't need to say so. Some writes answer 428 Precondition Required until you have read their guide.
 {{guides}}
