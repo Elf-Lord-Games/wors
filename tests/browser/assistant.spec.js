@@ -222,6 +222,51 @@ test('the Assistant runs read-only Terminal commands and reports API errors as s
   await expect(prompt).toHaveValue('hello?');
 });
 
+test('the Assistant loads guides on demand, and has to read the theming guide before writing user.css', async ({ page, context }) => {
+  const PUT_CSS = { method: 'PUT', path: 'fs/etc/user.css', body: ':root { --wors-accent: #22c55e; }\n', sudo: true };
+  const requests = await fakeClaude(context, (body) => {
+    const result = toolResults(body)[0];
+    if (!result) return reply({ tool: { id: 'toolu_css_1', name: 'syscall', input: PUT_CSS } });
+    if (result.content.startsWith('428')) return reply({ tool: { id: 'toolu_guide', name: 'read_guide', input: { topic: 'theming' } } });
+    if (result.content.includes('# Theming WOrS')) return reply({ tool: { id: 'toolu_css_2', name: 'syscall', input: PUT_CSS } });
+    if (result.content.startsWith('404')) return reply({ text: `No luck: ${result.content}` });
+    return reply({ tool: { id: 'toolu_mine', name: 'read_guide', input: { topic: 'nope' } } });
+  });
+  await bootToDesktop(page);
+  await page.evaluate(async (key) => {
+    const put = (path, body) => fetch(`fs${path}`, { method: 'PUT', headers: { 'X-WOrS-Parents': '1' }, body });
+    await put('/home/user/.config/assistant/api-key', key);
+    await put('/home/user/.config/assistant/guides/backups.md', '# before backing up the home folder\nZip ~ into ~/Backups.\n');
+    await fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Assistant', entry: 'apps/assistant/index.html' }) });
+  }, KEY);
+  const assistant = page.frameLocator('iframe[src*="apps/assistant/index.html"]');
+  const prompt = assistant.getByRole('textbox', { name: 'Message' });
+  await prompt.fill('make my theme green');
+  await prompt.press('Enter');
+
+  // The write is refused before anyone is asked, then the guide loads, then the same write asks and runs.
+  const card = assistant.getByRole('group', { name: 'Confirmation' });
+  await expect(card).toHaveCount(1, { timeout: 20000 });
+  await card.getByRole('button', { name: 'Allow' }).press('Enter');
+  await expect(assistant.locator('.assistant-claude').last()).toContainText('No luck: 404', { timeout: 20000 });
+  expect(await readFile(page, '/etc/user.css')).toContain('--wors-accent: #22c55e');
+
+  const results = requests.slice(1).map((r) => toolResults(r.body)[0].content);
+  expect(results[0]).toMatch(/^428 Precondition Required\nNothing ran\. Call read_guide with topic "theming" first/);
+  expect(results[1]).toMatch(/^200 OK\n# Theming WOrS/);
+  expect(results[1]).toContain('--wors-surface-2');
+  expect(results[2]).toMatch(/^2\d\d /);
+  expect(results[3]).toContain('Guides: theming, syscalls, terminal, backups');
+
+  // The prompt carries only the index, with the user's own guide in it, not the guides themselves.
+  const { system, tools } = requests[0].body;
+  const text = typeof system === 'string' ? system : system.map((b) => b.text).join('');
+  expect(text).toContain('- theming: before changing how WOrS looks');
+  expect(text).toContain('- backups: before backing up the home folder (the user\'s own');
+  expect(text).not.toContain('--wors-surface-2');
+  expect(tools.map((t) => t.name)).toContain('read_guide');
+});
+
 const startAssistant = (page) => page.evaluate(() => fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Assistant', entry: 'apps/assistant/index.html' }) }));
 
 test('ELIZA mode works with no network, no account and no model', async ({ page, context }) => {
