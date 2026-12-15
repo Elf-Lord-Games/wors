@@ -63,6 +63,58 @@ python3 metal/test-boot.py .cache/metal/wors-desktop.img .cache/metal/desktop-sm
 The runtime build uses GNU binutils. Distribute runtime images with the
 QuickJS-NG and musl notices in `.cache/metal/runtime-build/`.
 
+## Networking
+
+The network stack is plain JavaScript in `net/`: Ethernet, ARP, IPv4 (no
+fragments), ICMP echo, UDP, DHCP, TCP and an HTTP/1.1 `fetch`. The TCP has
+listen and connect, retransmission with an RFC 6298 timer, fast retransmit,
+slow start, flow control and an orderly close. It runs under Node with a
+simulated network, including loss:
+
+```sh
+node --test metal/net/test/
+```
+
+Native code only moves frames. `virtio.zig` drives a legacy VirtIO queue,
+`net.zig` the VirtIO network card. The runtime image starts the stack in its
+own QuickJS runtime, `system/main.js`, which imports `wors:metal` for the
+serial log, a microsecond clock, the boot settings and the card. Its heap is
+`pool.zig`, a size-class allocator. The general-purpose kernel heap was too
+slow for TCP. `pack-js.py` bundles `system/` and `net/` into the image. The
+kernel calls the loop whenever it wakes and keeps polling while frames arrive.
+It sleeps until the next timer tick after 20 ms without traffic.
+
+Without boot settings the kernel asks DHCP for an address and makes no other
+request. Settings come from QEMU's `fw_cfg` as JSON:
+
+```sh
+-netdev user,id=net0,hostfwd=tcp:127.0.0.1:8081-:8081
+-device virtio-net-pci,netdev=net0,disable-modern=on
+-fw_cfg name=opt/wors/config,file=config.json
+```
+
+```json
+{"ping": "10.0.2.2", "fetch": "http://10.0.2.2:8000/blob", "serve": {"port": 8081, "bytes": 1048576}}
+```
+
+`ping` and `fetch` report the answer on the serial port. `serve` answers every
+HTTP request on the port with a test pattern. The `--quickjs` boot test does all
+three against a local server it starts. It checks the bytes both ways, then
+boots again without settings and checks that no request reaches the server.
+Failures are logged as status codes, such as `WORS_METAL: net: failed: 504 no
+DHCP server answered`.
+
+Measured in QEMU 10.0 with user-mode networking, 1 to 2 MiB transfers:
+
+| | TCG (CI) | KVM |
+|---|---|---|
+| guest receives (`fetch`) | 1.3 to 4 MB/s | about 30 MB/s |
+| guest sends (`serve`) | 1.7 to 2.9 MB/s | 16 to 18 MB/s |
+
+Not done yet: DNS, TLS (`https` gives 501), IP fragments, lease renewal and
+out-of-order TCP segments, which are dropped and resent. The card is polled,
+not interrupt-driven.
+
 ## What standalone means for WOrS
 
 The release target is a bootable system with its own kernel and userspace. It
