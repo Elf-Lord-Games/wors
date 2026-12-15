@@ -21,6 +21,8 @@ const test = base.extend({
       headless: true,
       args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
     });
+    // A persistent context doesn't get playwright.config.js's storageState: mark first-run setup done here.
+    await context.addInitScript((origin) => { if (location.origin === origin) localStorage.setItem('wors-setup-done', '1'); }, ORIGIN);
     await use(context);
     await context.close();
     fs.rmSync(dir, { recursive: true, force: true });
