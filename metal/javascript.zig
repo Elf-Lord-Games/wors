@@ -69,7 +69,7 @@ pub const Modules = extern struct { entries: [*]const Module, count: usize };
 extern fn wors_quickjs_eval(*const Native.Functions, *anyopaque, [*:0]const u8, usize, ?*const Modules, *i32, [*]u8, usize) c_int;
 const NativeSession = opaque {};
 extern fn wors_quickjs_open(*const Native.Functions, *anyopaque, [*:0]const u8, usize, *const Modules, ?*const fn (*anyopaque) callconv(.c) c_int, *?*NativeSession, [*]u8, usize) c_int;
-extern fn wors_quickjs_call(*NativeSession, [*:0]const u8, i64, *i32, [*]u8, usize) c_int;
+extern fn wors_quickjs_call(*NativeSession, [*:0]const u8, [*]const i64, usize, *i32, [*]u8, usize) c_int;
 extern fn wors_quickjs_close(*NativeSession) void;
 
 pub fn evaluate(heap: *Heap, script: [:0]const u8, modules: ?*const Modules, diagnostic: []u8) error{ OutOfMemory, JavaScriptException, InvalidResult }!i32 {
@@ -137,11 +137,11 @@ test "a QuickJS session retains module state and remains usable after an exporte
     {
         defer wors_quickjs_close(active);
         var result: i32 = 0;
-        try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_call(active, "update", 19, &result, &diagnostic, diagnostic.len));
+        try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_call(active, "update", &.{19}, 1, &result, &diagnostic, diagnostic.len));
         try std.testing.expectEqual(@as(i32, 19), result);
-        try std.testing.expectEqual(@as(c_int, 2), wors_quickjs_call(active, "update", -1, &result, &diagnostic, diagnostic.len));
+        try std.testing.expectEqual(@as(c_int, 2), wors_quickjs_call(active, "update", &.{-1}, 1, &result, &diagnostic, diagnostic.len));
         try std.testing.expectEqualStrings("Error: negative", std.mem.sliceTo(&diagnostic, 0));
-        try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_call(active, "update", 23, &result, &diagnostic, diagnostic.len));
+        try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_call(active, "update", &.{23}, 1, &result, &diagnostic, diagnostic.len));
         try std.testing.expectEqual(@as(i32, 42), result);
     }
     try std.testing.expect(heap.allocate(backing.len - 16) != null);

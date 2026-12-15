@@ -36,7 +36,7 @@ const Hooks = extern struct {
 const Session = opaque {};
 const Api = extern struct {
     open: *const fn ([*:0]const u8, usize, *const javascript.Modules, *?*Session, [*]u8, usize) callconv(javascript.sysv) c_int,
-    call: *const fn (*Session, [*:0]const u8, i64, *i32, [*]u8, usize) callconv(javascript.sysv) c_int,
+    call: *const fn (*Session, [*:0]const u8, [*]const i64, usize, *i32, [*]u8, usize) callconv(javascript.sysv) c_int,
     close: *const fn (*Session) callconv(javascript.sysv) void,
 };
 const Entry = *const fn (*const Hooks) callconv(javascript.sysv) *const Api;
@@ -62,17 +62,19 @@ const Live = struct {
 
     fn dispatch(state: *anyopaque, event: events.Event) !void {
         const self: *Live = @ptrCast(@alignCast(state));
-        const export_name: [*:0]const u8, const value: i64 = switch (event) {
-            .timer => |tick| .{ "tick", std.math.cast(i64, tick *| 10) orelse std.math.maxInt(i64) },
-            .space => |pressed| .{ "space", @intFromBool(pressed) },
+        const export_name: [*:0]const u8, const arguments: [3]i64, const count: usize = switch (event) {
+            .timer => .{ "tick", .{ 0, 0, 0 }, 0 },
+            .space => |pressed| .{ "space", .{ @intFromBool(pressed), 0, 0 }, 1 },
+            .pointer => |motion| .{ "pointer", .{ motion.x, motion.y, motion.buttons }, 3 },
         };
 
         var result: i32 = 0;
         var diagnostic: [160]u8 = @splat(0);
-        const status = self.api.call(self.session, export_name, value, &result, &diagnostic, diagnostic.len);
+        const status = self.api.call(self.session, export_name, &arguments, count, &result, &diagnostic, diagnostic.len);
         const matches = switch (event) {
             .timer => result >= 42 + self.timers_fired and result <= @min(44, 43 + self.timers_fired),
             .space => |pressed| result == 42 + 10 * self.timers_fired + self.input_calls + @as(i32, @intFromBool(pressed)),
+            .pointer => |motion| result == pointerResult(motion),
         };
         const success = status == 0 and matches;
         if (!success) self.api.close(self.session);
@@ -88,9 +90,16 @@ const Live = struct {
                 self.input_calls += 1;
                 self.log("WORS_METAL: QuickJS handled keyboard event\r\n");
             },
+            .pointer => self.log("WORS_METAL: QuickJS handled pointer event\r\n"),
         }
     }
 };
+
+fn pointerResult(motion: events.PointerMotion) i32 {
+    // The bootstrap returns a checksum so the smoke test detects lost signs
+    // or arguments even when the engine accepts the call.
+    return (@as(i32, motion.buttons) * 1024 + motion.x) * 1024 + motion.y;
+}
 
 fn get(comptime T: type, bytes: []const u8, offset: usize) T {
     return std.mem.readInt(T, bytes[offset..][0..@sizeOf(T)], .little);
@@ -221,6 +230,9 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\export async function space(pressed) {
         \\    return await Promise.resolve(result + 10 * fired + keyboardEvents++ + pressed);
         \\}
+        \\export async function pointer(x, y, buttons) {
+        \\    return await Promise.resolve((buttons * 1024 + x) * 1024 + y);
+        \\}
         \\export function checkAssets() {
         \\    const {files, system} = platform;
         \\    const dir = '/runtime/dist';
@@ -276,20 +288,20 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
     if (status != 0) return reportFailure(log, &diagnostic);
     if (fixture) {
         var result: i32 = 0;
-        if (api.call(session, "checkAssets", 0, &result, &diagnostic, diagnostic.len) != 0 or result != 1) {
+        if (api.call(session, "checkAssets", &.{}, 0, &result, &diagnostic, diagnostic.len) != 0 or result != 1) {
             api.close(session);
             return reportFailure(log, &diagnostic);
         }
         log("WORS_METAL: QuickJS read files through the platform hooks\r\n");
     } else if (storage != null) {
         var result: i32 = 0;
-        if (api.call(session, "checkDesktop", 0, &result, &diagnostic, diagnostic.len) != 0) {
+        if (api.call(session, "checkDesktop", &.{}, 0, &result, &diagnostic, diagnostic.len) != 0) {
             api.close(session);
             return reportFailure(log, &diagnostic);
         }
         if (result == 1) log("WORS_METAL: QuickJS read WOrS desktop files from the boot disk\r\n");
         if (host_smoke.enabled and result == 1) {
-            if (api.call(session, "checkHost", 0, &result, &diagnostic, diagnostic.len) != 0 or result != 1) {
+            if (api.call(session, "checkHost", &.{}, 0, &result, &diagnostic, diagnostic.len) != 0 or result != 1) {
                 api.close(session);
                 return reportFailure(log, &diagnostic);
             }

@@ -25,7 +25,7 @@ struct wors_runtime_hooks {
 
 struct wors_runtime_api {
     int (*open)(const char *, size_t, const struct wors_modules *, struct wors_session **, char *, size_t);
-    int (*call)(struct wors_session *, const char *, int64_t, int32_t *, char *, size_t);
+    int (*call)(struct wors_session *, const char *, const int64_t *, size_t, int32_t *, char *, size_t);
     void (*close)(struct wors_session *);
 };
 

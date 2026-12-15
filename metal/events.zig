@@ -1,8 +1,15 @@
 const std = @import("std");
 
+pub const PointerMotion = struct {
+    x: i16,
+    y: i16,
+    buttons: u3,
+};
+
 pub const Event = union(enum) {
     timer: u64,
     space: bool,
+    pointer: PointerMotion,
 };
 
 /// The kernel loop owns this ring. Interrupt handlers publish device status

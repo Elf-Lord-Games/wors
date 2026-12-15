@@ -148,16 +148,22 @@ int wors_quickjs_open(const JSMallocFunctions *allocator, void *opaque,
 }
 
 int wors_quickjs_call(struct wors_session *session, const char *export_name,
-                      int64_t argument, int32_t *result, char *diagnostic,
+                      const int64_t *arguments, size_t count, int32_t *result, char *diagnostic,
                       size_t diagnostic_size)
 {
     JSContext *context = session->context;
+    JSValue args[3];
+    if (count > sizeof(args) / sizeof(args[0]))
+        return read_number(context, JS_ThrowRangeError(context, "too many host arguments"), result,
+                           diagnostic, diagnostic_size);
     JSValue function = JS_GetPropertyStr(context, session->namespace, export_name);
     if (JS_IsException(function))
         return read_number(context, function, result, diagnostic, diagnostic_size);
-    JSValue arg = JS_NewInt64(context, argument);
-    JSValue value = JS_Call(context, function, JS_UNDEFINED, 1, &arg);
-    JS_FreeValue(context, arg);
+    for (size_t i = 0; i < count; ++i)
+        args[i] = JS_NewInt64(context, arguments[i]);
+    JSValue value = JS_Call(context, function, JS_UNDEFINED, (int)count, args);
+    for (size_t i = 0; i < count; ++i)
+        JS_FreeValue(context, args[i]);
     JS_FreeValue(context, function);
     return read_number(context, settle(context, value), result, diagnostic, diagnostic_size);
 }

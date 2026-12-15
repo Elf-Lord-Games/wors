@@ -34,7 +34,7 @@ The QuickJS-NG host test exercises evaluation, relative ES module imports,
 promise jobs, exceptions, and cleanup using the kernel heap. A second image
 embeds the statically linked engine. The guest imports a module with top-level
 `await`, checks a regular expression and the kernel's UTC clock, and retains
-the module while the kernel loop delivers timer and keyboard events through a
+the module while the kernel loop delivers timer, keyboard, and pointer events through a
 bounded queue. The guest checks JavaScript `setTimeout` and `clearTimeout`
 against the kernel's monotonic clock. Timer interrupts use a separate stack
 while QuickJS waits for the block device. The trusted bootstrap script uses

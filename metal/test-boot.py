@@ -28,6 +28,7 @@ TIMER = "WORS_METAL: timer interrupts verified"
 CLOCK = "WORS_METAL: UTC milliseconds "
 JS = "WORS_METAL: QuickJS timers survived separate kernel events"
 JS_INPUT = "WORS_METAL: QuickJS handled keyboard event"
+JS_POINTER = "WORS_METAL: QuickJS handled pointer event"
 QUEUE = "WORS_METAL: block queue size "
 STORED = "WORS_METAL: storage write verified"
 PERSISTED = "WORS_METAL: storage survived reboot"
@@ -137,6 +138,8 @@ def check_display_and_input(stream, process, work, quickjs):
     qmp_command(stream, "screendump", {"filename": str(original)})
     check_framebuffer(original)
     check_pointer(stream, process, serial_path)
+    if quickjs:
+        wait_for_marker(process, serial_path, JS_POINTER, count=3)
 
     set_space(stream, True)
     wait_for_marker(process, serial_path, INVERTED)

@@ -201,13 +201,12 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
         for (0..16) |_| {
             const record = keyboard.poll() orelse break;
             if (record.auxiliary) {
-                if (pointer_available) {
-                    if (pointer.accept(record)) |event| {
-                        serial(try std.fmt.bufPrint(&line, "WORS_METAL: pointer moved {d} {d}, buttons {d}\r\n", .{
-                            event.x, event.y, event.buttons,
-                        }));
-                    }
-                }
+                if (!pointer_available) continue;
+                const event = pointer.accept(record) orelse continue;
+                serial(try std.fmt.bufPrint(&line, "WORS_METAL: pointer moved {d} {d}, buttons {d}\r\n", .{
+                    event.x, event.y, event.buttons,
+                }));
+                if (runtime_loop != null) try pending.push(.{ .pointer = event });
             } else if (space.accept(record)) |pressed| {
                 if (pressed) {
                     inverted = !inverted;

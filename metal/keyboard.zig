@@ -1,5 +1,6 @@
 const std = @import("std");
 const io = @import("io.zig");
+const PointerMotion = @import("events.zig").PointerMotion;
 
 const data = 0x60;
 const status = 0x64;
@@ -91,12 +92,6 @@ pub fn poll() ?Record {
     };
 }
 
-pub const PointerEvent = struct {
-    x: i16,
-    y: i16,
-    buttons: u3,
-};
-
 pub const Pointer = struct {
     header: u8 = 0,
     x: u8 = 0,
@@ -106,7 +101,7 @@ pub const Pointer = struct {
         return @as(i16, byte) - (if (negative) @as(i16, 256) else 0);
     }
 
-    pub fn accept(self: *Pointer, record: Record) ?PointerEvent {
+    pub fn accept(self: *Pointer, record: Record) ?PointerMotion {
         if (record.bad) {
             self.length = 0;
             return null;
