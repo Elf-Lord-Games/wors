@@ -3,6 +3,8 @@ const cpu = @import("cpu.zig");
 const memory = @import("memory.zig");
 const timer = @import("timer.zig");
 const elf = @import("user-elf.zig");
+const block = @import("block.zig");
+const fat = @import("fat.zig");
 
 const page_size = memory.page_size;
 const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
@@ -16,6 +18,13 @@ const user_address_end = stack_top;
 
 var active_pages: ?*const [512]u64 = null;
 var console: *const fn ([]const u8) void = undefined;
+var mounted: ?Storage = null;
+var file_buffer: [8192]u8 = undefined;
+
+pub const Storage = struct {
+    disk: *block.Device,
+    volume: fat.Volume,
+};
 
 export var wors_user_saved_stack: usize = 0;
 export var wors_user_saved_ip: usize = 0;
@@ -31,30 +40,69 @@ export fn wors_user_resume() callconv(.naked) void {
         ::: .{ .memory = true });
 }
 
-export fn wors_user_syscall(number: usize, address: usize, length: usize) callconv(std.os.uefi.cc) isize {
+fn userChunk(address: usize, length: usize, writable: bool) ?[]u8 {
+    if (address < code_address or address >= user_address_end or length > user_address_end - address) return null;
+    const pages = active_pages orelse return null;
+    const offset = address - code_address;
+    const mapping = pages[offset / page_size];
+    const required = if (writable) user_writable else user_readonly;
+    if (mapping & required != required) return null;
+    const physical: [*]u8 = @ptrFromInt(mapping & 0x000f_ffff_ffff_f000);
+    const within_page = offset % page_size;
+    return physical[within_page..][0..@min(length, page_size - within_page)];
+}
+
+fn readUser(address: usize, output: []u8) bool {
+    var copied: usize = 0;
+    while (copied < output.len) {
+        const chunk = userChunk(address +% copied, output.len - copied, false) orelse return false;
+        @memcpy(output[copied..][0..chunk.len], chunk);
+        copied += chunk.len;
+    }
+    return true;
+}
+
+fn readFile(path_address: usize, path_length: usize, destination: usize, capacity: usize) isize {
+    const storage = mounted orelse return -19; // ENODEV
+    var path_buffer: [256]u8 = undefined;
+    if (path_length == 0 or path_length > path_buffer.len or capacity > file_buffer.len) return -22;
+    const path = path_buffer[0..path_length];
+    if (!readUser(path_address, path)) return -14;
+    if (std.mem.indexOfScalar(u8, path, 0) != null) return -22;
+    const file = (storage.volume.lookup(storage.disk, path) catch |err| switch (err) {
+        error.InvalidFatPath => return -22,
+        else => return -5, // EIO
+    }) orelse return -2; // ENOENT
+    if (file.directory) return -21; // EISDIR
+    if (file.size > capacity) return -105; // ENOBUFS
+
+    // Validate every destination page before returning any file bytes.
+    var copied: usize = 0;
+    while (copied < file.size) {
+        const chunk = userChunk(destination +% copied, file.size - copied, true) orelse return -14;
+        copied += chunk.len;
+    }
+    storage.volume.readFile(storage.disk, file, file_buffer[0..file.size]) catch return -5;
+    copied = 0;
+    while (copied < file.size) {
+        const chunk = userChunk(destination +% copied, file.size - copied, true) orelse unreachable;
+        @memcpy(chunk, file_buffer[copied..][0..chunk.len]);
+        copied += chunk.len;
+    }
+    return @intCast(file.size);
+}
+
+export fn wors_user_syscall(number: usize, address: usize, length: usize, destination: usize, capacity: usize) callconv(std.os.uefi.cc) isize {
     switch (number) {
         1 => {
             var buffer: [256]u8 = undefined;
             if (length > buffer.len) return -22; // EINVAL
-            if (length == 0) return 0;
-            if (address < code_address or address >= user_address_end or length > user_address_end - address)
-                return -14; // EFAULT
-            const pages = active_pages orelse return -14;
-            var copied: usize = 0;
-            while (copied < length) {
-                const offset = address - code_address + copied;
-                const mapping = pages[offset / page_size];
-                if (mapping & user_readonly != user_readonly) return -14;
-                const physical: [*]const u8 = @ptrFromInt(mapping & 0x000f_ffff_ffff_f000);
-                const within_page = offset % page_size;
-                const amount = @min(length - copied, page_size - within_page);
-                @memcpy(buffer[copied..][0..amount], physical[within_page..][0..amount]);
-                copied += amount;
-            }
+            if (!readUser(address, buffer[0..length])) return -14;
             console(buffer[0..length]);
             return @intCast(length);
         },
         2 => return @intCast(timer.ticks() * 10),
+        3 => return readFile(address, length, destination, capacity),
         else => return -38, // ENOSYS
     }
 }
@@ -74,26 +122,30 @@ fn userSyscall() callconv(.naked) void {
         \\pushq %%r9
         \\pushq %%r10
         \\pushq %%r11
-        // Microsoft x64 shadow space, volatile vector registers, and alignment.
-        \\subq $136, %%rsp
-        \\movdqu %%xmm0, 32(%%rsp)
-        \\movdqu %%xmm1, 48(%%rsp)
-        \\movdqu %%xmm2, 64(%%rsp)
-        \\movdqu %%xmm3, 80(%%rsp)
-        \\movdqu %%xmm4, 96(%%rsp)
-        \\movdqu %%xmm5, 112(%%rsp)
+        // Microsoft x64 shadow space, fifth argument, and volatile vectors.
+        \\subq $152, %%rsp
+        \\movdqu %%xmm0, 48(%%rsp)
+        \\movdqu %%xmm1, 64(%%rsp)
+        \\movdqu %%xmm2, 80(%%rsp)
+        \\movdqu %%xmm3, 96(%%rsp)
+        \\movdqu %%xmm4, 112(%%rsp)
+        \\movdqu %%xmm5, 128(%%rsp)
         \\cld
         \\mov %%rax, %%rcx
         \\mov %%rdi, %%rdx
+        \\mov %%r8, %%r9
         \\mov %%rsi, %%r8
+        \\mov %%r10, 32(%%rsp)
+        \\sti
         \\call wors_user_syscall
-        \\movdqu 32(%%rsp), %%xmm0
-        \\movdqu 48(%%rsp), %%xmm1
-        \\movdqu 64(%%rsp), %%xmm2
-        \\movdqu 80(%%rsp), %%xmm3
-        \\movdqu 96(%%rsp), %%xmm4
-        \\movdqu 112(%%rsp), %%xmm5
-        \\addq $136, %%rsp
+        \\cli
+        \\movdqu 48(%%rsp), %%xmm0
+        \\movdqu 64(%%rsp), %%xmm1
+        \\movdqu 80(%%rsp), %%xmm2
+        \\movdqu 96(%%rsp), %%xmm3
+        \\movdqu 112(%%rsp), %%xmm4
+        \\movdqu 128(%%rsp), %%xmm5
+        \\addq $152, %%rsp
         \\popq %%r11
         \\popq %%r10
         \\popq %%r9
@@ -124,7 +176,7 @@ fn supervisorFault() callconv(.naked) void {
         : .{ .memory = true });
 }
 
-fn enter(entry: usize, probe_address: usize) usize {
+fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
     // Only trusted boot fixtures run here and follow the trampoline's register contract.
     return asm volatile (
         \\pushfq
@@ -145,7 +197,8 @@ fn enter(entry: usize, probe_address: usize) usize {
           [user_cs] "i" (cpu.user_code_selector),
           [entry] "r" (entry),
           [address] "{rdx}" (probe_address),
-        : .{ .rcx = true, .rdi = true, .rsi = true, .r11 = true, .memory = true });
+          [disk] "{r9}" (@as(usize, @intFromBool(test_disk))),
+        : .{ .rcx = true, .rdi = true, .rsi = true, .r8 = true, .r10 = true, .r11 = true, .memory = true });
 }
 
 fn flush(cr3: usize) void {
@@ -155,7 +208,7 @@ fn flush(cr3: usize) void {
         : .{ .memory = true });
 }
 
-pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void) !void {
+pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool) !void {
     const allocator = frames.allocator();
     const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (4 + image_pages) * page_size);
     defer allocator.free(pages);
@@ -184,20 +237,22 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void) !void {
     defer gates.restore();
     active_pages = &tables[2];
     defer active_pages = null;
+    mounted = storage;
+    defer mounted = null;
     console = log;
 
     // push $42; pop %rdi; xor %eax,%eax; int $0x80; ud2
     @memcpy(code[0..9], &[_]u8{ 0x6a, 42, 0x5f, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
-    if (enter(code_address, 0) != 42) return error.UserProofExitFailed;
+    if (enter(code_address, 0, false) != 42) return error.UserProofExitFailed;
 
     // mov (%rdx),%rax; exit(0); ud2. The physical alias of the same
     // code page is supervisor-only, even though its high alias is readable.
     @memcpy(code[0..11], &[_]u8{ 0x48, 0x8b, 0x02, 0x31, 0xff, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
-    if (enter(code_address, @intFromPtr(code.ptr)) != 5) return error.UserProofProtectionFailed;
+    if (enter(code_address, @intFromPtr(code.ptr), false) != 5) return error.UserProofProtectionFailed;
 
     tables[2][0] = 0;
     @memset(image, 0);
     const entry = try elf.load(demo, code_address, image, tables[2][0..image_pages]);
     flush(cr3);
-    if (enter(entry, @intFromPtr(code.ptr)) != 42) return error.UserElfExitFailed;
+    if (enter(entry, @intFromPtr(code.ptr), test_disk) != 42) return error.UserElfExitFailed;
 }

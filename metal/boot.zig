@@ -186,14 +186,14 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const initial_tick = timer.ticks();
     while (timer.ticks() -% initial_tick < 3) timer.idle();
     serial("WORS_METAL: timer interrupts verified\r\n");
-    try usermode.verify(&frames, &serial);
-    serial("WORS_METAL: user mode exit, supervisor page fault, and ELF load verified\r\n");
     const rtc = try clock.Clock.start();
     var line: [96]u8 = undefined;
     serial(try std.fmt.bufPrint(&line, "WORS_METAL: UTC milliseconds {d}\r\n", .{rtc.unixMillis()}));
     var storage = try openStorage();
     const mounted = if (storage) |*volume| volume else null;
     const fixture = if (mounted) |volume| try checkStorage(volume) else false;
+    try usermode.verify(&frames, &serial, if (mounted) |volume| .{ .disk = &volume.disk, .volume = volume.volume } else null, fixture);
+    serial("WORS_METAL: user mode exit, supervisor page fault, and ELF load verified\r\n");
     const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, mounted, fixture, &serial) else null;
     serial("WORS_METAL: keyboard ready\r\n");
 

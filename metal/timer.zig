@@ -51,6 +51,7 @@ pub fn installUserProofGates(
     const gates: UserProofGates = .{ .exit = idt[user_exit_vector], .fault = idt[page_fault_vector] };
     idt[user_exit_vector] = Gate.init(exit, gates.exit.selector);
     idt[user_exit_vector].flags = 0xee; // Ring 3 may call this software interrupt.
+    idt[user_exit_vector].stack_index = 0; // Use TSS RSP0 so an IRQ can use IST1.
     idt[page_fault_vector] = Gate.init(fault, gates.fault.selector);
     return gates;
 }

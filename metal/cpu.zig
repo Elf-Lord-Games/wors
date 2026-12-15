@@ -16,8 +16,11 @@ var gdt: [7]u64 align(8) = .{
 };
 var task_state: [104]u8 align(16) = @splat(0);
 var interrupt_stack: [4096]u8 align(16) = undefined;
+var syscall_stack: [16 * 1024]u8 align(16) = undefined;
 
 pub fn loadSegments() !void {
+    // RSP0 is used for calls from ring 3. IRQs use IST1 independently.
+    std.mem.writeInt(u64, task_state[4..12], @intFromPtr(&syscall_stack) + syscall_stack.len, .little);
     // IST1 protects the interrupted code's stack, including the SysV red zone.
     std.mem.writeInt(u64, task_state[36..44], @intFromPtr(&interrupt_stack) + interrupt_stack.len, .little);
     std.mem.writeInt(u16, task_state[102..104], task_state.len, .little);

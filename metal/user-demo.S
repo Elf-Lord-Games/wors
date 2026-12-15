@@ -40,6 +40,46 @@ clock_advanced:
     cmp $123, %r11d
     jne fail
 
+    test %r9, %r9
+    jz data_checks
+    lea asset_path(%rip), %rdi
+    mov $asset_path_len, %esi
+    lea greeting(%rip), %r8
+    mov $8192, %r10d
+    mov $3, %eax
+    int $0x80
+    cmp $-14, %rax
+    jne fail
+
+    lea asset_buffer(%rip), %r8
+    mov $8122, %r10d
+    mov $3, %eax
+    int $0x80
+    cmp $-105, %rax
+    jne fail
+
+    mov $8192, %r10d
+    mov $3, %eax
+    int $0x80
+    cmp $8123, %rax
+    jne fail
+    xor %r11d, %r11d
+check_byte:
+    imul $17, %r11d, %eax
+    add $3, %eax
+    cmp (%r8,%r11), %al
+    jne fail
+    inc %r11d
+    cmp $8123, %r11d
+    jne check_byte
+    lea read_ok(%rip), %rdi
+    mov $read_ok_len, %esi
+    mov $1, %eax
+    int $0x80
+    cmp $read_ok_len, %rax
+    jne fail
+
+data_checks:
     mov initialized(%rip), %eax
     cmp $19, %eax
     jne fail
@@ -61,6 +101,12 @@ fail:
 greeting:
     .ascii "WORS_METAL: user syscall write verified\r\n"
 .set greeting_len, . - greeting
+asset_path:
+    .ascii "/runtime/dist/Standalone Test Asset.html"
+.set asset_path_len, . - asset_path
+read_ok:
+    .ascii "WORS_METAL: user syscall file read verified\r\n"
+.set read_ok_len, . - read_ok
 
 .data
 initialized:
@@ -70,3 +116,6 @@ initialized:
 .p2align 3
 scratch:
     .zero 8
+.balign 4096
+asset_buffer:
+    .zero 8192

@@ -30,9 +30,13 @@ returns a value to the kernel and the other verifies that the processor
 rejects a read through a supervisor-only page mapping.
 The kernel also loads a separately linked static ELF, verifies initialized
 data and zeroed BSS, and checks its exit value. The boot fixture uses an
-x86-64 `int 0x80` ABI with the syscall number in `rax`, two arguments in
-`rdi` and `rsi`, and the result in `rax`. It exercises exit (0), serial
-write (1), and monotonic milliseconds (2). The fixture waits for the clock to
+x86-64 `int 0x80` ABI with the syscall number in `rax`, arguments in
+`rdi`, `rsi`, `r8`, and `r10`, and the result in `rax`. It exercises exit
+(0), serial write (1), monotonic milliseconds (2), and read-only file access
+(3). The file call takes an absolute path and byte length, followed by an
+output pointer and capacity up to 8192 bytes. The fixture verifies every
+byte of a fragmented file and checks that an undersized buffer or a buffer
+mapped read-only returns an error. The fixture waits for the clock to
 advance in user mode and checks the errors for a supervisor pointer and an
 unknown syscall. The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk

@@ -55,8 +55,8 @@ pub fn load(image: []const u8, base: usize, bytes: []u8, pages: []u64) !usize {
 test "load a static image and reject truncated and writable code segments" {
     const fixture = @embedFile(".cache/user-demo.elf");
     const base = 1 << 39;
-    var storage: [4 * page_size]u8 align(page_size) = @splat(0);
-    var pages: [4]u64 = @splat(0);
+    var storage: [8 * page_size]u8 align(page_size) = @splat(0);
+    var pages: [8]u64 = @splat(0);
     try std.testing.expectEqual(@as(usize, base + page_size), try load(fixture, base, &storage, &pages));
     try std.testing.expectEqual(@as(u64, 5), pages[1] & 7);
     try std.testing.expectEqual(@as(u64, 7), pages[2] & 7);
