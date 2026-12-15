@@ -1,0 +1,83 @@
+const std = @import("std");
+const Heap = @import("heap.zig").Heap;
+
+const Native = Callbacks(.c);
+pub const sysv: std.builtin.CallingConvention = .{ .x86_64_sysv = .{} };
+pub const SysV = Callbacks(sysv);
+
+fn Callbacks(comptime abi: std.builtin.CallingConvention) type {
+    return struct {
+        pub const Functions = extern struct {
+            calloc: *const fn (*anyopaque, usize, usize) callconv(abi) ?*anyopaque,
+            malloc: *const fn (*anyopaque, usize) callconv(abi) ?*anyopaque,
+            free: *const fn (*anyopaque, ?*anyopaque) callconv(abi) void,
+            realloc: *const fn (*anyopaque, ?*anyopaque, usize) callconv(abi) ?*anyopaque,
+            usable_size: *const fn (?*const anyopaque) callconv(abi) usize,
+        };
+
+        pub const functions: Functions = .{
+            .calloc = &calloc,
+            .malloc = &malloc,
+            .free = &free,
+            .realloc = &realloc,
+            .usable_size = &usableSize,
+        };
+
+        fn asHeap(opaque_ptr: *anyopaque) *Heap {
+            return @ptrCast(@alignCast(opaque_ptr));
+        }
+
+        fn calloc(opaque_ptr: *anyopaque, count: usize, element_size: usize) callconv(abi) ?*anyopaque {
+            const total = std.math.mul(usize, count, element_size) catch return null;
+            const bytes = asHeap(opaque_ptr).allocate(total) orelse return null;
+            @memset(bytes[0..total], 0);
+            return @ptrCast(bytes);
+        }
+
+        fn malloc(opaque_ptr: *anyopaque, size: usize) callconv(abi) ?*anyopaque {
+            const bytes = asHeap(opaque_ptr).allocate(size) orelse return null;
+            return @ptrCast(bytes);
+        }
+
+        fn free(opaque_ptr: *anyopaque, ptr: ?*anyopaque) callconv(abi) void {
+            asHeap(opaque_ptr).release(@ptrCast(@alignCast(ptr)));
+        }
+
+        fn realloc(opaque_ptr: *anyopaque, ptr: ?*anyopaque, size: usize) callconv(abi) ?*anyopaque {
+            const bytes = asHeap(opaque_ptr).reallocate(@ptrCast(@alignCast(ptr)), size) orelse return null;
+            return @ptrCast(bytes);
+        }
+
+        fn usableSize(ptr: ?*const anyopaque) callconv(abi) usize {
+            return Heap.usableSize(@ptrCast(@alignCast(@constCast(ptr))));
+        }
+    };
+}
+
+extern fn wors_quickjs_eval(*const Native.Functions, *anyopaque, [*:0]const u8, usize, *i32, [*]u8, usize) c_int;
+
+pub fn evaluate(heap: *Heap, script: [:0]const u8, diagnostic: []u8) error{ OutOfMemory, JavaScriptException, InvalidResult }!i32 {
+    var result: i32 = 0;
+    if (diagnostic.len != 0) diagnostic[0] = 0;
+    return switch (wors_quickjs_eval(&Native.functions, heap, script.ptr, script.len, &result, diagnostic.ptr, diagnostic.len)) {
+        0 => result,
+        1 => error.OutOfMemory,
+        2 => error.JavaScriptException,
+        else => error.InvalidResult,
+    };
+}
+
+test "QuickJS evaluates plain ES using the kernel heap and releases it after an exception" {
+    const backing = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(16), 4 * 1024 * 1024);
+    defer std.testing.allocator.free(backing);
+    var heap = Heap.init(backing);
+    var diagnostic: [128]u8 = undefined;
+    const result = evaluate(&heap, "[2, 3, 7].reduce((a, b) => a * b, 1)", &diagnostic) catch |err| {
+        std.debug.print("QuickJS: {s}\n", .{std.mem.sliceTo(&diagnostic, 0)});
+        return err;
+    };
+    try std.testing.expectEqual(@as(i32, 42), result);
+    try std.testing.expectError(error.JavaScriptException, evaluate(&heap, "throw new Error('test')", &diagnostic));
+    try std.testing.expectEqualStrings("Error: test", std.mem.sliceTo(&diagnostic, 0));
+    try std.testing.expect(heap.allocate(backing.len - 16) != null);
+}

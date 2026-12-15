@@ -1,0 +1,51 @@
+name: Experimental UEFI boot
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'metal/**'
+      - '.github/workflows/metal.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: quickjs-ng/quickjs
+          ref: d7215b0ad3fc2c562e8317fd9bca058fd4863804 # v0.18.0
+          path: .cache/metal/quickjs-ng
+          persist-credentials: false
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Install QEMU and EFI image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf fdisk mtools
+      - name: Build the image
+        run: |
+          mkdir -p .cache/metal
+          zig test metal/memory.zig
+          zig test metal/heap.zig
+          zig test metal/clock.zig
+          zig build-exe metal/boot.zig -target x86_64-uefi -O ReleaseSafe -femit-bin=.cache/metal/bootx64.efi
+          bash metal/make-image.sh .cache/metal/bootx64.efi .cache/metal/wors-metal.img
+      - name: Check standalone boot, input, and persistence
+        run: python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
+      - name: Check QuickJS embedding with the kernel heap
+        run: bash metal/test-quickjs.sh .cache/metal/quickjs-ng
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wors-metal
+          include-hidden-files: true
+          path: |
+            .cache/metal/wors-metal.img
+            .cache/metal/smoke/

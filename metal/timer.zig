@@ -1,0 +1,103 @@
+const std = @import("std");
+const io = @import("io.zig");
+
+const pic_command = 0x20;
+const pic_data = 0x21;
+const secondary_command = 0xa0;
+const secondary_data = 0xa1;
+const timer_vector = 0x20;
+const pit_divisor: u16 = 11_932; // 1,193,182 Hz divided by roughly 100 Hz.
+
+const Gate = extern struct {
+    address_low: u16,
+    selector: u16,
+    stack_index: u8 = 0,
+    flags: u8 = 0x8e, // Present, ring 0, interrupt gate.
+    address_middle: u16,
+    address_high: u32,
+    reserved: u32 = 0,
+
+    fn init(handler: *const fn () callconv(.naked) void, selector: u16) Gate {
+        const address = @intFromPtr(handler);
+        return .{
+            .address_low = @truncate(address),
+            .selector = selector,
+            .address_middle = @truncate(address >> 16),
+            .address_high = @truncate(address >> 32),
+        };
+    }
+};
+
+var idt: [256]Gate align(16) = undefined;
+export var wors_timer_ticks: u64 = 0;
+
+fn unexpected() callconv(.naked) void {
+    asm volatile (
+        \\cli
+        \\1: hlt
+        \\jmp 1b
+    );
+}
+
+fn spurious() callconv(.naked) void {
+    // A spurious IRQ7 has no in-service bit and needs no EOI.
+    asm volatile ("iretq");
+}
+
+fn interrupt() callconv(.naked) void {
+    // Keep the stub independent of the Zig ABI and preserve its only scratch register.
+    asm volatile (
+        \\pushq %%rax
+        \\incq wors_timer_ticks(%%rip)
+        \\movb $0x20, %%al
+        \\outb %%al, $0x20
+        \\popq %%rax
+        \\iretq
+        ::: .{ .memory = true });
+}
+
+fn picWrite(port: u16, value: u8) void {
+    io.writePort(port, value);
+    io.writePort(0x80, 0); // I/O delay between initialization words.
+}
+
+pub fn start() void {
+    const selector = asm volatile ("mov %%cs, %[selector]"
+        : [selector] "=r" (-> u16),
+    );
+    @memset(&idt, Gate.init(&unexpected, selector));
+    idt[timer_vector] = Gate.init(&interrupt, selector);
+    idt[timer_vector + 7] = Gate.init(&spurious, selector);
+
+    var descriptor: [10]u8 = undefined;
+    std.mem.writeInt(u16, descriptor[0..2], @sizeOf(@TypeOf(idt)) - 1, .little);
+    std.mem.writeInt(u64, descriptor[2..10], @intFromPtr(&idt), .little);
+    asm volatile ("lidt (%[descriptor])"
+        :
+        : [descriptor] "r" (&descriptor),
+        : .{ .memory = true });
+
+    picWrite(pic_command, 0x11);
+    picWrite(secondary_command, 0x11);
+    picWrite(pic_data, timer_vector);
+    picWrite(secondary_data, timer_vector + 8);
+    picWrite(pic_data, 1 << 2); // Slave connected to IRQ2.
+    picWrite(secondary_data, 2);
+    picWrite(pic_data, 0x01); // 8086 mode.
+    picWrite(secondary_data, 0x01);
+    picWrite(pic_data, 0xfe); // Only IRQ0 is enabled.
+    picWrite(secondary_data, 0xff);
+
+    io.writePort(0x43, 0x34); // Channel 0, low/high divisor, periodic rate generator.
+    io.writePort(0x40, @truncate(pit_divisor));
+    io.writePort(0x40, @truncate(pit_divisor >> 8));
+    asm volatile ("sti" ::: .{ .memory = true });
+}
+
+pub fn ticks() u64 {
+    return @as(*volatile u64, &wors_timer_ticks).*;
+}
+
+pub fn idle() void {
+    asm volatile ("hlt" ::: .{ .memory = true });
+}

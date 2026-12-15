@@ -1,0 +1,57 @@
+# Experimental WOrS boot image
+
+This x86-64 image boots a freestanding Zig kernel through UEFI. The kernel owns
+its stack, descriptor tables, page tables, and physical frame allocator. It
+logs through COM1 and draws directly into the framebuffer. Periodic PIT
+interrupts wake the kernel to poll QEMU's PS/2 keyboard. Press Space to invert
+the colors and press it again to restore them.
+The image is intended for QEMU with OVMF and standard VGA. The Linux-based
+desktop ISO is built separately.
+
+On Ubuntu, install Zig 0.16.0 and the `qemu-system-x86`, `ovmf`, `fdisk`, and
+`mtools` packages. Build and test from the repository root.
+
+```sh
+mkdir -p .cache/metal
+zig test metal/memory.zig
+zig build-exe metal/boot.zig -target x86_64-uefi -O ReleaseSafe -femit-bin=.cache/metal/bootx64.efi
+bash metal/make-image.sh .cache/metal/bootx64.efi .cache/metal/wors-metal.img
+python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
+```
+
+The smoke test verifies the serial markers for the firmware handoff, memory,
+heap, and timer. It sends Space events and checks the framebuffer colors. It
+also attaches a temporary FAT32 disk via VirtIO. The kernel updates and flushes
+a preallocated test file, reads it again after a fresh QEMU boot, and the host
+checks its final contents. Logs and screenshots are saved in the output
+directory. Use `--ovmf-code` and `--ovmf-vars` for firmware outside the default
+Ubuntu paths.
+
+The current QuickJS-NG embedding is tested in a host executable using the
+kernel heap. It evaluates plain ES, returns exceptions, and releases heap
+allocations when the engine exits. The guest image exercises the heap and UTC
+clock separately. To run the host embedding test with QuickJS-NG v0.18.0:
+
+```sh
+git clone --depth 1 --branch v0.18.0 https://github.com/quickjs-ng/quickjs .cache/metal/quickjs-ng
+bash metal/test-quickjs.sh .cache/metal/quickjs-ng
+```
+
+## What standalone means for WOrS
+
+The release target is a bootable system with its own kernel and userspace. It
+must run the existing desktop, Terminal, Browser, and apps. Verify that files
+survive a cold reboot, keyboard and mouse input work, the Browser can reach
+external sites, and an update can be rolled back. Run those checks in QEMU and
+on one reference machine before changing the default ISO.
+
+Kernel work starts with memory ownership, interrupts, timers, and device I/O.
+In parallel, test candidate browser engines against the existing shell and
+measure the native services each port would need. Use the same `/_host`
+conformance tests for the current and replacement hosts so the desktop keeps
+the same API contract.
+
+Native code provides hardware access and the runtime needed to start WOrS.
+The desktop and user-facing applications stay HTML, CSS, and JavaScript, and
+WOrS talks to the host through HTTP. The FAT32 test file exercises block
+persistence. User files remain in WOrS's web filesystem.

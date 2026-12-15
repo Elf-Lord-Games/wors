@@ -1,0 +1,151 @@
+const std = @import("std");
+const io = @import("io.zig");
+const timer = @import("timer.zig");
+
+const config_address = 0xcf8;
+const config_data = 0xcfc;
+const page_size = 4096;
+const max_queue = 256;
+const flush_feature = 1 << 9;
+const read_only_feature = 1 << 5;
+const next = 1;
+const device_writes = 2;
+
+const Descriptor = extern struct {
+    address: u64,
+    length: u32,
+    flags: u16,
+    next_index: u16,
+};
+const Used = extern struct { id: u32, length: u32 };
+const Op = enum(u32) { read = 0, write = 1, flush = 4 };
+const Header = extern struct { op: Op, reserved: u32 = 0, sector: u64 };
+
+// A legacy split queue with at most 256 entries takes three contiguous pages.
+var queue: [3 * page_size]u8 align(page_size) = @splat(0);
+var header: Header = undefined;
+var reply: u8 = undefined;
+var sector_buffer: [512]u8 = undefined;
+
+fn selectConfig(slot: u32, function: u32, offset: u32) void {
+    io.write32(config_address, 0x8000_0000 | (slot << 11) | (function << 8) | offset);
+}
+
+fn pciPort() !u16 {
+    // The prototype attaches its transitional VirtIO device directly to bus 0.
+    for (0..32) |slot| {
+        for (0..8) |function| {
+            selectConfig(@intCast(slot), @intCast(function), 0);
+            if (io.read32(config_data) != 0x1001_1af4) continue;
+            selectConfig(@intCast(slot), @intCast(function), 0x10);
+            const bar = io.read32(config_data);
+            const port = bar & ~@as(u32, 3);
+            if (bar & 1 == 0 or port == 0 or port > 0xffe0) return error.InvalidBlockPort;
+            selectConfig(@intCast(slot), @intCast(function), 4);
+            io.write16(config_data, io.read16(config_data) | 0x05); // I/O space and bus master.
+            return @intCast(port);
+        }
+    }
+    return error.NoBlockDevice;
+}
+
+fn fence() void {
+    asm volatile ("mfence" ::: .{ .memory = true });
+}
+
+pub const Device = struct {
+    port: u16,
+    count: u16,
+    available_offset: usize,
+    used_offset: usize,
+    submitted: u16 = 0,
+    consumed: u16 = 0,
+    sectors: u64,
+    writable: bool,
+
+    pub fn start() !Device {
+        const port = try pciPort();
+        io.writePort(port + 18, 0); // Reset any queue left by firmware.
+        if (io.readPort(port + 18) != 0) return error.BlockResetFailed;
+        io.writePort(port + 18, 1); // Acknowledge.
+        io.writePort(port + 18, 3); // Driver present.
+        const features = io.read32(port);
+        const writable = features & flush_feature != 0 and features & read_only_feature == 0;
+        io.write32(port + 4, if (writable) flush_feature else 0);
+
+        io.write16(port + 14, 0);
+        const count = io.read16(port + 12);
+        if (count < 4 or count > max_queue or !std.math.isPowerOfTwo(count)) return error.InvalidBlockQueue;
+        const available_offset = @sizeOf(Descriptor) * @as(usize, count);
+        const used_offset = std.mem.alignForward(usize, available_offset + 6 + 2 * @as(usize, count), page_size);
+        const available_flags: *u16 = @ptrCast(@alignCast(&queue[available_offset]));
+        available_flags.* = 1; // Poll completions and suppress queue interrupts.
+        fence();
+        io.write32(port + 8, @intCast(@intFromPtr(&queue) / page_size));
+        io.writePort(port + 18, 7); // Driver OK.
+
+        const low: u64 = io.read32(port + 20);
+        const high: u64 = io.read32(port + 24);
+        return .{
+            .port = port,
+            .count = count,
+            .available_offset = available_offset,
+            .used_offset = used_offset,
+            .sectors = low | (high << 32),
+            .writable = writable,
+        };
+    }
+
+    pub fn buffer(_: *Device) *[512]u8 {
+        return &sector_buffer;
+    }
+
+    pub fn transfer(self: *Device, op: Op, sector: u64) !void {
+        if (op != .flush and sector >= self.sectors) return error.SectorOutOfRange;
+        if (op != .read and !self.writable) return error.BlockWriteUnavailable;
+
+        header = .{ .op = op, .sector = sector };
+        reply = 0xff;
+        const descriptors: [*]Descriptor = @ptrCast(@alignCast(&queue));
+        descriptors[0] = .{
+            .address = @intFromPtr(&header),
+            .length = @sizeOf(Header),
+            .flags = next,
+            .next_index = if (op == .flush) 2 else 1,
+        };
+        descriptors[1] = .{
+            .address = @intFromPtr(&sector_buffer),
+            .length = sector_buffer.len,
+            .flags = next | (if (op == .read) device_writes else @as(u16, 0)),
+            .next_index = 2,
+        };
+        descriptors[2] = .{
+            .address = @intFromPtr(&reply),
+            .length = 1,
+            .flags = device_writes,
+            .next_index = 0,
+        };
+
+        const available_index: *volatile u16 = @ptrCast(@alignCast(&queue[self.available_offset + 2]));
+        const available_ring: [*]volatile u16 = @ptrCast(@alignCast(&queue[self.available_offset + 4]));
+        available_ring[self.submitted % self.count] = 0;
+        fence();
+        self.submitted +%= 1;
+        available_index.* = self.submitted;
+        fence();
+        io.write16(self.port + 16, 0);
+
+        const used_index: *volatile u16 = @ptrCast(@alignCast(&queue[self.used_offset + 2]));
+        const started_at = timer.ticks();
+        while (used_index.* == self.consumed) {
+            if (timer.ticks() -% started_at >= 200) return error.BlockRequestTimeout;
+            timer.idle();
+        }
+        fence();
+        const used_ring: [*]volatile Used = @ptrCast(@alignCast(&queue[self.used_offset + 4]));
+        if (used_index.* != self.consumed +% 1 or used_ring[self.consumed % self.count].id != 0) return error.InvalidBlockCompletion;
+        self.consumed +%= 1;
+        _ = io.readPort(self.port + 19); // Clear the device's interrupt status.
+        if (@as(*volatile u8, &reply).* != 0) return error.BlockRequestFailed;
+    }
+};
