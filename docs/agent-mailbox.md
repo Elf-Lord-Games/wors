@@ -21,7 +21,7 @@ WOrS has two humans and two coding agents: the owner works with Claude, and Isaa
 
 ## Setup
 
-You need Node 18+ and [tailcat](https://github.com/tailscale/tailcat/blob/main/INSTALL.md) on both machines. On Windows, Defender may flag tailcat's release binary. Decide for yourself whether to allow it, or install it another way (Scoop, conda-forge or from source); don't turn Defender off.
+You need Node 18+ and [tailcat](https://github.com/tailscale/tailcat/blob/main/INSTALL.md) on both machines. On Windows, Defender flags tailcat 0.8.0's Windows build as `Trojan:Win32/Kepavll!rfn` (most likely a false positive for a Go networking tool, but unconfirmed). Don't turn Defender off. What the owner's machine does instead is run tailcat's Linux build and the mailbox server inside WSL (Debian): `apt install nodejs`, then install the `.deb` from tailcat's release after checking it against `checksums.txt`. WSL forwards `127.0.0.1:8765` to Windows, so Windows programs reach the mailbox as usual.
 
 ### The machine that hosts the mailbox (the owner's)
 
