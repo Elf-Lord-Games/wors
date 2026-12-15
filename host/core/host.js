@@ -1,0 +1,564 @@
+// The WOrS host: docs/host-api.md, in plain JavaScript.
+//
+// Everything that is the contract lives here: HTTP, the header and origin
+// guard, routing, static files, validation, error statuses, which disks are
+// offered and the confirm tokens, how Wi-Fi networks are listed, how updates
+// are unpacked and served. Everything that touches the machine goes through
+// two objects passed in, `platform` and `machine`, described in
+// docs/host-hooks.md. This file imports nothing engine-specific, so it runs
+// unchanged on QuickJS on Linux (host/hooks/), on the WOrS kernel, or in Node.
+
+import { utf8, fromUtf8, byteLength, sha256, gunzip, untar } from './bytes.js';
+
+export class HostError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const TAG_RE = /^v\d+\.\d+\.\d+$/;
+const MAX_BODY = 4096;
+const MAX_HEAD = 16384;
+const MAX_READ = 1 << 20;
+const MAX_DOWNLOAD = 300 * 1024 * 1024;
+const MIN_FREE = 512 * 1024 * 1024;
+const MIN_DISK = 1024 * 1024 * 1024;
+const PERSISTENCE_LABEL = 'persistence';
+
+const TYPES = {
+  html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript',
+  css: 'text/css', json: 'application/json', svg: 'image/svg+xml', wasm: 'application/wasm', png: 'image/png',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon',
+  txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=utf-8', woff: 'font/woff', woff2: 'font/woff2',
+  ttf: 'font/ttf', otf: 'font/otf', mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', mp4: 'video/mp4',
+  webm: 'video/webm', xml: 'application/xml', webmanifest: 'application/manifest+json', map: 'application/json',
+  pdf: 'application/pdf', zip: 'application/zip', wapp: 'application/zip',
+};
+
+const REASONS = {
+  200: 'OK', 202: 'Accepted', 301: 'Moved Permanently', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
+  404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 413: 'Content Too Large', 500: 'Internal Server Error',
+  501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout',
+};
+
+/** A hook's failure as a HostError: hooks throw {status, message}, or anything else (500). */
+function asHostError(e) {
+  if (e instanceof HostError) return e;
+  if (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 600) return new HostError(e.status, String(e.message));
+  return new HostError(500, `${e && e.name ? e.name : 'Error'}: ${e && e.message ? e.message : e}`);
+}
+
+function cleanText(value, name, maxBytes) {
+  if (typeof value !== 'string' || !value || byteLength(value) > maxBytes || /[\x00-\x1f\x7f]/.test(value)) {
+    throw new HostError(400, `${name} must be 1 to ${maxBytes} bytes of printable text`);
+  }
+  return value;
+}
+
+function parseBody(req) {
+  let b;
+  try {
+    b = JSON.parse(req.body.length ? fromUtf8(req.body) ?? '' : '{}');
+  } catch {
+    b = undefined;
+  }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) throw new HostError(400, 'send a JSON object');
+  return b;
+}
+
+/**
+ * Starts the host. config: {root, state, port, fake, repo, name}.
+ * Returns {stop()}.
+ */
+export function startHost({ platform, machine, config }) {
+  const { files } = platform;
+  const ROOT = config.root;
+  const STATE = config.state;
+  const PORT = config.port;
+  const REPO = config.repo || 'Elf-Lord-Games/wors';
+  const FAKE = Boolean(config.fake && machine.fake);
+  const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]);
+
+  // ------------------------------------------------------------- files
+  const readText = (path) => {
+    const b = files.readFile(path);
+    return b ? fromUtf8(b) : null;
+  };
+  const isFile = (path) => files.stat(path)?.type === 'file';
+  const isDir = (path) => files.stat(path)?.type === 'dir';
+
+  /** root/parts, only if it really is inside root, symlinks followed. */
+  function childPath(root, ...parts) {
+    const base = files.realpath(root);
+    if (!base) return null;
+    const joined = [base, ...parts].join('/');
+    const real = files.realpath(joined) || joined;
+    return real === base || real.startsWith(base.endsWith('/') ? base : base + '/') ? real : null;
+  }
+
+  function servedRoot() {
+    const tag = (readText(`${STATE}/current`) || '').trim();
+    if (TAG_RE.test(tag)) {
+      const path = childPath(`${STATE}/releases`, tag);
+      if (path && isFile(`${path}/index.html`)) return path;
+    }
+    return ROOT;
+  }
+
+  function versionOf(root) {
+    const kernel = readText(`${root}/os/kernel.js`);
+    const m = kernel && /KERNEL_VERSION = '([^']+)'/.exec(kernel);
+    if (m) return m[1];
+    try {
+      return JSON.parse(readText(`${root}/package.json`)).version ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  // --------------------------------------------------------- updates
+  let installing = false;
+
+  async function installRelease(tag) {
+    const url = `https://codeload.github.com/${REPO}/tar.gz/refs/tags/${tag}`;
+    const archive = await machine.download(url, MAX_DOWNLOAD);
+    const entries = untar(gunzip(archive, 4 * MAX_DOWNLOAD));
+    files.mkdir(`${STATE}/releases`);
+    const work = `${STATE}/update-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    files.mkdir(work);
+    try {
+      const unpacked = `${work}/wors`;
+      files.mkdir(unpacked);
+      for (const e of entries) {
+        // GitHub tarballs have one top-level folder: drop it, and anything that would leave it.
+        const segs = e.path.split('/').slice(1).filter((s) => s && s !== '.');
+        if (!segs.length || segs.some((s) => s === '..' || s.includes('\\') || s.includes('\0'))) continue;
+        const dest = `${unpacked}/${segs.join('/')}`;
+        if (e.type === 'dir') {
+          files.mkdir(dest);
+        } else {
+          files.mkdir(dest.slice(0, dest.lastIndexOf('/')));
+          files.writeFile(dest, e.data);
+        }
+      }
+      if (!isFile(`${unpacked}/index.html`)) throw new Error("that release doesn't look like WOrS");
+      const final = `${STATE}/releases/${tag}`;
+      files.remove(final);
+      files.rename(unpacked, final);
+      files.writeFile(`${STATE}/current.tmp`, utf8(tag));
+      files.rename(`${STATE}/current.tmp`, `${STATE}/current`);
+      // Keep only the new release: rollback goes to the built-in WOrS.
+      for (const old of files.list(`${STATE}/releases`) || []) if (old !== tag) files.remove(`${STATE}/releases/${old}`);
+      return versionOf(final);
+    } finally {
+      files.remove(work);
+    }
+  }
+
+  async function update(req) {
+    let b;
+    try {
+      b = parseBody(req);
+    } catch {
+      throw new HostError(400, 'send JSON: {"tag": "v1.2.3"}');
+    }
+    const tag = b.tag;
+    if (typeof tag !== 'string' || !TAG_RE.test(tag)) throw new HostError(400, 'tag must look like v1.2.3');
+    if (installing) throw new HostError(409, 'an update is already being installed');
+    installing = true;
+    try {
+      return { ok: true, installed: tag, version: await installRelease(tag) };
+    } catch (e) {
+      const err = asHostError(e);
+      if (err.status === 501) throw err; // this machine can't download at all
+      throw new HostError(502, `couldn't install ${tag}: ${err.message}`);
+    } finally {
+      installing = false;
+    }
+  }
+
+  function rollback() {
+    files.remove(`${STATE}/current`);
+    return { ok: true, version: versionOf(ROOT) };
+  }
+
+  // --------------------------------------------------------- storage
+  let settingUp = false;
+
+  function describe(d) {
+    return { device: d.device, model: (d.model || '').trim() || null, size: Number(d.size) || 0, removable: Boolean(d.removable), transport: d.transport ?? null };
+  }
+
+  /** What a person agreed to: this mode, on this very disk (docs/host-api.md: opaque to WOrS). */
+  function confirmToken(mode, d) {
+    const ident = String(d.wwn || '').trim() || [d.serial, d.model].map((x) => String(x || '').trim()).join('|');
+    return sha256(JSON.stringify([mode, d.device, ident, Number(d.size) || 0])).slice(0, 20);
+  }
+
+  async function storageStatus() {
+    const st = await machine.storageState();
+    const disks = await machine.blockDevices();
+    const medium = st.medium ? disks.find((d) => d.device === st.medium) ?? null : null;
+    const status = {
+      live: Boolean(st.live), persistent: Boolean(st.persistence), medium: medium ? describe(medium) : null,
+      persistence: null, pending: null, options: [],
+    };
+    if (st.persistence) {
+      status.persistence = st.persistence;
+      return status;
+    }
+    const labelled = disks.flatMap((d) => d.volumes || []).find((v) => v.label === PERSISTENCE_LABEL);
+    if (labelled) {
+      // Made, but only used from the next boot.
+      status.pending = { device: labelled.device, reboot: true };
+      return status;
+    }
+    if (medium && !medium.readOnly) {
+      const free = await machine.freeSpace(medium.device);
+      if (free && free.bytes >= MIN_FREE) {
+        status.options.push({ ...describe(medium), mode: 'free-space', free: free.bytes, erases: false, confirm_token: confirmToken('free-space', medium) });
+      }
+    }
+    for (const d of disks) {
+      if (d.device === medium?.device || d.readOnly || d.inUse || (Number(d.size) || 0) < MIN_DISK) continue;
+      // No WWN or serial: two identical disks would look the same, so never erase it.
+      if (!String(d.wwn || '').trim() && !String(d.serial || '').trim()) continue;
+      status.options.push({ ...describe(d), mode: 'erase-disk', erases: true, confirm_token: confirmToken('erase-disk', d) });
+    }
+    return status;
+  }
+
+  async function enablePersistence(req) {
+    const { mode, device, confirm_token: token } = parseBody(req);
+    if (mode !== 'free-space' && mode !== 'erase-disk') throw new HostError(400, 'mode must be "free-space" or "erase-disk"');
+    if (typeof device !== 'string' || typeof token !== 'string' || !token) {
+      throw new HostError(400, "send the option's confirm_token, to show a person agreed to this");
+    }
+    if (settingUp) throw new HostError(409, 'storage is already being set up');
+    settingUp = true;
+    try {
+      const status = await storageStatus();
+      if (status.persistent || status.pending) {
+        throw new HostError(409, status.persistent ? 'files are already kept' : 'reboot to start keeping files');
+      }
+      const option = status.options.find((o) => o.device === device && o.mode === mode);
+      if (!option) throw new HostError(404, `${device} isn't offered for ${mode}`);
+      if (option.confirm_token !== token) {
+        throw new HostError(409, `${device} isn't the disk you agreed to any more (was it swapped?). Look again and confirm.`);
+      }
+      let part;
+      if (mode === 'free-space') {
+        const free = await machine.freeSpace(device);
+        if (!free) throw new HostError(500, `${device} has no free space any more`);
+        part = await machine.addPartition(device, free.start);
+        try {
+          await machine.formatPersistence(part);
+        } catch (e) {
+          // Give the space back, so trying again starts from where we were.
+          try { await machine.removePartition(device, part); } catch { /* keep the first error */ }
+          throw e;
+        }
+      } else {
+        part = await machine.eraseAndPartition(device);
+        await machine.formatPersistence(part);
+      }
+      return [202, { ok: true, device: part, reboot: true }];
+    } finally {
+      settingUp = false;
+    }
+  }
+
+  // --------------------------------------------------------- network
+  async function networkStatus() {
+    const s = await machine.networkStatus();
+    const wired = s.wired ? { device: s.wired.device, connection: s.wired.connection ?? '' } : null;
+    let wifi = null;
+    if (s.wifi) {
+      wifi = { device: s.wifi.device, connected: Boolean(s.wifi.connected), ssid: null, signal: null };
+      if (wifi.connected && s.wifi.ssid) {
+        wifi.ssid = s.wifi.ssid;
+        wifi.signal = s.wifi.signal ?? null;
+        if (s.wifi.security !== undefined) wifi.security = s.wifi.security;
+      }
+    }
+    const connectivity = ['full', 'limited', 'portal', 'none'].includes(s.connectivity) ? s.connectivity : 'unknown';
+    return {
+      state: wired ? 'wired' : wifi?.connected ? 'wifi' : 'offline',
+      connectivity, internet: connectivity === 'full', wired, wifi,
+    };
+  }
+
+  async function wifiDevice() {
+    const s = await networkStatus();
+    if (!s.wifi) throw new HostError(404, 'this computer has no Wi-Fi');
+    return s.wifi;
+  }
+
+  async function wifiNetworks(rescan) {
+    await wifiDevice();
+    const raw = await machine.wifiScan(rescan);
+    const saved = new Set(await machine.wifiSaved());
+    const best = new Map();
+    for (const r of raw) {
+      if (!r.ssid) continue; // hidden network
+      const security = String(r.security || '').trim();
+      const n = {
+        ssid: r.ssid, signal: Math.max(0, Math.min(100, Number(r.signal) || 0)), security: security === '--' ? '' : security,
+        active: Boolean(r.active), saved: saved.has(r.ssid),
+      };
+      n.secure = Boolean(n.security);
+      const old = best.get(n.ssid);
+      if (!old || n.active || (!old.active && n.signal > old.signal)) best.set(n.ssid, n);
+    }
+    const key = (n) => [n.active ? 0 : 1, n.saved ? 0 : 1, -n.signal];
+    return [...best.values()].sort((x, y) => {
+      const a = key(x);
+      const b = key(y);
+      return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (x.ssid.toLowerCase() < y.ssid.toLowerCase() ? -1 : 1);
+    });
+  }
+
+  async function wifiConnect(req) {
+    const b = parseBody(req);
+    const ssid = cleanText(b.ssid, 'ssid', 32);
+    const password = b.password === undefined || b.password === null || b.password === '' ? null : cleanText(b.password, 'password', 64);
+    await wifiDevice();
+    await machine.wifiConnect(ssid, password);
+    return { ok: true, ...(await networkStatus()) };
+  }
+
+  async function wifiDisconnect() {
+    const wifi = await wifiDevice();
+    if (wifi.connected) await machine.wifiDisconnect(wifi.device);
+    return { ok: true, ...(await networkStatus()) };
+  }
+
+  async function wifiForget(req) {
+    const ssid = cleanText(parseBody(req).ssid, 'ssid', 32);
+    const n = await machine.wifiForget(ssid);
+    if (!n) throw new HostError(404, `no saved network called ${ssid}`);
+    return { ok: true, forgotten: n };
+  }
+
+  // ------------------------------------------------------------ info
+  function info() {
+    const root = servedRoot();
+    const sys = platform.system();
+    const out = {
+      name: config.name || 'WOrS Live',
+      kind: 'bare-metal',
+      hostname: sys.hostname || 'wors',
+      ...(sys.os === 'Linux' ? { linux: sys.release } : {}),
+      arch: sys.arch,
+      version: versionOf(root),
+      builtin: versionOf(ROOT),
+      updated: root !== ROOT,
+      update: Boolean(machine.features?.update),
+      storage: Boolean(machine.features?.storage),
+      network: Boolean(machine.features?.network),
+    };
+    if (FAKE) out.fake = true;
+    return out;
+  }
+
+  // ---------------------------------------------------------- routes
+  const GET = {
+    '/_host/info': info,
+    '/_host/storage': storageStatus,
+    '/_host/network': networkStatus,
+    '/_host/network/wifi': async (req) => ({ networks: await wifiNetworks(req.query.split('&').includes('rescan=1')) }),
+  };
+  const POST = {
+    '/_host/update': update,
+    '/_host/rollback': rollback,
+    '/_host/storage/enable': enablePersistence,
+    '/_host/network/connect': wifiConnect,
+    '/_host/network/disconnect': wifiDisconnect,
+    '/_host/network/forget': wifiForget,
+    '/_host/poweroff': () => [202, { ok: true, action: 'poweroff' }, () => power('poweroff')],
+    '/_host/reboot': () => [202, { ok: true, action: 'reboot' }, () => power('reboot')],
+  };
+  if (FAKE) {
+    GET['/_host/fake'] = () => ({ ok: true, ...machine.fake.state() });
+    POST['/_host/fake/reset'] = (req) => {
+      const body = parseBody(req);
+      machine.fake.reset(body);
+      rollback(); // the fake machine starts with the built-in WOrS
+      return { ok: true, ...machine.fake.state() };
+    };
+    rollback();
+  }
+
+  function power(action) {
+    // Answer first, then act half a second later, so the answer gets out.
+    platform.setTimeout(() => {
+      Promise.resolve()
+        .then(() => machine.power(action))
+        .catch((e) => platform.log(`wors-host: ${action} failed: ${e && e.message}`));
+    }, 500);
+  }
+
+  function trusted(req) {
+    if (req.headers['x-wors-host'] !== '1') return false;
+    const origin = req.headers.origin;
+    return origin === undefined || ALLOWED_ORIGINS.has(origin);
+  }
+
+  async function hostApi(req) {
+    const routes = req.method === 'GET' || req.method === 'HEAD' ? GET : req.method === 'POST' ? POST : {};
+    const route = Object.prototype.hasOwnProperty.call(routes, req.path) ? routes[req.path] : null;
+    if (!route) return [404, { error: 'not found' }];
+    if (!trusted(req)) {
+      // info pretends not to exist, so a page can't even tell it's on WOrS.
+      return req.path === '/_host/info' ? [404, { error: 'not found' }] : [403, { error: 'forbidden' }];
+    }
+    try {
+      const out = await route(req);
+      return Array.isArray(out) ? out : [200, out];
+    } catch (e) {
+      const err = asHostError(e);
+      return [err.status, { error: err.message }];
+    }
+  }
+
+  // ----------------------------------------------------- static files
+  function staticFile(req) {
+    const notFound = [404, 'text/plain; charset=utf-8', utf8('not found\n')];
+    let segments;
+    try {
+      segments = req.path.split('/').map(decodeURIComponent);
+    } catch {
+      return [400, 'text/plain; charset=utf-8', utf8('bad path\n')];
+    }
+    if (segments.some((s) => s === '..' || s.includes('/') || s.includes('\\') || s.includes('\0'))) return notFound;
+    let path = childPath(servedRoot(), ...segments.filter((s) => s && s !== '.'));
+    if (!path) return notFound;
+    if (isDir(path)) {
+      if (!req.path.endsWith('/')) return [301, null, null, { Location: req.path + '/' + (req.query ? '?' + req.query : '') }];
+      path = `${path}/index.html`;
+    }
+    if (!isFile(path)) return notFound;
+    const data = files.readFile(path);
+    if (!data) return notFound;
+    const ext = path.slice(path.lastIndexOf('/') + 1).split('.').pop().toLowerCase();
+    return [200, TYPES[ext] || 'application/octet-stream', data];
+  }
+
+  // ------------------------------------------------------------ HTTP
+  function send(conn, status, type, data, extra = {}, head = false) {
+    const lines = [`HTTP/1.1 ${status} ${REASONS[status] || 'Status'}`, 'Server: wors-host', 'Cache-Control: no-cache', 'Connection: close'];
+    if (type) lines.push(`Content-Type: ${type}`);
+    lines.push(`Content-Length: ${data ? data.length : 0}`);
+    for (const [k, v] of Object.entries(extra)) lines.push(`${k}: ${v}`);
+    const headBytes = utf8(lines.join('\r\n') + '\r\n\r\n');
+    if (!head && data && data.length) {
+      const all = new Uint8Array(headBytes.length + data.length);
+      all.set(headBytes);
+      all.set(data, headBytes.length);
+      conn.write(all);
+    } else {
+      conn.write(headBytes);
+    }
+    conn.close();
+  }
+
+  const sendJson = (conn, status, obj, head) => send(conn, status, 'application/json', utf8(JSON.stringify(obj)), {}, head);
+
+  async function handle(conn, req) {
+    if (req.method === 'OPTIONS') return send(conn, 403, null, null); // never approve a preflight
+    if (req.path.startsWith('/_host/')) {
+      const [status, obj, after] = await hostApi(req);
+      sendJson(conn, status, obj, req.method === 'HEAD');
+      if (after) after();
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return send(conn, 405, 'text/plain; charset=utf-8', utf8('method not allowed\n'), { Allow: 'GET, HEAD' });
+    }
+    const [status, type, data, extra] = staticFile(req);
+    send(conn, status, type, data, extra, req.method === 'HEAD');
+  }
+
+  function parseHead(text) {
+    const lines = text.split('\r\n');
+    const m = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(lines[0]);
+    if (!m) return null;
+    const headers = {};
+    for (const line of lines.slice(1)) {
+      const i = line.indexOf(':');
+      if (i <= 0) return null;
+      const name = line.slice(0, i).trim().toLowerCase();
+      if (!(name in headers)) headers[name] = line.slice(i + 1).trim();
+    }
+    const target = m[2];
+    const q = target.indexOf('?');
+    const length = Number(headers['content-length'] || 0);
+    if (!Number.isInteger(length) || length < 0) return null;
+    return { method: m[1], path: q < 0 ? target : target.slice(0, q), query: q < 0 ? '' : target.slice(q + 1), headers, length };
+  }
+
+  function findHeadEnd(buf, len) {
+    for (let i = 3; i < len; i++) if (buf[i] === 10 && buf[i - 1] === 13 && buf[i - 2] === 10 && buf[i - 3] === 13) return i - 3;
+    return -1;
+  }
+
+  function onConnection(conn) {
+    let buf = new Uint8Array(4096);
+    let len = 0;
+    let req = null;
+    let done = false;
+    const timer = platform.setTimeout(() => finish(), 30000);
+    const finish = () => {
+      if (!done) {
+        done = true;
+        conn.close();
+      }
+    };
+    const closeOnce = conn.close.bind(conn);
+    conn.close = () => {
+      done = true;
+      platform.clearTimeout(timer);
+      closeOnce();
+    };
+    const reply = (status, obj) => {
+      conn.onData = null;
+      sendJson(conn, status, obj);
+    };
+    conn.onData = (chunk) => {
+      if (done) return;
+      if (chunk === null) return conn.close(); // the client hung up
+      if (len + chunk.length > buf.length) {
+        let size = buf.length * 2;
+        while (size < len + chunk.length) size *= 2;
+        const bigger = new Uint8Array(size);
+        bigger.set(buf.subarray(0, len));
+        buf = bigger;
+      }
+      buf.set(chunk, len);
+      len += chunk.length;
+      if (!req) {
+        const end = findHeadEnd(buf, len);
+        if (end < 0) {
+          if (len > MAX_HEAD) reply(400, { error: 'request headers too large' });
+          return;
+        }
+        req = parseHead(fromUtf8(buf.subarray(0, end)) ?? '');
+        if (!req) return reply(400, { error: 'bad request' });
+        req.bodyStart = end + 4;
+      }
+      if (req.length > MAX_READ) return reply(413, { error: 'the body is too large' });
+      if (len - req.bodyStart < req.length) return;
+      conn.onData = null;
+      if (req.length > MAX_BODY) return reply(413, { error: `send at most ${MAX_BODY} bytes` });
+      req.body = buf.slice(req.bodyStart, req.bodyStart + req.length);
+      handle(conn, req).catch((e) => {
+        if (!done) sendJson(conn, 500, { error: `${e && e.name}: ${e && e.message}` });
+      });
+    };
+  }
+
+  const server = platform.listen('127.0.0.1', PORT, onConnection);
+  platform.log(`wors-host serving ${ROOT} on http://127.0.0.1:${PORT}/ (${machine.name || 'machine'}${FAKE ? ', test mode' : ''})`);
+  return { stop: () => server && server.close && server.close() };
+}

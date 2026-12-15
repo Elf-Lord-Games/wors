@@ -25,7 +25,7 @@ jobs:
       - name: Python and shell syntax
         run: |
           python3 -m py_compile boot/host/wors-host.py boot/host/test_wors_host.py boot/test-boot.py
-          for f in boot/build.sh boot/host/wors-session boot/host/wors-diag tests/engines/install.sh; do
+          for f in boot/build.sh boot/host/wors-session boot/host/wors-diag host/build.sh tests/engines/install.sh; do
             [ -f "$f" ] && sh -n "$f"
           done
 
@@ -40,6 +40,17 @@ jobs:
             sleep 0.2
           done
           node tests/host-api/run.mjs --base http://127.0.0.1:8090
+
+      - name: Host API conformance (the JavaScript host on QuickJS-ng, in test mode)
+        run: |
+          sh host/build.sh "$RUNNER_TEMP/host"
+          WORS_HOST_FAKE=1 WORS_PORT=8091 WORS_ROOT="$PWD" WORS_STATE="$RUNNER_TEMP/wors-state-js" \
+            "$RUNNER_TEMP/host/wors-qjs" host/wors-host.js &
+          for i in $(seq 50); do
+            curl -sf -H 'X-WOrS-Host: 1' http://127.0.0.1:8091/_host/info >/dev/null && break
+            sleep 0.2
+          done
+          node tests/host-api/run.mjs --base http://127.0.0.1:8091
 
       - name: No CRLF in shell scripts
         run: |
