@@ -69,7 +69,7 @@ Still Debian underneath, but you could use it as your computer.
 Linux stays, but only as the code that talks to hardware; there's no Debian left to see.
 
 - Replace the Debian userland (systemd, bash, Python, live-boot) with a single initramfs: the Linux kernel, a tiny init, the host, and the browser engine.
-- Rewrite `wors-host` in JavaScript on a native QuickJS build. Then the only native code WOrS ships is QuickJS itself, and the host is written in the same language as the rest of the OS.
+- Rewrite `wors-host` in JavaScript on a native QuickJS build. Then the only native code WOrS ships is QuickJS itself, and the host is written in the same language as the rest of the OS. Started: [`host/`](../host) is the host API in plain JavaScript over a small set of native [hooks](host-hooks.md), which the stage-3 kernel can implement to reuse it unchanged.
 - Drive the display directly (DRM/KMS) instead of through a Wayland compositor, and consider a smaller engine built for this (WPE WebKit) alongside Chromium.
 - Result: an image that's a kernel, one JavaScript runtime and one browser engine.
 

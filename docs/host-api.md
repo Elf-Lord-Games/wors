@@ -7,10 +7,11 @@ Hosts today:
 | Host | Where | Implements |
 | --- | --- | --- |
 | [`boot/host/wors-host.py`](../boot/host/wors-host.py) | Bare metal: the bootable image, Debian live underneath | everything below |
+| [`host/`](../host) | The host in JavaScript on QuickJS-ng: a plain-JavaScript core over native [hooks](host-hooks.md), for Linux and for the WOrS kernel | everything below |
 | [`desktop/server.js`](../desktop/server.js) | The Electron app | `info`, `poweroff`, `reboot`, `update`, `rollback` |
 | none | WOrS Lite in a browser tab | nothing: `_host/info` doesn't answer, and WOrS knows it's in a tab |
 
-The long-term plan is to drop Linux. A future host written for something else only has to answer these endpoints the same way, and WOrS won't notice.
+The long-term plan is to drop Linux. A future host written for something else only has to answer these endpoints the same way, and WOrS won't notice. The easiest way: reuse the JavaScript host's core, and implement only its [hooks](host-hooks.md) (sockets, files, disks, Wi-Fi, power).
 
 ## Rules for every endpoint
 
@@ -225,7 +226,7 @@ Two endpoints exist only in test mode (a real host answers **404**). They need t
 
 **Power.** `poweroff` and `reboot` answer **202** as usual, then only append `"poweroff"` or `"reboot"` to `power`.
 
-**Updates.** Nothing is downloaded, and the same files are still served. Each install takes about a second, so a second `POST /_host/update` meanwhile is **409**. Tag `v0.0.0` fails with **502**. Any other valid tag `vX.Y.Z` succeeds with version `X.Y.Z`: `info` then has `"version": "X.Y.Z"`, `"updated": true`, `builtin` unchanged. `rollback` undoes it. Reset forgets it.
+**Updates.** Nothing is downloaded. Which files are served while a fake update is installed is up to the host (wors-host.py keeps serving the same ones; the JavaScript host serves a two-file stub release); the suite doesn't look. Each install takes about a second, so a second `POST /_host/update` meanwhile is **409**. Tag `v0.0.0` fails with **502**. Any other valid tag `vX.Y.Z` succeeds with version `X.Y.Z`: `info` then has `"version": "X.Y.Z"`, `"updated": true`, `builtin` unchanged. `rollback` undoes it. Reset forgets it.
 
 **Storage.** Sizes in bytes; GiB is 1024³.
 
