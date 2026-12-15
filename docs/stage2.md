@@ -53,7 +53,32 @@ These are stubbed. The host says so honestly, so WOrS hides the features (`/_hos
 
 ## Size and boot time
 
-The CI job [`stage2.yml`](../.github/workflows/stage2.yml) builds the image, fetches the latest Debian ISO built on `main`, boots both in QEMU on the same runner, and reports in its summary. See the pull request that added this for the first measurement.
+Both images measured back to back with [`boot/stage2/test-boot.py`](../boot/stage2/test-boot.py) `--compare`, in QEMU with KVM (2 CPUs, 3 GB, virtio-vga, 1280x800), on the same machine. The Debian ISO is the last one CI built on `main` (December 12, 2026). "WOrS on screen" is the moment the screen first shows what it then keeps showing, the WOrS sign-in screen in both cases, timed from the moment QEMU starts, firmware included.
+
+| | Debian ISO (stage 1) | Stage 2 |
+| --- | --- | --- |
+| Image | 1,003 MB (`wors.iso`) | 211 MB (`wors-stage2.img`) |
+| WOrS on screen | 37.1 s | 6.1 s |
+| Kernel start to WOrS asking the host for `/_host/info` | | 2.2 s |
+| Power off from WOrS to the machine off | | 1.8 s |
+
+The stage-2 image boots with UEFI (OVMF) and the ISO with QEMU's BIOS (SeaBIOS), which is the ISO test's setup, so the firmware differs. Without KVM (CI runners without it), everything is a few times slower. CI repeats the measurement on every change to `boot/stage2/` and puts it in the job summary.
+
+Where the 211 MB goes (`out/stage2/sizes.txt`), uncompressed, then compressed with zstd into a 182 MB initramfs:
+
+| | Uncompressed |
+| --- | --- |
+| Chromium | 364 MB |
+| Kernel modules | 160 MB |
+| Shared libraries | 58 MB |
+| WOrS | 7 MB |
+| The host (`wors-qjs` 2.3 MB, `wors-host.js` 26 KB) | 2.4 MB |
+| `init` | 0.7 MB |
+| Kernel | 8 MB |
+
+The obvious next cuts: kernel modules (most are drivers for hardware a WOrS machine won't have) and Chromium's own bundled libraries.
+
+![The stage-2 image after signing in: the WOrS desktop](stage2-desktop.png)
 
 ## Building and testing it
 
