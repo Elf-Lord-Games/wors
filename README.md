@@ -95,16 +95,27 @@ Installed apps are ordinary web pages served from your origin, so, like anything
 - **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), wallpaper, kernel config, storage, backup to .zip and restore, and factory reset.
 - **Assistant**: an AI agent that operates the OS for you. See [The Assistant](#the-assistant).
 
-The desktop has the things you'd expect: a start menu that searches apps and files, right-click menus, window snapping (drag to an edge, or Alt+arrows), and your windows come back after a reboot (`/var/lib/session.json`).
+The desktop has the things you'd expect from an operating system:
+
+- A start menu that searches apps, files, Settings pages and actions ("lock", "dark mode"), with account and power menus: Lock, Sleep, Sign out, Restart, Shut down.
+- A notification center with quick settings (click the clock, or Alt+N; on a phone, tap the status bar): dark mode, Do not disturb, sounds, volume, brightness, network and battery, a calendar, and the notifications you missed.
+- A lock screen (Alt+L). WOrS has no passwords, so it's a privacy screen, and it stays locked across a reload.
+- A window switcher (hold Alt, press `), and snapping to halves, quarters (drag to a corner) or the whole screen (drag to the top).
+- Right-click menus, Properties for any file, default apps per file type, Undo after Move to Trash, and drag and drop between Files and the Desktop.
+- Settings for appearance (dark, light or automatic, and an accent colour), accessibility (text size, high contrast, animations), date and time, and sounds, all written to `/etc/user.css` and `/etc/kernel.css`, plus a first-run setup that asks for the important ones.
+- Your windows come back after a reboot (`/var/lib/session.json`).
 
 | Hotkey | Does |
 | --- | --- |
 | Ctrl+Space | Open the start menu and search |
+| Alt+/ | Show every keyboard shortcut |
+| Alt+N | Notifications and quick settings |
+| Alt+L | Lock |
 | Alt+T / Alt+E | Terminal / Files |
 | Alt+A | Summon the Assistant |
 | Alt+Left / Right / Up / Down | Snap left / right, maximize, restore |
 | Alt+Q | Close the window |
-| Alt+` | Switch windows |
+| Alt+` (Alt+Shift+` backwards) | Switch windows. Alt+Tab belongs to your real OS. |
 
 ## The Assistant
 

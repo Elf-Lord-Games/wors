@@ -1,4 +1,5 @@
 import W, { fs, req, base, VERSION } from '../../os/sdk.js';
+import { ACCENTS, TEXT_SIZES, getCssVar, setCssVar, readTheme, setTheme, readA11y, setA11y, generatedBlocks } from '../../os/prefs.js';
 
 W.applyTheme('settings');
 const $ = (id) => document.getElementById(id);
@@ -9,10 +10,12 @@ document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click
   document.querySelectorAll('nav button, section').forEach((x) => x.classList.remove('active'));
   b.classList.add('active');
   $(b.dataset.tab).classList.add('active');
+  b.setAttribute('aria-current', 'page');
+  document.querySelectorAll('nav button').forEach((x) => { if (x !== b) x.removeAttribute('aria-current'); });
   if (b.dataset.tab === 'storage') loadStorage();
   if (b.dataset.tab === 'updates') loadUpdates();
+  if (loaders[b.dataset.tab]) loaders[b.dataset.tab]();
 }));
-if (W.args.tab) document.querySelector(`nav button[data-tab="${W.args.tab}"]`)?.click();
 
 /* ---------------------------------------------------------- live editors */
 
@@ -139,8 +142,9 @@ for (const [name, css] of Object.entries(PRESETS)) {
   const b = document.createElement('button');
   b.textContent = name;
   b.addEventListener('click', async () => {
-    const wp = ($('userCss').value.match(WP_RE) || [''])[0];
-    const t = HEADER + (css ? `\n/* Preset: ${name} */\n${css}` : '') + (wp ? '\n' + wp : '');
+    // A preset replaces your hand-written CSS but keeps the mode, accent, accessibility and wallpaper settings.
+    const kept = generatedBlocks($('userCss').value);
+    const t = HEADER + (css ? `\n/* Preset: ${name} */\n${css}` : '') + (kept ? '\n' + kept : '');
     $('userCss').value = t;
     await fs.write('/etc/user.css', t);
     $('userSaved').textContent = `Applied "${name}". Everything you can see just got restyled by one PUT request.`;
@@ -235,8 +239,149 @@ Everything is a web app. We took that literally.`;
 $('openHome').onclick = () => W.run('browser', { url: base + 'os/home.html' });
 $('openKernel').onclick = () => W.run('notepad', { path: '/boot/kernel.js' });
 
+
+/* ------------------------------------------- appearance, a11y, time, sound */
+
+async function editUserCss(fn) {
+  const css = await fs.read('/etc/user.css').catch(() => '');
+  const next = fn(css);
+  if (next !== css) await fs.write('/etc/user.css', next);
+  $('userCss').value = next;
+  return next;
+}
+async function setKernel(name, value, comment) {
+  const css = await fs.read('/etc/kernel.css').catch(() => ':root {\n}\n');
+  const next = setCssVar(css, name, value, comment);
+  await fs.write('/etc/kernel.css', next);
+  $('kernelCss').value = next;
+}
+const pressed = (group, attr, value) => group.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset[attr] === value)));
+
+for (const [name, color] of ACCENTS) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'swatch';
+  b.dataset.color = color;
+  b.title = name;
+  b.setAttribute('aria-label', name);
+  b.style.background = color;
+  b.addEventListener('click', async () => {
+    const accent = color === ACCENTS[0][1] ? '' : color;
+    await editUserCss((css) => setTheme(css, { ...readTheme(css), accent }));
+    loadLook();
+  });
+  $('accents').append(b);
+}
+$('modeSeg').querySelectorAll('button').forEach((b) => b.addEventListener('click', async () => {
+  await editUserCss((css) => setTheme(css, { ...readTheme(css), mode: b.dataset.mode }));
+  loadLook();
+}));
+for (const [v, label] of TEXT_SIZES) {
+  const o = document.createElement('option');
+  o.value = String(v);
+  o.textContent = `${label} (${Math.round(v * 100)}%)`;
+  $('textSize').append(o);
+}
+const saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$('textSize').value, contrast: $('contrast').checked, motion: $('motion').checked }));
+$('textSize').onchange = saveA11y;
+$('contrast').onchange = saveA11y;
+$('motion').onchange = saveA11y;
+
+async function loadLook() {
+  const css = await fs.read('/etc/user.css').catch(() => '');
+  const t = readTheme(css);
+  pressed($('modeSeg'), 'mode', t.mode);
+  const accent = t.accent || ACCENTS[0][1];
+  $('accents').querySelectorAll('.swatch').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.color.toLowerCase() === accent.toLowerCase())));
+  const a = readA11y(css);
+  $('textSize').value = String(a.scale);
+  if ($('textSize').value !== String(a.scale)) $('textSize').value = '1';
+  $('contrast').checked = a.contrast;
+  $('motion').checked = a.motion;
+}
+
+async function loadTime() {
+  const css = await fs.read('/etc/kernel.css').catch(() => '');
+  pressed($('clockSeg'), 'v', getCssVar(css, 'clock-format', '24h'));
+  $('clockSeconds').checked = getCssVar(css, 'clock-seconds', 'off') === 'on';
+  $('clockDate').checked = getCssVar(css, 'clock-date', 'on') !== 'off';
+  let tz = '';
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { /* */ }
+  const off = -new Date().getTimezoneOffset();
+  $('tzInfo').textContent = `${tz || 'Your device\'s time zone'} (UTC${off >= 0 ? '+' : '−'}${String(Math.floor(Math.abs(off) / 60)).padStart(2, '0')}:${String(Math.abs(off) % 60).padStart(2, '0')}). WOrS uses your device's.`;
+}
+$('clockSeg').querySelectorAll('button').forEach((b) => b.addEventListener('click', async () => {
+  await setKernel('clock-format', b.dataset.v, 'Clock: 24h | 12h');
+  pressed($('clockSeg'), 'v', b.dataset.v);
+}));
+$('clockSeconds').onchange = () => setKernel('clock-seconds', $('clockSeconds').checked ? 'on' : 'off', 'Show seconds in the taskbar clock: on | off');
+$('clockDate').onchange = () => setKernel('clock-date', $('clockDate').checked ? 'on' : 'off', 'Show the date under the taskbar clock: on | off');
+
+async function loadSound() {
+  const css = await fs.read('/etc/kernel.css').catch(() => '');
+  $('sounds').checked = getCssVar(css, 'system-sounds', 'on') !== 'off';
+  $('volume').value = getCssVar(css, 'volume', '60');
+  $('dnd').checked = getCssVar(css, 'do-not-disturb', 'off') === 'on';
+}
+$('sounds').onchange = () => setKernel('system-sounds', $('sounds').checked ? 'on' : 'off', 'System sounds: on | off');
+$('volume').onchange = () => setKernel('volume', $('volume').value, 'System sound volume, 0-100');
+$('dnd').onchange = () => setKernel('do-not-disturb', $('dnd').checked ? 'on' : 'off', 'Do not disturb: notifications wait in the notification center. on | off');
+$('testSound').onclick = async () => {
+  await W.notify('Test notification', 'This is what notifications look like. And sound like.', '🔔');
+  $('soundSaved').textContent = $('dnd').checked ? 'Sent. Do not disturb is on, so it went straight to the notification center.' : 'Sent.';
+};
+
+async function loadDefaults() {
+  const d = await W.defaults.get();
+  const rows = Object.entries(d).sort(([a], [b]) => a.localeCompare(b));
+  const body = $('defaultsList');
+  body.replaceChildren();
+  if (!rows.length) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td colspan="3" class="muted">No choices yet: every type opens with the app WOrS picks. Change one from a file\'s Properties.</td>';
+    body.append(tr);
+  }
+  for (const [ext, app] of rows) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td class="mono"></td><td></td><td><button type="button">Reset</button></td>';
+    tr.children[0].textContent = '.' + ext;
+    tr.children[1].textContent = app;
+    tr.querySelector('button').setAttribute('aria-label', `Reset .${ext}`);
+    tr.querySelector('button').onclick = async () => { await W.defaults.set('x.' + ext, ''); loadDefaults(); };
+    body.append(tr);
+  }
+}
+
+async function loadAbout() {
+  const rows = [['WOrS', `${VERSION} (the Web Operating System)`], ['Machine', W.machine]];
+  let host = 'Browser tab (WOrS Lite)';
+  try { const b = top.document.body.classList; host = b.contains('wors-electron') ? 'Desktop app (Electron)' : b.contains('wors-bare-metal') ? 'Bare metal (bootable image)' : host; } catch { /* */ }
+  rows.push(['Runs on', host], ['Kernel', 'os/kernel.js in QuickJS/WebAssembly, behind a service worker']);
+  try {
+    const j = await (await req('GET', 'sys/meminfo')).json();
+    rows.push(['Storage', `${W.fmtBytes(j.storage.usedBytes)} used of ${W.fmtBytes(j.storage.quotaBytes)}`]);
+    rows.push(['Kernels running', `${j.kernels.running} (${j.kernels.bundled} bundled inside apps)`]);
+  } catch { /* */ }
+  try { rows.push(['Processes', String((await W.proc.list()).length)]); } catch { /* */ }
+  rows.push(['Processor', `${navigator.hardwareConcurrency || '?'} cores (borrowed from your browser)`]);
+  rows.push(['Display', `${screen.width} × ${screen.height}${devicePixelRatio !== 1 ? ` at ${devicePixelRatio}×` : ''}`]);
+  rows.push(['Browser', navigator.userAgent]);
+  rows.push(['Language', navigator.language || 'unknown']);
+  const dl = $('sysInfo');
+  dl.replaceChildren();
+  for (const [k, v] of rows) {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = v;
+    dl.append(dt, dd);
+  }
+}
+const loaders = { appearance: loadLook, accessibility: loadLook, datetime: loadTime, sound: loadSound, defaults: loadDefaults, about: loadAbout };
+
 loadUser();
 loadKernel().then(() => syncMode($('kernelCss').value));
+const startTab = document.querySelector(`nav button[data-tab="${W.args.tab}"]`) || document.querySelector('nav button[data-tab="appearance"]');
+startTab.click();
+W.on((m) => { if (m.type === 'fs-change' && m.machine === W.machine && (m.path === '/etc/user.css' || m.path === '/etc/kernel.css')) { const a = document.querySelector('nav button.active'); if (a && loaders[a.dataset.tab]) loaders[a.dataset.tab](); } });
 
 /* --------------------------------------------------------------- updates */
 

@@ -20,7 +20,7 @@ const ICONS = { dir: '📁', wapp: '🚀', txt: '📄', md: '📄', css: '🎨',
 const iconFor = (e) => (e.type === 'dir' ? ICONS.dir : ICONS[(e.name.split('.').pop() || '').toLowerCase()] || '📄');
 const inTrash = () => cwd === TRASH;
 const full = (name) => norm(name, cwd);
-const fail = (e) => alert(`${e.status || ''} ${e.message}`);
+const fail = (e) => W.toast(`${e.status || ''} ${e.message}`.trim(), { title: 'Files', error: true });
 
 function renderPlaces() {
   $('places').replaceChildren(...PLACES.map((p) => {
@@ -77,7 +77,24 @@ function render(list) {
     // On a touch screen, tap selects (for Rename, Delete and friends) and a second tap opens: double-clicking with a finger is a lot to ask.
     b.addEventListener('click', () => { if (touch.matches && selected === e) openEntry(e); else select(e, b); });
     b.addEventListener('dblclick', () => openEntry(e));
-    b.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') openEntry(e); if (ev.key === 'Delete') del(); if (ev.key === 'F2') rename(); });
+    b.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && ev.altKey) { ev.preventDefault(); W.properties(p).catch(fail); return; }
+      if (ev.key === 'Enter') openEntry(e);
+      if (ev.key === 'Delete') del();
+      if (ev.key === 'F2') rename();
+    });
+    // Drag a file onto the Desktop, into a folder, or into another Files window.
+    b.draggable = !inTrash();
+    b.addEventListener('dragstart', (ev) => {
+      ev.dataTransfer.setData('application/x-wors-path', p);
+      ev.dataTransfer.setData('text/plain', p);
+      ev.dataTransfer.effectAllowed = 'copyMove';
+    });
+    if (e.type === 'dir') {
+      b.addEventListener('dragover', (ev) => { if ([...ev.dataTransfer.types].includes('application/x-wors-path')) { ev.preventDefault(); b.classList.add('drop'); } });
+      b.addEventListener('dragleave', () => b.classList.remove('drop'));
+      b.addEventListener('drop', (ev) => { b.classList.remove('drop'); const from = ev.dataTransfer.getData('application/x-wors-path'); if (from) { ev.preventDefault(); ev.stopPropagation(); moveInto(from, p, ev.ctrlKey); } });
+    }
     b.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); select(e, b); itemMenu(ev.clientX, ev.clientY, e); });
     grid.append(b);
   }
@@ -100,7 +117,7 @@ function updateButtons() {
 async function openEntry(e) {
   const p = full(e.name);
   if (e.type === 'dir') return nav(p);
-  if (inTrash()) return alert('Restore it from the Trash first.');
+  if (inTrash()) return W.toast('Restore it from the Trash first.', { title: 'Files' });
   try { await W.open(p); } catch (err) { fail(err); }
 }
 
@@ -108,13 +125,18 @@ async function del() {
   if (!selected) return;
   const p = full(selected.name);
   if (inTrash()) {
-    if (!confirm(`Permanently delete ${selected.name}? This sends a DELETE and cannot be undone.`)) return;
+    if (!(await W.confirm(`Permanently delete ${selected.name}? This sends a DELETE and cannot be undone.`, { ok: 'Delete', danger: true }))) return;
     await fs.rm(p, { recursive: true }).catch(fail);
     const info = await fs.readJson(`${TRASH}/.trashinfo.json`).catch(() => ({}));
     delete info[selected.name];
     await fs.write(`${TRASH}/.trashinfo.json`, JSON.stringify(info, null, 2)).catch(() => {});
   } else {
-    try { await W.trash(p); $('status').textContent = `Moved ${selected.name} to the Trash (a MOVE request, not a DELETE).`; } catch (e) { fail(e); }
+    try {
+      const name = selected.name;
+      const inTrashAs = await W.trash(p);
+      $('status').textContent = `Moved ${name} to the Trash (a MOVE request, not a DELETE).`;
+      W.toast(`Moved "${name}" to the Trash.`, { actions: [{ label: 'Undo', action: () => W.restoreFromTrash(inTrashAs) }] });
+    } catch (e) { fail(e); }
   }
   nav(cwd, false);
 }
@@ -134,7 +156,7 @@ async function downloadSel(e = selected) {
 
 async function extract(p) {
   const dir = p.replace(/\.zip$/i, '');
-  if (!confirm(`Extract ${p.split('/').pop()} into ${dir}/ ?`)) return;
+  if (!(await W.confirm(`Extract ${p.split('/').pop()} into ${dir}/ ?`, { ok: 'Extract' }))) return;
   try {
     const entries = await W.unzip(await fs.readBlob(p));
     for (const x of entries) await fs.write(`${dir}/${x.name}`, x.blob, { parents: true });
@@ -185,6 +207,8 @@ function itemMenu(x, y, e) {
     return menu(x, y, [
       { label: 'Restore', icon: '↩️', action: async () => { const to = await W.restoreFromTrash(e.name); $('status').textContent = `Restored to ${to}`; nav(cwd, false); } },
       { label: 'Delete permanently', icon: '🔥', action: del },
+      '-',
+      { label: 'Properties', icon: 'ℹ️', action: () => W.properties(p) },
     ]);
   }
   const items = [{ label: 'Open', icon: '▶️', action: () => openEntry(e) }];
@@ -201,6 +225,8 @@ function itemMenu(x, y, e) {
   items.push({ label: 'Copy', icon: '📋', action: async () => { await fs.copy(p, full(e.name.replace(/(\.[^.]*)?$/, ' copy$1'))); nav(cwd, false); } });
   items.push({ label: 'Rename', icon: '✏️', action: rename });
   items.push({ label: 'Move to Trash', icon: '🗑️', action: del });
+  items.push('-');
+  items.push({ label: 'Properties', icon: 'ℹ️', action: () => W.properties(p) });
   menu(x, y, items);
 }
 
@@ -214,13 +240,15 @@ $('content').addEventListener('contextmenu', (e) => {
     { label: 'Upload files…', icon: '⬆️', action: () => $('upload').click() },
     { label: 'Open Terminal here', icon: '🖥️', action: () => W.run('terminal', { cwd }) },
     { label: 'Refresh', icon: '⟳', action: () => nav(cwd, false) },
+    '-',
+    { label: 'Properties', icon: 'ℹ️', action: () => W.properties(cwd) },
   ]);
 });
 
 /* ---------------------------------------------------------------- toolbar */
 
 async function emptyTrash() {
-  if (!confirm('Permanently delete everything in the Trash?')) return;
+  if (!(await W.confirm('Permanently delete everything in the Trash? This cannot be undone.', { title: 'Empty Trash', ok: 'Empty Trash', danger: true }))) return;
   await W.emptyTrash().catch(fail);
   nav(cwd, false);
 }
@@ -249,7 +277,7 @@ $('newfile').onclick = async () => {
 
 async function uploadFiles(files) {
   for (const f of files) {
-    try { await fs.write(full(f.name), f); } catch (e) { alert(`${f.name}: ${e.status || ''} ${e.message}`); }
+    try { await fs.write(full(f.name), f); } catch (e) { fail({ message: `${f.name}: ${e.status || ''} ${e.message}` }); }
   }
   nav(cwd, false);
 }
@@ -257,8 +285,9 @@ $('upload').onclick = () => $('uploadInput').click();
 $('uploadInput').onchange = (e) => { uploadFiles([...e.target.files]); e.target.value = ''; };
 
 $('install').onclick = () => {
-  const zip = confirm('Install a web app.\n\nOK: pick a .zip file\nCancel: pick a folder\n\nEither way it needs an index.html.');
-  (zip ? $('installZip') : $('installFolder')).click();
+  const r = $('installZip');
+  W.confirm('Install a web app from a .zip file or from a folder. Either way it needs an index.html.', { title: 'Install app', ok: 'Pick a .zip', cancel: 'Pick a folder' })
+    .then((zip) => (zip ? r : $('installFolder')).click());
 };
 
 async function install(name, files) {
@@ -269,9 +298,9 @@ async function install(name, files) {
   try {
     const wapp = await W.installFiles(appName, files, { bundled });
     $('status').textContent = `Installed ${appName} -> ${wapp}${bundled ? ' (2.4 GB with its bundled WOrS)' : ''}`;
-    if (confirm(`${appName} is installed. Launch it now?`)) W.launch(wapp);
+    if (await W.confirm(`${appName} is installed. Launch it now?`, { ok: 'Launch', cancel: 'Not now' })) W.launch(wapp);
   } catch (e) {
-    alert(`Install failed: ${e.message}`);
+    W.toast(`Install failed: ${e.message}`, { title: 'Files', error: true });
   }
 }
 $('installFolder').onchange = (e) => {
@@ -285,13 +314,32 @@ $('installZip').onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
-  try { install(f.name.replace(/\.zip$/i, ''), await W.unzip(f)); } catch (err) { alert(`Could not read zip: ${err.message}`); }
+  try { install(f.name.replace(/\.zip$/i, ''), await W.unzip(f)); } catch (err) { W.toast(`Could not read zip: ${err.message}`, { title: 'Files', error: true }); }
 };
 
 const content = $('content');
 content.addEventListener('dragover', (e) => { e.preventDefault(); content.classList.add('drop'); });
 content.addEventListener('dragleave', () => content.classList.remove('drop'));
-content.addEventListener('drop', (e) => { e.preventDefault(); content.classList.remove('drop'); uploadFiles([...e.dataTransfer.files]); });
+content.addEventListener('drop', (e) => {
+  e.preventDefault();
+  content.classList.remove('drop');
+  const from = e.dataTransfer.getData('application/x-wors-path');
+  if (from) moveInto(from, cwd, e.ctrlKey);
+  else uploadFiles([...e.dataTransfer.files]);
+});
+
+/** Drag and drop inside WOrS: move (or, holding Ctrl, copy) a file into a folder. */
+async function moveInto(from, dir, copy = false) {
+  const name = from.split('/').pop();
+  const to = dir === '/' ? '/' + name : `${dir}/${name}`;
+  if (to === from || dir === from || dir.startsWith(from + '/')) return;
+  try {
+    if (await fs.exists(to)) throw new Error(`${to} already exists`);
+    await (copy ? fs.copy(from, to) : fs.move(from, to));
+    $('status').textContent = `${copy ? 'Copied' : 'Moved'} ${name} to ${dir}`;
+    nav(cwd, false);
+  } catch (e) { fail(e); }
+}
 
 W.on((m) => {
   if (m.type !== 'fs-change' || m.machine !== W.machine) return;
