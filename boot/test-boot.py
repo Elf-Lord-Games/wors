@@ -54,6 +54,7 @@ class Machine:
             "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
             "-qmp", f"unix:{self.sock_path},server,nowait",
             "-serial", f"file:{self.serial}",
+            "-no-shutdown",  # a guest power-off pauses QEMU, so reboot() can start it again
         ]
         if kvm:
             cmd[1:1] = ["-enable-kvm", "-cpu", "host"]
@@ -116,6 +117,19 @@ class Machine:
     def settings(self, tab):
         self.terminal(f"curl -d '{{\"name\":\"Settings\",\"entry\":\"apps/settings/index.html\",\"args\":{{\"tab\":\"{tab}\"}}}}' /sys/proc", 15)
 
+    def reboot(self):
+        """A clean reboot that doesn't depend on WOrS: press the power button (systemd shuts down
+        properly, so Chromium writes out its profile), wait for the power-off, then power on."""
+        self.qmp("system_powerdown")
+        for _ in range(int(120 * slow)):
+            time.sleep(1)
+            if self.qmp("query-status").get("return", {}).get("status") == "shutdown":
+                break
+        else:
+            print(f"{self.name}: no clean power-off after the power button; resetting anyway", flush=True)
+        self.qmp("system_reset")
+        self.qmp("cont")
+
     def quit(self):
         self.qmp("quit")
         self.qemu.wait(timeout=30)
@@ -133,6 +147,9 @@ def wait_for_boot(m, n):
         except OSError:
             pass
         time.sleep(5)
+    m.shot(f"timeout-boot-{n}")
+    with open(m.serial, errors="replace") as f:
+        print("".join(f.readlines()[-150:]), flush=True)
     raise SystemExit(f"{m.name}: boot {n} never got as far as wors-diag")
 
 
@@ -179,7 +196,7 @@ m.terminal('curl -H X-WOrS-Host:1 -d \'{"mode":"free-space","device":"/dev/vda",
 m.shot("persist-1-enabled")
 m.settings("storage")
 m.shot("persist-1-pending")
-m.terminal("curl -X POST -H X-WOrS-Host:1 /_host/reboot", 5)
+m.reboot()
 
 # Boot 2: files are kept from now on. Write one.
 report = wait_for_boot(m, 2)
@@ -190,7 +207,7 @@ m.terminal("echo WOrS-persistence-proof: this file was written before a reboot >
 m.settings("storage")
 m.shot("persist-2-persistent")
 time.sleep(15)  # let Chromium write its profile out
-m.terminal("curl -X POST -H X-WOrS-Host:1 /_host/reboot", 5)
+m.reboot()
 
 # Boot 3: no sign-in this time (that's kept too), and the file is still there.
 report = wait_for_boot(m, 3)
