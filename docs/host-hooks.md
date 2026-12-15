@@ -16,7 +16,7 @@ A new platform, such as the WOrS kernel, implements these hooks and runs the cor
 
 ## The engine
 
-**QuickJS-ng [v0.18.0](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0), commit `d7215b0ad3fc2c562e8317fd9bca058fd4863804`.** On Linux, `wors-qjs` ([`host/native/main.c`](../host/native/main.c), built by [`host/build.sh`](../host/build.sh)) is that release, unmodified, plus three native calls: `listen`, `accept` and `uname`. It's one static binary.
+**QuickJS-ng [v0.18.0](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0), commit `d7215b0ad3fc2c562e8317fd9bca058fd4863804`.** On Linux, `wors-qjs` ([`host/native/main.c`](../host/native/main.c), built by [`host/build.sh`](../host/build.sh)) is that release, unmodified, plus three native calls (`listen`, `accept` and `uname`) and two errno values (`EAGAIN`, `EINTR`). It's one static binary.
 
 The core needs, from the engine:
 
@@ -52,9 +52,16 @@ The core always passes `'127.0.0.1'` and the configured port. A TCP socket liste
 
 | Member | |
 | --- | --- |
-| `conn.onData` | Set by the core. Call it with each chunk of bytes received (`Uint8Array`), and with `null` when the client closes its side. Data arriving while it's `null` may be dropped. |
-| `conn.write(bytes)` | Send all of these bytes. It may block until they're sent; it returns `false` if the connection is gone. |
-| `conn.close()` | Close the connection. Calling it twice is harmless. |
+| `conn.onData` | Set by the core, inside `onConnection`. Call it with each chunk of bytes received (`Uint8Array`), and with `null` when the client closes its side. |
+| `conn.write(bytes)` | Send all of these bytes. It may queue a copy and return at once, or block until they're sent. The core may reuse `bytes` afterwards. It returns `false` if the connection is gone or closing. |
+| `conn.close()` | Close the connection, **after** sending everything written to it. Calling it twice is harmless. |
+
+Two ordering rules follow from how the core uses a connection:
+
+1. **No data before `onConnection` returns.** The core sets `onData` inside `onConnection`, so the platform must not deliver the first chunk until `onConnection` has returned. Queue it, or start reading only afterwards.
+2. **`close()` drains before the FIN.** The core writes a whole response and calls `close()` straight away. If `write` queues, `close()` must send the queued bytes first and only then close the socket. It stops reading at once, though. A platform may give up on a client that won't take the bytes, after a timeout of its own. The QuickJS platform uses 30 s.
+
+`host/hooks/quickjs.js` works this way. Its sockets are non-blocking, `write` queues a copy and sends what the socket takes, and the rest goes out when the socket is writable. `close` finishes the queue, and reading starts after `onConnection` returns.
 
 The core does all of HTTP/1.1 itself: one request per connection, `Connection: close`, request bodies up to 4 KB. A platform with a TCP stack needs nothing more.
 

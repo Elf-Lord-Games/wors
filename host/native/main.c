@@ -7,11 +7,12 @@
  * Runs script.js as a module with these imports:
  *   'std', 'os'      QuickJS-ng's own (files, timers, processes, signals)
  *   'wors:native'    listen(host, port) -> fd     a TCP socket, listening
- *                    accept(fd) -> fd or -errno    one connection
+ *                    accept(fd) -> fd or -errno    one connection, non-blocking
  *                    uname() -> {sysname, nodename, release, machine}
+ *                    EAGAIN, EINTR                 errno values os.write can return
  *
- * Sockets are plain file descriptors, so os.read, os.write, os.close and
- * os.setReadHandler work on them as they are.
+ * Sockets are plain file descriptors, so os.read, os.write, os.close,
+ * os.setReadHandler and os.setWriteHandler work on them as they are.
  */
 
 #include <arpa/inet.h>
@@ -68,7 +69,7 @@ static JSValue js_accept(JSContext *ctx, JSValueConst this_val, int argc, JSValu
 
     if (JS_ToInt32(ctx, &fd, argv[0]))
         return JS_EXCEPTION;
-    c = accept4(fd, NULL, NULL, SOCK_CLOEXEC);
+    c = accept4(fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
     return JS_NewInt32(ctx, c < 0 ? -errno : c);
 }
 
@@ -91,6 +92,8 @@ static const JSCFunctionListEntry native_funcs[] = {
     JS_CFUNC_DEF("listen", 2, js_listen),
     JS_CFUNC_DEF("accept", 1, js_accept),
     JS_CFUNC_DEF("uname", 0, js_uname),
+    JS_PROP_INT32_DEF("EAGAIN", EAGAIN, 0),
+    JS_PROP_INT32_DEF("EINTR", EINTR, 0),
 };
 
 static int native_init(JSContext *ctx, JSModuleDef *m)
