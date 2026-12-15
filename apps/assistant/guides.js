@@ -32,16 +32,19 @@ Colors:
 - --wors-taskbar-bg.
 - Phone mode: --wors-statusbar-bg, --wors-navbar-bg.
 - --wors-boot-bg, --wors-boot-fg, --wors-panic-bg, --wors-panic-fg.
+- States: --wors-hover, --wors-pressed, --wors-selected (backgrounds), --wors-input-bg (text boxes), --wors-focus-ring (an outline value), --wors-scrim (behind dialogs).
+- Desktop icon labels: --wors-icon-label-fg, --wors-icon-label-shadow.
 
 Shape and type: --wors-font, --wors-mono, --wors-radius, --wors-shadow, --wors-taskbar-height, --wors-statusbar-height, --wors-navbar-height, --wors-safe-top/right/bottom/left.
+Motion: --wors-ease (a timing function), --wors-speed (a duration). --wors-text-scale is set by Settings > Accessibility; don't set it by hand.
 
-The default theme is dark (color-scheme: dark). For a light theme, set color-scheme: light in :root too.
+The default theme is dark (color-scheme: dark). For a light theme, set color-scheme: light in :root too. Settings > Appearance writes Dark/Light/Automatic mode and the accent colour between /* wors:theme */ markers, and Settings > Accessibility writes text size, high contrast and motion between /* wors:a11y */ markers: leave those blocks alone unless asked, and don't put rules after them that undo them.
 
 A theme the user can see changes several properties together. "Make it green" means --wors-accent plus --wors-bg, --wors-surface, --wors-surface-2, --wors-titlebar-bg, --wors-titlebar-inactive-bg and --wors-taskbar-bg, with --wors-accent-fg and --wors-muted still readable against them.
 
 Classes can be restyled too: .wors-window, .wors-panic, and body[data-app="<app>"] for one app (e.g. body[data-app="terminal"]). The Terminal also reads --term-bg, --term-fg, --term-prompt and --term-path.
 
-Read /etc/user.css first and keep what is already there (the wallpaper lines from Settings, the user's own rules) unless asked to replace it. Settings > Appearance has presets that write this file too.`,
+Read /etc/user.css first and keep what is already there (the wors:theme, wors:a11y and wallpaper blocks from Settings, the user's own rules) unless asked to replace it. Settings > Appearance has presets that write this file too.`,
   },
 
   syscalls: {

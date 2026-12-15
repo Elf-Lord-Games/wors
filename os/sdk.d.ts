@@ -126,6 +126,23 @@ export declare const update: {
 /** prompt(), as a WOrS dialog. Resolves to the text, or null on Cancel. */
 export declare function ask(message: string, value?: string): Promise<string | null>;
 
+/** confirm(), as a WOrS dialog. Resolves true for OK. `danger` paints OK red and focuses Cancel. */
+export declare function confirmDialog(message: string, options?: { title?: string; ok?: string; cancel?: string; danger?: boolean }): Promise<boolean>;
+/** A pop-up from the window manager, with optional buttons. Falls back to notify() outside the WOrS desktop. */
+export declare function toast(message: string, options?: { title?: string; error?: boolean; actions?: Array<{ label: string; action: () => unknown }> }): unknown;
+/** The Properties dialog for a file or folder (kind, size, dates, and which app opens its type). */
+export declare function properties(path: string): Promise<void>;
+/** "Image (.png)", "Folder", ... */
+export declare function kindOf(path: string, type?: 'file' | 'dir'): string;
+export declare const DEFAULTS_FILE: string;
+/** Default apps, by extension, kept in /etc/defaults.json. App names are the ones handlersFor() gives. */
+export declare const defaults: {
+  get(): Promise<Record<string, string>>;
+  set(path: string, app: string): Promise<Record<string, string>>;
+};
+/** handlersFor(), with the user's default app for this type first. open() uses this. */
+export declare function handlersForPreferred(path: string): Promise<Array<[string, () => Promise<Process>]>>;
+
 declare const WOrS: {
   VERSION: typeof VERSION; base: typeof base; machine: typeof machine; pid: typeof pid; args: typeof args; prefix: typeof prefix;
   req: typeof req; fs: typeof fs; proc: typeof proc; norm: typeof norm; run: typeof run; open: typeof open; launch: typeof launch;
@@ -135,5 +152,6 @@ declare const WOrS: {
   trash: typeof trash; restoreFromTrash: typeof restoreFromTrash; emptyTrash: typeof emptyTrash; TRASH: typeof TRASH;
   walk: typeof walk; download: typeof download; hotkeyName: typeof hotkeyName;
   IMAGE_EXT: RegExp; MEDIA_EXT: RegExp; CODE_EXT: RegExp; DOC_EXT: RegExp; SHEET_EXT: RegExp; SLIDE_EXT: RegExp; update: typeof update; ask: typeof ask;
+  confirm: typeof confirmDialog; toast: typeof toast; properties: typeof properties; kindOf: typeof kindOf; defaults: typeof defaults; handlersForPreferred: typeof handlersForPreferred;
 };
 export default WOrS;

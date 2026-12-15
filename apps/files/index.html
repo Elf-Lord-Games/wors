@@ -9,12 +9,14 @@
     .main { flex: 1; display: flex; min-height: 0; }
     .places { width: 150px; flex: none; padding: 6px; border-right: 1px solid var(--wors-border); background: var(--wors-surface-2); overflow: auto; display: flex; flex-direction: column; gap: 1px; }
     .places button { text-align: left; border: 0 !important; background: none !important; padding: 6px 8px !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .places button.active { background: color-mix(in srgb, var(--wors-accent) 28%, transparent) !important; }
+    .places button.active { background: var(--wors-selected) !important; }
+    .places button:hover:not(.active) { background: var(--wors-hover) !important; }
     .places .sep { height: 1px; background: var(--wors-border); margin: 4px 2px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; padding: 10px; align-content: start; min-height: 100%; }
     .item { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: 8px; border: 1px solid transparent !important; background: none !important; color: inherit; font: 12.5px var(--wors-font); cursor: default; }
-    .item:hover { background: rgba(255, 255, 255, .06) !important; }
-    .item.selected { background: color-mix(in srgb, var(--wors-accent) 28%, transparent) !important; border-color: var(--wors-accent) !important; }
+    .item:hover { background: var(--wors-hover) !important; }
+    .item.selected, .item.drop { background: var(--wors-selected) !important; border-color: var(--wors-accent) !important; }
+    .item:focus-visible { outline: var(--wors-focus-ring); outline-offset: 1px; }
     .item .glyph { font-size: 34px; line-height: 1; }
     .item .glyph img { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; }
     .item .name { text-align: center; word-break: break-word; max-width: 100%; }
@@ -35,8 +37,8 @@
 </head>
 <body>
   <div class="toolbar">
-    <button id="back" title="Back">←</button>
-    <button id="up" title="Up one level">⬆</button>
+    <button id="back" title="Back" aria-label="Back">←</button>
+    <button id="up" title="Up one level" aria-label="Up one level">⬆</button>
     <input id="path" class="path" aria-label="Path">
     <button id="go">Go</button>
   </div>

@@ -251,10 +251,10 @@ async function place(ctx, name, range, root, top) {
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
-    const topDir = `${ROOT}/${dep}`;
+    const topDir = `${ctx.root}/${dep}`;
     const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
     if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
-    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
+    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ctx.root, false);
   }
   return { name, version: v.version, dir, pkg, fresh: true };
 }
@@ -339,7 +339,7 @@ async function install(specs, { log = () => {
   if (typeof specs === "string") specs = [specs];
   if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log };
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
@@ -353,6 +353,23 @@ async function install(specs, { log = () => {
   await writeWorld(world);
   const secs = ((performance.now() - t0) / 1e3).toFixed(1);
   log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} in ${secs}s` : `up to date in ${secs}s`);
+  return { added: ctx.added, packages };
+}
+async function installProject(dir, { log = () => {
+}, dev = true } = {}) {
+  const pkg = await readPkg(dir);
+  if (!pkg) throw fail(404, `no package.json in ${dir}. Name a package to install it for everyone: npm install <pkg>`);
+  const t0 = performance.now();
+  const root = `${dir}/node_modules`;
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root };
+  const wanted2 = { ...pkg.dependencies || {}, ...dev ? pkg.devDependencies || {} : {} };
+  const packages = [];
+  for (const [name, range] of Object.entries(wanted2)) {
+    const placed = await place(ctx, name, range, root, true);
+    packages.push({ name, version: placed.version, dir: placed.dir, fresh: placed.fresh });
+  }
+  const secs = ((performance.now() - t0) / 1e3).toFixed(1);
+  log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} to ${root} in ${secs}s` : `up to date in ${secs}s`);
   return { added: ctx.added, packages };
 }
 async function ls() {
@@ -495,7 +512,32 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+
+// os/prefs.js
+var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var pad = (n) => String(n).padStart(2, "0");
+function formatTime(d, { hour12 = false, seconds = false } = {}) {
+  let h = d.getHours();
+  let suffix = "";
+  if (hour12) {
+    suffix = h < 12 ? " AM" : " PM";
+    h = h % 12 || 12;
+  }
+  return `${hour12 ? h : pad(h)}:${pad(d.getMinutes())}${seconds ? ":" + pad(d.getSeconds()) : ""}${suffix}`;
+}
+function formatDate(d, { long = false } = {}) {
+  if (long) return `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+  return `${DAYS[d.getDay()].slice(0, 3)} ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
+}
+var extOf = (p) => ((String(p).split("/").pop().match(/\.([^.]+)$/) || [])[1] || "").toLowerCase();
+function preferHandler(handlers2, defaults2, p) {
+  const want = defaults2 && defaults2[extOf(p)];
+  if (!want) return handlers2;
+  const i = handlers2.findIndex(([n]) => n === want);
+  return i <= 0 ? handlers2 : [handlers2[i], ...handlers2.slice(0, i), ...handlers2.slice(i + 1)];
+}
 
 // os/sdk.js
 var VERSION = "0.5.0";
@@ -691,6 +733,7 @@ var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
   if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wasm$/i.test(p)) list.push(["WebAssembly program (WASI)", () => run("terminal", { run: "wasm " + shellPath(p) })]);
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
@@ -709,6 +752,36 @@ function handlersFor(p) {
   if (/\.(html?|md|markdown|txt)$/i.test(p)) list.push(["Writer", () => run("writer", { path: p })]);
   return list;
 }
+var DEFAULTS_FILE = "/etc/defaults.json";
+var defaultsCache = null;
+var defaultsAt = 0;
+var defaults = {
+  async get() {
+    if (defaultsCache && Date.now() - defaultsAt < 2e3) return defaultsCache;
+    try {
+      defaultsCache = await fs.readJson(DEFAULTS_FILE);
+    } catch {
+      defaultsCache = {};
+    }
+    defaultsAt = Date.now();
+    return defaultsCache;
+  },
+  /** Make `app` (a handler name, as handlersFor gives it) the default for this path's type. Pass '' to go back to the built-in choice. */
+  async set(p, app) {
+    const ext = extOf(p);
+    if (!ext) throw new Error("files without an extension have no type to set a default for");
+    const d = { ...await defaults.get() };
+    if (app) d[ext] = app;
+    else delete d[ext];
+    await fs.write(DEFAULTS_FILE, JSON.stringify(d, null, 2), { parents: true });
+    defaultsCache = d;
+    defaultsAt = Date.now();
+    return d;
+  }
+};
+async function handlersForPreferred(p) {
+  return preferHandler(handlersFor(p), await defaults.get(), p);
+}
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
@@ -719,8 +792,9 @@ async function open(target) {
   if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
     const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
     if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+    if (signature[0] === 0 && signature[1] === 97 && signature[2] === 115 && signature[3] === 109) return run("terminal", { run: "wasm " + shellPath(p) });
   }
-  return handlersFor(p)[0][1]();
+  return (await handlersForPreferred(p))[0][1]();
 }
 async function notify(title, body = "", icon = "\u{1F514}") {
   return req("POST", "sys/notify", { body: { title, body, icon } });
@@ -824,6 +898,14 @@ function applyTheme(appName) {
     if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
   });
   forwardHotkeys();
+  document.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, [contenteditable=""], [contenteditable="true"], a[href], img, video, audio, canvas, iframe')) return;
+    const sel = document.getSelection && document.getSelection();
+    if (sel && String(sel).trim()) return;
+    e.preventDefault();
+  });
 }
 function fmtBytes(n) {
   if (n < 1024) return n + " B";
@@ -943,7 +1025,8 @@ async function zip(files2) {
 function hotkeyName(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
-  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant" }[e.code] || null;
+  if (e.code === "Backquote") return e.shiftKey ? "cycle-back" : "cycle";
+  return { KeyQ: "close", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant", Slash: "shortcuts", KeyN: "notifications", KeyL: "lock" }[e.code] || null;
 }
 function forwardHotkeys() {
   if (window.parent === window) return;
@@ -955,6 +1038,13 @@ function forwardHotkeys() {
         e.preventDefault();
         e.stopPropagation();
       }
+    } catch {
+    }
+  }, true);
+  document.addEventListener("keyup", (e) => {
+    if (e.key !== "Alt") return;
+    try {
+      if (window.parent.wors && window.parent.wors.altUp) window.parent.wors.altUp();
     } catch {
     }
   }, true);
@@ -1014,15 +1104,15 @@ function ask(message, value = "") {
       const style = document.createElement("style");
       style.id = "wors-ask-style";
       style.textContent = `
-:where(.wors-ask) { border: 1px solid rgba(255,255,255,.15); border-radius: 12px; padding: 18px; min-width: min(380px, 90vw);
-  background: #1e1f33; color: #e8e8f0; font: 14px system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+:where(.wors-ask) { border: 1px solid var(--wors-border, rgba(255,255,255,.15)); border-radius: 14px; padding: 18px; min-width: min(380px, 90vw);
+  background: var(--wors-surface, #1e1f33); color: var(--wors-fg, #e8e8f0); font: 14px system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
 :where(.wors-ask)::backdrop { background: rgba(0,0,0,.35); }
 :where(.wors-ask-message) { display: block; white-space: pre-line; margin-bottom: 10px; }
-:where(.wors-ask-input) { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2);
-  background: #12131f; color: inherit; font: inherit; }
+:where(.wors-ask-input) { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--wors-border, rgba(255,255,255,.2));
+  background: var(--wors-input-bg, #12131f); color: inherit; font: inherit; }
 :where(.wors-ask-buttons) { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-:where(.wors-ask button) { padding: 6px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: #2b2d48; color: inherit; font: inherit; cursor: pointer; }
-:where(.wors-ask .wors-ask-ok) { background: #6c5ce7; border-color: #6c5ce7; color: #fff; }`;
+:where(.wors-ask button) { padding: 6px 16px; border-radius: 8px; border: 1px solid var(--wors-border, rgba(255,255,255,.2)); background: var(--wors-surface-2, #2b2d48); color: inherit; font: inherit; cursor: pointer; }
+:where(.wors-ask .wors-ask-ok) { background: var(--wors-accent, #6c5ce7); border-color: transparent; color: var(--wors-accent-fg, #fff); }`;
       document.head.append(style);
     }
     const dialog = document.createElement("dialog");
@@ -1041,6 +1131,162 @@ function ask(message, value = "") {
     dialog.showModal();
     input2.select();
   });
+}
+function confirmDialog(message, { title = "", ok = "OK", cancel = "Cancel", danger = false } = {}) {
+  ensureDialogStyle();
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "wors-dialog wors-confirm";
+    dialog.innerHTML = '<form method="dialog"><h2 class="wors-dialog-title"></h2><p class="wors-dialog-message"></p><div class="wors-dialog-buttons"><button type="button" class="wors-dialog-cancel"></button><button value="ok" class="wors-dialog-ok"></button></div></form>';
+    const t = dialog.querySelector(".wors-dialog-title");
+    if (title) t.textContent = title;
+    else t.remove();
+    dialog.querySelector(".wors-dialog-message").textContent = message;
+    dialog.querySelector(".wors-dialog-cancel").textContent = cancel;
+    const okBtn = dialog.querySelector(".wors-dialog-ok");
+    okBtn.textContent = ok;
+    if (danger) okBtn.classList.add("wors-dialog-danger");
+    dialog.querySelector(".wors-dialog-cancel").addEventListener("click", () => dialog.close("cancel"));
+    dialog.addEventListener("close", () => {
+      const yes = dialog.returnValue === "ok";
+      dialog.remove();
+      resolve(yes);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    (danger ? dialog.querySelector(".wors-dialog-cancel") : okBtn).focus();
+  });
+}
+function toast(message, { title = "", error: error2 = false, actions = [] } = {}) {
+  try {
+    const wm = window.top.wors;
+    if (wm && wm.toast) return wm.toast(message, error2 ? "wors-toast-error" : "", title, { actions });
+  } catch {
+  }
+  return notify(title || "WOrS", message);
+}
+var KIND = [
+  [/\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i, "Image"],
+  [/\.(mp3|wav|ogg|oga|flac|m4a|aac|opus)$/i, "Audio"],
+  [/\.(mp4|webm|ogv|mov|mkv)$/i, "Video"],
+  [/\.(docx|odt)$/i, "Document"],
+  [/\.(xlsx|xlsm|xls|ods|csv|tsv)$/i, "Spreadsheet"],
+  [/\.(pptx|wslides)$/i, "Presentation"],
+  [/\.(zip)$/i, "Zip archive"],
+  [/\.wapp$/i, "WOrS app"],
+  [/\.(md|txt|log)$/i, "Text"],
+  [/\.(js|mjs|ts|css|json|html?|py|sh)$/i, "Code"],
+  [/\.(elf|arm)$/i, "ARM executable"],
+  [/\.pdf$/i, "PDF"]
+];
+function kindOf(p, type = "file") {
+  if (type === "dir") return "Folder";
+  const k = KIND.find(([re]) => re.test(p));
+  const ext = extOf(p);
+  return k ? `${k[1]} (.${ext})` : ext ? `${ext.toUpperCase()} file` : "File";
+}
+async function properties(target) {
+  const p = norm(target);
+  const st = await fs.stat(p);
+  if (!st) throw new Error(`404: ${p}: no such file or directory`);
+  ensureDialogStyle();
+  const dialog = document.createElement("dialog");
+  dialog.className = "wors-dialog wors-properties";
+  dialog.setAttribute("aria-label", `Properties of ${p.split("/").pop() || "/"}`);
+  const name = p.split("/").pop() || "/";
+  const icon = st.type === "dir" ? "\u{1F4C1}" : IMAGE_EXT.test(p) ? "\u{1F5BC}\uFE0F" : MEDIA_EXT.test(p) ? "\u{1F3B5}" : "\u{1F4C4}";
+  dialog.innerHTML = '<form method="dialog"><div class="wors-dialog-head"><span class="wors-dialog-icon" aria-hidden="true"></span><h2 class="wors-dialog-title"></h2></div><dl class="wors-props"></dl><div class="wors-dialog-buttons"><button value="ok" class="wors-dialog-ok">Close</button></div></form>';
+  dialog.querySelector(".wors-dialog-icon").textContent = icon;
+  dialog.querySelector(".wors-dialog-title").textContent = name;
+  const dl = dialog.querySelector(".wors-props");
+  const row = (label, value) => {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    if (typeof value === "string") dd.textContent = value;
+    else dd.append(value);
+    dl.append(dt, dd);
+    return dd;
+  };
+  row("Kind", kindOf(p, st.type));
+  row("Location", p.slice(0, p.lastIndexOf("/")) || "/");
+  const size = row("Size", st.type === "dir" ? "Counting\u2026" : `${fmtBytes(st.size)} (${st.size.toLocaleString()} bytes)`);
+  if (st.mtime) {
+    const d = new Date(st.mtime);
+    row("Modified", isNaN(d) ? st.mtime : `${formatDate(d, { long: true })}, ${formatTime(d)}`);
+  }
+  row("URL", fs.url(p)).classList.add("wors-props-mono");
+  if (st.type === "file") {
+    const ext = extOf(p);
+    const handlers2 = handlersFor(p).map(([n]) => n);
+    const select = document.createElement("select");
+    select.className = "wors-props-opens";
+    select.setAttribute("aria-label", "Opens with");
+    const current = (await defaults.get())[ext] || "";
+    const optAuto = document.createElement("option");
+    optAuto.value = "";
+    optAuto.textContent = `${handlers2[0]} (automatic)`;
+    select.append(optAuto);
+    for (const n of handlers2) {
+      const o = document.createElement("option");
+      o.value = n;
+      o.textContent = n;
+      o.selected = n === current;
+      select.append(o);
+    }
+    if (!ext) select.disabled = true;
+    select.addEventListener("change", () => defaults.set(p, select.value).catch((e) => alert(e.message)));
+    const dd = row("Opens with", select);
+    if (ext) {
+      const s = document.createElement("small");
+      s.textContent = `for every .${ext} file`;
+      dd.append(s);
+    }
+  }
+  document.body.append(dialog);
+  dialog.showModal();
+  if (st.type === "dir") {
+    walk(p, { includeDirs: true }).then((all) => {
+      const files2 = all.filter((x) => x.type === "file");
+      const bytes = files2.reduce((n, x) => n + (x.size || 0), 0);
+      size.textContent = `${fmtBytes(bytes)} in ${files2.length} file${files2.length === 1 ? "" : "s"}, ${all.length - files2.length} folder${all.length - files2.length === 1 ? "" : "s"}`;
+    }, () => {
+      size.textContent = "Unknown";
+    });
+  }
+  return new Promise((resolve) => dialog.addEventListener("close", () => {
+    dialog.remove();
+    resolve();
+  }));
+}
+function ensureDialogStyle() {
+  if (document.getElementById("wors-dialog-style")) return;
+  const style = document.createElement("style");
+  style.id = "wors-dialog-style";
+  style.textContent = `
+:where(.wors-dialog) { border: 1px solid var(--wors-border, rgba(255,255,255,.15)); border-radius: 14px; padding: 18px 20px; width: min(440px, 92vw);
+  background: var(--wors-surface, #1e1f33); color: var(--wors-fg, #e8e8f0); font: 14px var(--wors-font, system-ui, sans-serif); box-shadow: var(--wors-shadow, 0 20px 60px rgba(0,0,0,.5)); }
+:where(.wors-dialog)::backdrop { background: rgba(0,0,0,.35); }
+:where(.wors-dialog-head) { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+:where(.wors-dialog-icon) { font-size: 34px; line-height: 1; }
+:where(.wors-dialog-title) { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+:where(.wors-props) { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; font-size: 13px; }
+:where(.wors-props dt) { color: var(--wors-muted, #9a9cb8); }
+:where(.wors-props dd) { margin: 0; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+:where(.wors-props dd small) { display: block; color: var(--wors-muted, #9a9cb8); margin-top: 2px; }
+:where(.wors-props-mono) { font: 12px var(--wors-mono, monospace); }
+:where(.wors-dialog-buttons) { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+:where(.wors-dialog-message) { margin: 0; white-space: pre-line; line-height: 1.45; color: var(--wors-fg, #e8e8f0); }
+:where(.wors-confirm .wors-dialog-title) { margin-bottom: 8px; }
+:where(.wors-dialog-buttons button) { min-height: 32px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--wors-border, rgba(255,255,255,.2));
+  background: var(--wors-surface-2, #2b2d48); color: inherit; font: 600 13px var(--wors-font, system-ui, sans-serif); cursor: pointer; }
+:where(.wors-dialog-ok) { background: var(--wors-accent, #6c5ce7) !important; border-color: transparent !important; color: var(--wors-accent-fg, #fff) !important; }
+:where(.wors-dialog-ok.wors-dialog-danger) { background: var(--wors-danger, #ff5d6c) !important; color: #fff !important; }
+:where(.wors-dialog select) { font: inherit; color: inherit; background: var(--wors-input-bg, #12131f); border: 1px solid var(--wors-border, rgba(255,255,255,.2)); border-radius: 6px; padding: 4px 8px; max-width: 100%; }
+:where(.wors-dialog[open]) { animation: wors-dialog-in .16s cubic-bezier(.2,.8,.2,1); }
+@keyframes wors-dialog-in { from { opacity: 0; transform: scale(.97); } }
+@media (prefers-reduced-motion: reduce) { :where(.wors-dialog[open]) { animation: none; } }`;
+  document.head.append(style);
 }
 var WOrS = {
   VERSION,
@@ -1087,7 +1333,13 @@ var WOrS = {
   SLIDE_EXT,
   update,
   ask,
-  npm
+  npm,
+  defaults,
+  handlersForPreferred,
+  toast,
+  properties,
+  kindOf,
+  confirm: confirmDialog
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -1295,10 +1547,31 @@ async function readMeta(root) {
 async function writeMeta(root, meta) {
   await fs.write(`${root}/${META}`, JSON.stringify(meta, null, 2), { parents: true });
 }
+function gitignore(text) {
+  const rules = String(text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("!")).map((l) => {
+    const dir = l.endsWith("/"), anchored = l.startsWith("/") || l.slice(0, -1).includes("/");
+    const body = l.replace(/^\//, "").replace(/\/$/, "").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\0").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\0/g, ".*");
+    return new RegExp(`${anchored ? "^" : "(^|/)"}${body}${dir ? "/" : "(/|$)"}`);
+  });
+  return (path) => rules.some((r) => r.test(path));
+}
 async function status(from) {
   const root = await needRoot(from);
   const meta = await readMeta(root);
-  const local = (await walk(root, { maxDepth: 64 })).filter((f) => !f.path.slice(root.length + 1).startsWith(".git/"));
+  const ignored = gitignore(await fs.read(`${root}/.gitignore`).catch(() => ""));
+  const trackedDirs = new Set(Object.keys(meta.files).flatMap((f) => f.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))));
+  const local = [];
+  const visit = async (dir) => {
+    const entries = await fs.list(dir ? `${root}/${dir}` : root).catch(() => []);
+    await Promise.all(entries.map(async (e) => {
+      const path = dir ? `${dir}/${e.name}` : e.name;
+      if (path === ".git") return;
+      if (e.type === "dir") {
+        if (trackedDirs.has(path) || !ignored(path + "/")) await visit(path);
+      } else if (meta.files[path] || !ignored(path)) local.push({ path: `${root}/${path}` });
+    }));
+  };
+  await visit("");
   const seen = /* @__PURE__ */ new Set();
   const changes = [];
   await pool(local, 8, async (f) => {
@@ -1478,8 +1751,9 @@ ${body}` : "");
   await writeMeta(root, meta);
   if (!meta.pr) {
     const owner = pushRepo.split("/")[0];
-    const needsBuild = meta.files["scripts/build.mjs"] && changes.some((c) => /\.(js|html)$/.test(c.path) && !c.path.startsWith("runtime/dist/") && c.path !== "sw.js");
-    const footer = "_Sent from WOrS, by WOrS._" + (needsBuild ? " It changes source that gets bundled, and WOrS can't run esbuild: run `npm run build` and commit the result before merging." : "");
+    const built = (c) => c.path.startsWith("runtime/dist/") || c.path === "sw.js";
+    const source = meta.files["scripts/build.mjs"] && changes.some((c) => /\.(js|mjs|html)$/.test(c.path) && !built(c));
+    const footer = "_Sent from WOrS, by WOrS._" + (!source ? "" : changes.some(built) ? " Bundles rebuilt in WOrS with `npm run build` (esbuild-wasm)." : " It changes source that gets bundled, and the bundles weren't rebuilt: run `npm run build` (in WOrS or out) and commit the result before merging.");
     const pr = await post(`/repos/${meta.repo}/pulls`, {
       title,
       body: body + (body ? "\n\n" : "") + footer,
@@ -5702,6 +5976,50 @@ async function runARM(bytes, options = {}) {
   return { exitCode: linux.exitCode, instructions, unsupportedSyscalls: [...linux.unsupported] };
 }
 
+// os/run.js
+var isWasm = (bytes) => bytes[0] === 0 && bytes[1] === 97 && bytes[2] === 115 && bytes[3] === 109;
+var STATUS2 = { 403: "Forbidden", 404: "Not Found", 409: "Conflict", 415: "Unsupported Media Type", 424: "Failed Dependency", 501: "Not Implemented" };
+function runWorker(script, job2, { signal, stdout = () => {
+}, stderr = () => {
+} } = {}) {
+  const Worker = globalThis.Worker || globalThis.__browser?.Worker;
+  if (!Worker) throw Object.assign(new Error("this browser has no Web Workers"), { status: 501, statusText: "Not Implemented" });
+  const worker = new Worker(new URL(script, base).href, { type: "module" });
+  const t0 = performance.now();
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      worker.terminate();
+      reject(Object.assign(new Error("interrupted"), { interrupted: true }));
+    };
+    if (signal) {
+      if (signal.aborted) return stop();
+      signal.addEventListener("abort", stop);
+    }
+    worker.onmessage = (event) => {
+      const m = event.data;
+      if (m.type === "stdout") stdout(m.text);
+      else if (m.type === "stderr") stderr(m.text);
+      else if (m.type === "exit") resolve({ ...m, exitCode: m.code, ms: performance.now() - t0 });
+      else if (m.type === "error") reject(Object.assign(new Error(m.message), m.status ? { status: m.status, statusText: STATUS2[m.status] || "" } : {}));
+    };
+    worker.onerror = (event) => reject(new Error(`${script} failed: ${event.message || "it did not start"}`));
+    worker.postMessage({ prefix, ...job2 });
+  }).finally(() => worker.terminate());
+}
+function runWASI({ path, argv, env = {}, cwd: cwd2 = "/home/user", home = "/home/user", stdin = "", ...io }) {
+  return runWorker("os/wasi/worker.js", {
+    path,
+    argv,
+    cwd: cwd2,
+    home,
+    stdin,
+    env: { HOME: home, USER: "user", PWD: cwd2, PATH: "/bin:/usr/bin", LANG: "C.UTF-8", TERM: "dumb", ...env }
+  }, io);
+}
+function runNode({ script, args: args2 = [], cwd: cwd2 = "/home/user", env = {}, ...io }) {
+  return runWorker("os/node/worker.js", { script, args: args2, cwd: cwd2, env }, io);
+}
+
 // apps/store/installable.js
 var INSTALLABLE = [
   // Office
@@ -5981,12 +6299,12 @@ var showHttp = localStorage.getItem("wors-term-http") !== "off";
 var hist = JSON.parse(localStorage.getItem("wors-term-history") || "[]");
 var histPos = hist.length;
 var busy = false;
-var armController = null;
+var jobController = null;
 var capture = null;
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && e.key === "c" && armController) {
+  if (e.ctrlKey && e.key === "c" && jobController) {
     e.preventDefault();
-    armController.abort();
+    jobController.abort();
   }
 });
 function print(text = "", cls = "") {
@@ -6201,7 +6519,7 @@ async function execLine(line) {
   for (let i = 0; i < stages.length; i++) {
     const [cmd, ...args2] = stages[i];
     if (!cmd) return print("wsh: syntax error near |", "term-err");
-    const fn = COMMANDS[cmd] || ((args3, stdin, ctx) => execARMCommand(cmd, args3, stdin, ctx));
+    const fn = COMMANDS[cmd] || ((args3, stdin, ctx) => execProgram(cmd, args3, stdin, ctx));
     try {
       const out = await fn(args2, data, { piped: i < stages.length - 1 || !!redirect });
       data = out === void 0 || out === null ? "" : String(out);
@@ -6232,7 +6550,7 @@ async function execLine(line) {
     for (const l of t.split("\n")) print(l);
   }
 }
-async function execARMCommand(command, args2, stdin, ctx = {}) {
+async function execProgram(command, args2, stdin, ctx = {}, only = null) {
   let path;
   for (const candidate of command.includes("/") ? [P(command)] : [`/bin/${command}`, `/usr/bin/${command}`]) {
     if ((await fs.stat(candidate))?.type === "file") {
@@ -6240,64 +6558,87 @@ async function execARMCommand(command, args2, stdin, ctx = {}) {
       break;
     }
   }
-  if (!path) throw new Error(`${command}: command not found; try help`);
-  const bytes = new Uint8Array(await (await fs.readBlob(path)).arrayBuffer());
-  if (bytes.length < 4 || bytes[0] !== 127 || bytes[1] !== 69 || bytes[2] !== 76 || bytes[3] !== 70) throw new Error(`${path}: not an ARM Linux ELF executable`);
-  const process = await proc.spawn({ name: command.split("/").pop(), entry: `arm:${path}`, headless: true, architecture: "armv4t" });
-  const controller = armController = new AbortController();
+  if (!path) throw new Error(only ? `${command}: no such file` : `${command}: command not found; try help`);
+  const head = new Uint8Array(await (await fs.readBlob(path)).slice(0, 4).arrayBuffer());
+  const elf = head[0] === 127 && head[1] === 69 && head[2] === 76 && head[3] === 70;
+  if (isWasm(head) && only !== "arm") return execWASM(command, path, args2, stdin, ctx);
+  if (!elf || only === "wasm") {
+    throw Object.assign(new Error(`${path}: not ${only === "wasm" ? "a WebAssembly module" : only === "arm" ? "an ARM Linux ELF executable" : "a program WOrS can run (an ARM Linux ELF or a WASI .wasm)"}`), { status: 415, statusText: "Unsupported Media Type" });
+  }
+  return execARM(command, path, args2, stdin, ctx);
+}
+async function job(command, path, spec, ctx, run2) {
+  const process = await proc.spawn({ name: command.split("/").pop(), headless: true, ...spec });
+  const controller = jobController = new AbortController();
   const off = sdk_default.on((message) => {
     if (message.type === "signal" && message.machine === sdk_default.machine && message.pid === process.pid) controller.abort();
   });
   let output = "";
-  const out = new TextDecoder(), err = new TextDecoder();
-  let outLine = null, errLine = null;
+  const lines = { out: null, err: null };
   const stream = (text, stderr = false) => {
+    const k = stderr ? "err" : "out", cls = stderr ? "term-err" : "";
     for (const [i, part] of text.split("\n").entries()) {
-      let line = stderr ? errLine : outLine;
-      if (!line) {
-        line = print("", stderr ? "term-err" : "");
-        if (stderr) errLine = line;
-        else outLine = line;
-      }
       if (i) {
-        line = print("", stderr ? "term-err" : "");
-        if (stderr) errLine = line;
-        else outLine = line;
+        if (!lines[k]) print("", cls);
+        lines[k] = null;
       }
-      line.textContent += part;
+      if (part) (lines[k] ||= print("", cls)).textContent += part;
+    }
+  };
+  const io = {
+    signal: controller.signal,
+    pid: process.pid,
+    stdout: (text) => {
+      if (ctx.piped) output += text;
+      else if (text) stream(text);
+    },
+    stderr: (text) => {
+      if (text) stream(text, true);
     }
   };
   try {
+    const { exitCode, note } = await run2(io);
+    globalThis.lastExitCode = exitCode;
+    if (exitCode) print(`${command}: exited with status ${exitCode}`, "term-dim");
+    if (note) print(note, "term-dim");
+    return ctx.piped ? output : "";
+  } finally {
+    off();
+    jobController = null;
+    await proc.kill(process.pid).catch(() => {
+    });
+  }
+}
+function execARM(command, path, args2, stdin, ctx) {
+  return job(command, path, { entry: `arm:${path}`, architecture: "armv4t" }, ctx, async (io) => {
+    const bytes = new Uint8Array(await (await fs.readBlob(path)).arrayBuffer());
+    const out = new TextDecoder(), err = new TextDecoder();
     const result = await runARM(bytes, {
       fs,
       cwd,
       path,
       args: args2,
       stdin: stdin || "",
-      pid: process.pid,
-      signal: controller.signal,
-      stdout: (bytes2) => {
-        const text = out.decode(bytes2, { stream: true });
-        if (ctx.piped) output += text;
-        else stream(text);
-      },
-      stderr: (bytes2) => stream(err.decode(bytes2, { stream: true }), true)
+      pid: io.pid,
+      signal: io.signal,
+      stdout: (bytes2) => io.stdout(out.decode(bytes2, { stream: true })),
+      stderr: (bytes2) => io.stderr(err.decode(bytes2, { stream: true }))
     });
-    const tail = out.decode();
-    if (ctx.piped) output += tail;
-    else if (tail) stream(tail);
-    const errTail = err.decode();
-    if (errTail) stream(errTail, true);
-    globalThis.lastExitCode = result.exitCode;
-    if (result.exitCode) print(`${command}: exited with status ${result.exitCode}`, "term-dim");
-    if (result.unsupportedSyscalls.length) print(`ARM: unsupported Linux syscalls: ${result.unsupportedSyscalls.join(", ")} (returned ENOSYS)`, "term-dim");
-    return ctx.piped ? output : "";
-  } finally {
-    off();
-    armController = null;
-    await proc.kill(process.pid).catch(() => {
-    });
-  }
+    io.stdout(out.decode());
+    io.stderr(err.decode());
+    return { exitCode: result.exitCode, note: result.unsupportedSyscalls.length && `ARM: unsupported Linux syscalls: ${result.unsupportedSyscalls.join(", ")} (returned ENOSYS)` };
+  });
+}
+function execWASM(command, path, args2, stdin, ctx) {
+  return job(command, path, { entry: `wasm:${path}`, architecture: "wasm32-wasi" }, ctx, async (io) => {
+    try {
+      const result = await runWASI({ path, argv: [command, ...args2], cwd, stdin: stdin || "", signal: io.signal, stdout: io.stdout, stderr: io.stderr });
+      return { exitCode: result.exitCode, note: result.unsupported.length && `WASI: unsupported calls: ${result.unsupported.join(", ")} (returned ENOSYS)` };
+    } catch (e) {
+      if (e.interrupted) throw new Error("^C (WebAssembly program interrupted)");
+      throw e;
+    }
+  });
 }
 var flags = (args2) => {
   const f = /* @__PURE__ */ new Set();
@@ -6309,7 +6650,7 @@ var flags = (args2) => {
   return [f, rest];
 };
 var P = (p) => norm(p, cwd);
-var pad = (s, n) => String(s).padEnd(n);
+var pad2 = (s, n) => String(s).padEnd(n);
 var lpad = (s, n) => String(s).padStart(n);
 async function readInputs(files2, stdin) {
   if (!files2.length) return stdin || "";
@@ -6340,12 +6681,14 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   notify <title> [body]
 Apps       store   store ls   store install <app>   uninstall <app>   (store install downloads it to /apps/<app>/)
-ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
-           ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
-           Pipes, redirects and Ctrl+C work.
+Programs   ./program [args...]   /bin/<program> [args...]   (ARM ELF or WASI .wasm, by its first bytes)
+ARMv4T     arm <ELF path> [args...]   ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
+WASI       wasm <file.wasm> [args...]   WebAssembly on the browser's engine; sees the current folder and ~.
+           Try wasi-hello, wasi-wc, wasi-cp, qjs. Pipes, redirects and Ctrl+C work for both.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 npm        npm install <pkg>[@range]..   npm uninstall <pkg>..   npm ls   npm search <words>   npm apps [words]
+           in a project: npm install (its package.json, into ./node_modules)   npm run [script]   node <script>
            npx <pkg> (install and launch a WOrS app package)   Packages go in /node_modules.
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
            sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
@@ -6354,11 +6697,54 @@ Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b re
            code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
 
 Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
+async function projectDir() {
+  for (let d = cwd; ; d = d.slice(0, d.lastIndexOf("/")) || "/") {
+    if ((await fs.stat(`${d === "/" ? "" : d}/package.json`))?.type === "file") return d;
+    if (d === "/") return null;
+  }
+}
+async function runScript(script, extra, dir) {
+  const parts = script.split("&&").map((p) => p.trim());
+  let output = "";
+  for (const [i, part] of parts.entries()) {
+    const [cmd, ...args2] = tokenize(part);
+    if (typeof cmd !== "string" || args2.some((a) => typeof a !== "string") || /[;|<>`$]/.test(part)) {
+      throw Object.assign(new Error(`can't run "${part}": WOrS runs npm scripts made of commands joined with &&, without pipes or redirects`), { status: 501, statusText: "Not Implemented" });
+    }
+    const all = i === parts.length - 1 ? [...args2, ...extra] : args2;
+    globalThis.lastExitCode = 0;
+    if (cmd === "node") output += await COMMANDS.node(all, null, { cwd: dir });
+    else if (COMMANDS[cmd] && !["npm", "npx", "cd", "exit"].includes(cmd)) output += await COMMANDS[cmd](all, null, {}) ?? "";
+    else throw Object.assign(new Error(`can't run "${part}": ${cmd} is not a WOrS command`), { status: 501, statusText: "Not Implemented" });
+    if (globalThis.lastExitCode) throw Object.assign(new Error(`"${part}" exited with status ${globalThis.lastExitCode}`), { status: 500, statusText: "Internal Server Error" });
+  }
+  return output;
+}
 var COMMANDS = {
   help: () => HELP,
   arm: ([path, ...args2], stdin, ctx) => {
     if (!path) throw new Error("usage: arm <ELF path> [args...]");
-    return execARMCommand(P(path), args2, stdin, ctx);
+    return execProgram(P(path), args2, stdin, ctx, "arm");
+  },
+  async node(args2, stdin, ctx = {}) {
+    const dir = ctx.cwd || cwd;
+    if (args2[0] === "-v" || args2[0] === "--version") return "v22.0.0 (WOrS: Node build scripts, bundled by esbuild-wasm and run in a Web Worker)";
+    if (!args2.length || args2[0].startsWith("-")) throw Object.assign(new Error(args2.length ? `node ${args2[0]}: WOrS runs script files only: node <script> [args...]` : "usage: node <script.mjs> [args...] (build scripts: fs, path, crypto, esbuild; docs/self-hosting.md)"), { status: args2.length ? 501 : 400, statusText: args2.length ? "Not Implemented" : "Bad Request" });
+    const [script, ...rest] = args2;
+    const path = norm(script, dir);
+    if ((await fs.stat(path))?.type !== "file") throw Object.assign(new Error(`Cannot find module '${path}'`), { status: 404, statusText: "Not Found" });
+    return job("node", path, { entry: `node:${path}`, architecture: "js-worker" }, ctx, async (io) => {
+      try {
+        return { exitCode: (await runNode({ script: path, args: rest, cwd: dir, signal: io.signal, stdout: io.stdout, stderr: io.stderr })).exitCode };
+      } catch (e) {
+        if (e.interrupted) throw new Error("^C (interrupted)");
+        throw e;
+      }
+    });
+  },
+  wasm: ([path, ...args2], stdin, ctx) => {
+    if (!path) throw new Error("usage: wasm <file.wasm> [args...]");
+    return execProgram(path.includes("/") ? path : "./" + path, args2, stdin, ctx, "wasm");
   },
   man: ([page]) => page ? `No manual entry for ${page}. It's a web app: try clicking things until it works.` : "What manual page do you want?",
   async ls(args2, stdin, ctx) {
@@ -6376,7 +6762,7 @@ var COMMANDS = {
         for (const e of entries) {
           const date = new Date(e.mtime || 0);
           const ds = date.toLocaleDateString([], { month: "short", day: "2-digit" }) + " " + date.toTimeString().slice(0, 5);
-          out.push(`${e.type === "dir" ? "drwxr-xr-x" : "-rw-r--r--"}  user  ${lpad(e.type === "dir" ? "-" : sdk_default.fmtBytes(e.size), 8)}  ${pad(ds, 13)} ${e.name}${e.type === "dir" ? "/" : ""}`);
+          out.push(`${e.type === "dir" ? "drwxr-xr-x" : "-rw-r--r--"}  user  ${lpad(e.type === "dir" ? "-" : sdk_default.fmtBytes(e.size), 8)}  ${pad2(ds, 13)} ${e.name}${e.type === "dir" ? "/" : ""}`);
         }
       } else if (ctx.piped) {
         out.push(...entries.map((e) => e.name));
@@ -6493,7 +6879,7 @@ var COMMANDS = {
   async ps() {
     const list = await proc.list();
     const rows = [`${lpad("PID", 5)} ${lpad("PPID", 5)} STAT ${lpad("PRI", 4)} ${lpad("MEM", 8)}  NAME`];
-    for (const p of list) rows.push(`${lpad(p.pid, 5)} ${lpad(p.ppid, 5)} ${pad(p.state, 4)} ${lpad(p.priority || 0, 4)} ${lpad((p.mem || 0) + " MB", 8)}  ${p.title || p.name}${p.bundled ? "  [bundled WOrS]" : ""}`);
+    for (const p of list) rows.push(`${lpad(p.pid, 5)} ${lpad(p.ppid, 5)} ${pad2(p.state, 4)} ${lpad(p.priority || 0, 4)} ${lpad((p.mem || 0) + " MB", 8)}  ${p.title || p.name}${p.bundled ? "  [bundled WOrS]" : ""}`);
     return rows.join("\n");
   },
   async kill(args2) {
@@ -6534,7 +6920,7 @@ var COMMANDS = {
       if (!e.name.endsWith(".wapp")) continue;
       try {
         const w = await fs.readJson(`/apps/${e.name}`);
-        out.push(`${pad(w.icon + " " + w.name, 22)} ${pad(w.size || "", 12)} ${w.bundled ? "bundles its own WOrS" : "uses the shared kernel"}`);
+        out.push(`${pad2(w.icon + " " + w.name, 22)} ${pad2(w.size || "", 12)} ${w.bundled ? "bundles its own WOrS" : "uses the shared kernel"}`);
       } catch {
       }
     }
@@ -6632,11 +7018,18 @@ var COMMANDS = {
     const log = (line) => print(line, line.startsWith("GET ") ? "term-http" : "");
     const usage = "usage: npm install <pkg>[@range].. | uninstall <pkg>.. | ls | search <words> | apps [words] | prefix | root";
     switch (sub) {
+      case "ci":
       case "i":
       case "install":
       case "add": {
         const specs = rest.filter((a) => !a.startsWith("-"));
-        if (!specs.length) throw Object.assign(new Error("npm install with no package: WOrS has no package.json of its own to read. Name one."), { status: 400, statusText: "Bad Request" });
+        if (!specs.length || sub === "ci") {
+          const dir = await projectDir();
+          if (!dir) throw Object.assign(new Error("npm install with no package, and no package.json here or above. Name a package to install it into /node_modules."), { status: 400, statusText: "Bad Request" });
+          const dev = !rest.some((a) => a === "--production" || a === "--omit=dev");
+          const { packages: packages2 } = await sdk_default.npm.installProject(dir, { log, dev });
+          return packages2.length ? "" : `${dir}/package.json has no dependencies`;
+        }
         const { packages } = await sdk_default.npm.install(specs, { log });
         return packages.map((p) => p.app ? `${p.name}@${p.version} is a WOrS app: it's on your desktop (${p.app}). Or run: npx ${p.name}` : `${p.name}@${p.version} is a library: import it from '/node_modules/${p.name}'`).join("\n");
       }
@@ -6658,13 +7051,13 @@ var COMMANDS = {
       case "search": {
         const hits = await sdk_default.npm.search(rest.join(" "));
         if (!hits.length) return "No matches. Somehow. On npm.";
-        return hits.map((h) => `${pad(h.name, 28)} ${pad(h.version, 10)} ${h.description.slice(0, 70)}${h.keywords.includes("wors-app") ? "  [WOrS app]" : ""}`).join("\n");
+        return hits.map((h) => `${pad2(h.name, 28)} ${pad2(h.version, 10)} ${h.description.slice(0, 70)}${h.keywords.includes("wors-app") ? "  [WOrS app]" : ""}`).join("\n");
       }
       case "apps": {
         const hits = await sdk_default.npm.discover(rest.join(" "));
         if (!hits.length) return "No package in the results ships a web page. Try other words.";
         const label = { wors: "made for WOrS", checked: "checked", page: "has a page" };
-        return [...hits.map((h) => `${pad(h.name, 30)} ${pad(label[h.why], 14)} ${h.entry || ""}  ${(h.description || "").slice(0, 60)}`), "", "Install one with npm install <name>, or run it with npx <name>."].join("\n");
+        return [...hits.map((h) => `${pad2(h.name, 30)} ${pad2(label[h.why], 14)} ${h.entry || ""}  ${(h.description || "").slice(0, 60)}`), "", "Install one with npm install <name>, or run it with npx <name>."].join("\n");
       }
       case "root":
         return sdk_default.npm.ROOT;
@@ -6673,10 +7066,25 @@ var COMMANDS = {
       case "publish":
         throw Object.assign(new Error("publishing needs an npm token, and WOrS keeps no secrets. Publish from a computer with Node, then npm install it here. (docs/npm.md)"), { status: 501, statusText: "Not Implemented" });
       case "run":
+      case "run-script":
       case "start":
-      case "exec":
       case "test":
-        throw Object.assign(new Error(`npm ${sub} runs Node scripts. WOrS has no Node, only fetch(). Try npx for WOrS apps.`), { status: 501, statusText: "Not Implemented" });
+      case "t": {
+        const dir = await projectDir();
+        if (!dir) throw Object.assign(new Error(`npm ${sub}: no package.json here or above`), { status: 404, statusText: "Not Found" });
+        const pkg = JSON.parse(await fs.read(`${dir}/package.json`));
+        const name = sub === "run" || sub === "run-script" ? rest[0] : sub === "t" ? "test" : sub;
+        if (!name) return Object.entries(pkg.scripts || {}).map(([k, v]) => `  ${k}
+    ${v}`).join("\n") || `${dir}/package.json has no scripts`;
+        const script = pkg.scripts?.[name];
+        if (!script) throw Object.assign(new Error(`Missing script: "${name}". npm run lists them.`), { status: 404, statusText: "Not Found" });
+        const extra = sub === "run" || sub === "run-script" ? rest.slice(1).filter((a, i, all) => a !== "--" || i !== all.indexOf("--")) : rest;
+        print(`> ${pkg.name || "package"}@${pkg.version || "0.0.0"} ${name}`, "term-dim");
+        print(`> ${script}`, "term-dim");
+        return runScript(script, extra, dir);
+      }
+      case "exec":
+        throw Object.assign(new Error("npm exec runs package binaries, and WOrS has no Node to run them. Try npx for WOrS apps, or node <script>."), { status: 501, statusText: "Not Implemented" });
       case "-v":
       case "--version":
       case "version":
@@ -6714,10 +7122,10 @@ var COMMANDS = {
   async free() {
     const j = await (await req("GET", "sys/meminfo")).json();
     return [
-      `${pad("", 8)}${lpad("total", 22)}${lpad("used", 12)}`,
-      `${pad("Mem:", 8)}${lpad("whatever the tab gets", 22)}${lpad(j.ram.reportedMB + " MB", 12)}`,
-      `${pad("Swap:", 8)}${lpad("4 KB (cookies)", 22)}${lpad("0 B", 12)}`,
-      `${pad("Disk:", 8)}${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 22)}${lpad(sdk_default.fmtBytes(j.storage.usedBytes), 12)}`,
+      `${pad2("", 8)}${lpad("total", 22)}${lpad("used", 12)}`,
+      `${pad2("Mem:", 8)}${lpad("whatever the tab gets", 22)}${lpad(j.ram.reportedMB + " MB", 12)}`,
+      `${pad2("Swap:", 8)}${lpad("4 KB (cookies)", 22)}${lpad("0 B", 12)}`,
+      `${pad2("Disk:", 8)}${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 22)}${lpad(sdk_default.fmtBytes(j.storage.usedBytes), 12)}`,
       `Kernels running: ${j.kernels.running} (${j.kernels.bundled} of them bundled inside apps)`
     ].join("\n");
   },
@@ -6765,7 +7173,7 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
       `Memory: ${meminfo.ram.reportedMB} MB (reported) / whatever the tab gets`,
       `Disk: ${sdk_default.fmtBytes(meminfo.storage.usedBytes)} / ${sdk_default.fmtBytes(meminfo.storage.quotaBytes)} (IndexedDB)`
     ];
-    return info.map((l, i) => `${pad(logo[i] || "", 13)}${l}`).join("\n");
+    return info.map((l, i) => `${pad2(logo[i] || "", 13)}${l}`).join("\n");
   },
   async sudo(args2) {
     if (!args2.length) throw new Error("usage: sudo <command>");
@@ -6859,7 +7267,7 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
     const installed = /* @__PURE__ */ new Set();
     for (const e of await fs.list("/apps").catch(() => [])) if (e.name.endsWith(".wapp")) installed.add(e.name.slice(0, -5));
     if (sub === "ls" || sub === "list") {
-      return INSTALLABLE.map((a) => `${installed.has(slugOf2(a)) ? "\u2713" : " "} ${pad(slugOf2(a), 14)} ${pad(a.size || "", 9)} ${pad(a.license, 11)} ${a.name}: ${a.desc.split(". ")[0].replace(/\.$/, "")}`).join("\n") + "\n\nstore install <app> downloads one into /apps/<app>/. The App Store also has websites; type `store` to browse.";
+      return INSTALLABLE.map((a) => `${installed.has(slugOf2(a)) ? "\u2713" : " "} ${pad2(slugOf2(a), 14)} ${pad2(a.size || "", 9)} ${pad2(a.license, 11)} ${a.name}: ${a.desc.split(". ")[0].replace(/\.$/, "")}`).join("\n") + "\n\nstore install <app> downloads one into /apps/<app>/. The App Store also has websites; type `store` to browse.";
     }
     if (sub === "install") {
       const want = rest.join(" ").toLowerCase();
@@ -6974,7 +7382,7 @@ Next: cd ${tilde(r.dir)}, \`code .\` to edit, \`hack\` to boot it, \`gh pr creat
     if (sub === "ls") {
       const list = await (await must2(await req("GET", "sys/hack"))).json();
       if (!list.length) return "No dev machines. `hack` boots one from ~/src/wors.";
-      return list.map((d) => `${pad(d.name, 16)} ${pad(tilde(d.src), 28)} ${d.url}`).join("\n");
+      return list.map((d) => `${pad2(d.name, 16)} ${pad2(tilde(d.src), 28)} ${d.url}`).join("\n");
     }
     if (sub === "rm") {
       if (!rest[0]) throw new Error("usage: hack rm <name>");
