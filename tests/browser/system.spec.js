@@ -239,7 +239,8 @@ test('Files: Properties, default apps, Undo after Trash, and dragging a file ont
   await expect(props).toContainText('8 bytes');
   await expect(props).toContainText('/home/user/Documents');
   await props.getByRole('combobox', { name: 'Opens with' }).selectOption('Writer');
-  await expect.poll(async () => JSON.parse(await read(page, 'fs/etc/defaults.json'))).toEqual({ md: 'Writer' });
+  // Polls until the file exists: read() gives "HTTP 404" before the first write.
+  await expect.poll(async () => { try { return JSON.parse(await read(page, 'fs/etc/defaults.json')); } catch { return null; } }).toEqual({ md: 'Writer' });
   await page.screenshot({ path: `${shots}/properties.png` });
   await props.getByRole('button', { name: 'Close' }).click();
   await expect(props).toHaveCount(0);
