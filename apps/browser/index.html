@@ -10,6 +10,9 @@
     .wors-browser-tab { display: flex; align-items: center; gap: 6px; min-width: 0; width: 200px; flex: 0 1 200px; padding: 5px 6px 5px 10px; border-radius: 8px 8px 0 0; background: transparent; color: var(--wors-muted); cursor: default; user-select: none; font-size: 12px; border: 1px solid transparent; border-bottom: 0; }
     .wors-browser-tab:hover { background: color-mix(in srgb, var(--wors-fg) 6%, transparent); }
     .wors-browser-tab.active { background: var(--wors-surface); color: var(--wors-fg); border-color: var(--wors-border); }
+    .wors-browser-tab.dragging { opacity: .5; }
+    .wors-browser-tab.drop-before { box-shadow: inset 3px 0 0 var(--wors-accent); }
+    .wors-browser-tab.drop-after { box-shadow: inset -3px 0 0 var(--wors-accent); }
     .wors-browser-tab-icon { width: 16px; height: 16px; flex: none; display: grid; place-items: center; font-size: 12px; }
     .wors-browser-tab-icon img { width: 16px; height: 16px; object-fit: contain; }
     .wors-browser-tab.loading .wors-browser-tab-icon::before { content: ''; width: 10px; height: 10px; border: 2px solid var(--wors-accent); border-right-color: transparent; border-radius: 50%; animation: wors-browser-spin .8s linear infinite; }
@@ -19,19 +22,42 @@
     .wors-browser-tab-close { border: 0 !important; background: none !important; padding: 0 !important; width: 18px; height: 18px; min-width: 0 !important; border-radius: 4px !important; color: inherit !important; font-size: 13px !important; line-height: 1; flex: none; }
     .wors-browser-tab-close:hover { background: color-mix(in srgb, var(--wors-fg) 14%, transparent) !important; }
     .wors-browser-newtab { border: 0 !important; background: none !important; padding: 2px 8px !important; font-size: 16px !important; align-self: center; }
-    #url { flex: 1; min-width: 80px; }
+    .wors-browser-omni { flex: 1; min-width: 80px; position: relative; display: flex; }
+    #url { flex: 1; min-width: 0; }
+    .wors-browser-suggest { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; background: var(--wors-surface); border: 1px solid var(--wors-border); border-radius: 8px; box-shadow: var(--wors-shadow); padding: 4px; max-height: 60vh; overflow: auto; }
+    .wors-browser-suggest div { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+    .wors-browser-suggest div.sel, .wors-browser-suggest div:hover { background: var(--wors-surface-2); }
+    .wors-browser-suggest b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+    .wors-browser-suggest small { color: var(--wors-muted); overflow: hidden; text-overflow: ellipsis; }
     .wors-browser-chain { font-size: 12px; padding: 0 4px; cursor: pointer; opacity: .8; flex: none; }
+    .wors-browser-private-badge { display: none; font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #4b2a7a; color: #fff; flex: none; }
+    body.wors-browser-private .wors-browser-private-badge { display: inline-block; }
+    body.wors-browser-private .wors-browser-tabs, body.wors-browser-private .toolbar { background: color-mix(in srgb, #4b2a7a 35%, var(--wors-surface-2)); }
+    #zoom { display: none; font-size: 12px !important; padding: 2px 8px !important; }
+    #zoom.on { display: inline-block; }
     .wors-browser-bookmarks { display: flex; gap: 2px; padding: 3px 6px; border-bottom: 1px solid var(--wors-border); background: var(--wors-surface-2); overflow-x: auto; flex: none; scrollbar-width: none; }
+    .wors-browser-bookmarks[hidden] { display: none; }
     .wors-browser-bookmarks button { flex: none; border: 0 !important; background: none !important; padding: 3px 8px !important; font-size: 12px !important; white-space: nowrap; border-radius: 5px !important; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
     .wors-browser-bookmarks button:hover { background: color-mix(in srgb, var(--wors-fg) 8%, transparent) !important; }
     .wors-browser-view { flex: 1; position: relative; background: #fff; }
     .wors-browser-view iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+    .wors-browser-progress { position: absolute; left: 0; right: 0; top: 0; height: 3px; z-index: 5; overflow: hidden; pointer-events: none; }
+    .wors-browser-progress[hidden] { display: none; }
+    .wors-browser-progress::before { content: ''; position: absolute; top: 0; bottom: 0; width: 35%; background: var(--wors-accent); animation: wors-browser-load 1.1s ease-in-out infinite; }
+    @keyframes wors-browser-load { from { left: -35%; } to { left: 100%; } }
+    .wors-browser-find { position: absolute; top: 8px; right: 12px; z-index: 6; display: flex; gap: 4px; align-items: center; padding: 6px; background: var(--wors-surface); border: 1px solid var(--wors-border); border-radius: 8px; box-shadow: var(--wors-shadow); color: var(--wors-fg); }
+    .wors-browser-find[hidden] { display: none; }
+    .wors-browser-find input { width: 200px; }
+    .wors-browser-find span { font-size: 12px; color: var(--wors-muted); min-width: 60px; text-align: center; }
+    .wors-browser-find button { padding: 2px 8px !important; }
     .wors-browser-page { position: absolute; inset: 0; overflow: auto; background: var(--wors-surface); color: var(--wors-fg); padding: 24px 28px; }
     .wors-browser-page h1 { margin: 0 0 4px; font-size: 22px; }
     .wors-browser-page h2 { margin: 22px 0 8px; font-size: 15px; color: var(--wors-muted); font-weight: 600; }
     .wors-browser-page p { line-height: 1.55; max-width: 720px; color: var(--wors-muted); }
     .wors-browser-page code { background: var(--wors-surface-2); padding: 1px 5px; border-radius: 4px; }
     .wors-browser-page ol { line-height: 1.7; max-width: 720px; }
+    .wors-browser-page label { display: flex; gap: 10px; align-items: center; margin: 8px 0; max-width: 720px; flex-wrap: wrap; }
+    .wors-browser-page label > span:first-child { min-width: 180px; }
     .wors-browser-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 6px; }
     .wors-browser-row:hover { background: var(--wors-surface-2); }
     .wors-browser-row img, .wors-browser-row .ic { width: 16px; height: 16px; flex: none; }
@@ -40,49 +66,90 @@
     .wors-browser-row button { padding: 2px 8px !important; font-size: 12px !important; }
     .wors-browser-bar { height: 4px; background: var(--wors-surface-2); border-radius: 2px; overflow: hidden; width: 120px; flex: none; }
     .wors-browser-bar > div { height: 100%; background: var(--wors-accent); }
+    .wors-browser-bar.busy > div { width: 35%; animation: wors-browser-load 1.1s ease-in-out infinite; position: relative; }
     .wors-browser-error { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 12px; }
     .wors-browser-error .code { font: 700 64px/1 var(--wors-mono); color: var(--wors-danger); }
     .wors-browser-error .why { font-family: var(--wors-mono); font-size: 12px; color: var(--wors-muted); }
-    .wors-browser-menu { position: absolute; right: 6px; top: 70px; z-index: 10; background: var(--wors-surface); border: 1px solid var(--wors-border); border-radius: 8px; box-shadow: var(--wors-shadow); padding: 4px; min-width: 240px; }
-    .wors-browser-menu button { display: block; width: 100%; text-align: left; border: 0 !important; background: none !important; padding: 7px 10px !important; border-radius: 5px !important; }
+    .wors-browser-page[hidden] { display: none; }
+    .wors-browser-newtab-page { display: flex; flex-direction: column; align-items: center; padding-top: 8vh; }
+    .wors-browser-newtab-page h1 { font-size: 34px; margin-bottom: 18px; }
+    .wors-browser-newtab-page h1 span { color: var(--wors-accent); }
+    .wors-browser-newtab-page form { display: flex; gap: 6px; width: min(560px, 100%); }
+    .wors-browser-newtab-page form input { flex: 1; font-size: 15px; padding: 10px 14px; border-radius: 99px; }
+    .wors-browser-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; width: min(640px, 100%); margin-top: 26px; }
+    .wors-browser-tiles a { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 8px; border-radius: 10px; background: var(--wors-surface-2); border: 1px solid var(--wors-border); color: var(--wors-fg); text-decoration: none; font-size: 12px; cursor: pointer; min-width: 0; }
+    .wors-browser-tiles a:hover { border-color: var(--wors-accent); }
+    .wors-browser-tiles a > span:first-child { width: 32px; height: 32px; display: grid; place-items: center; font-size: 18px; border-radius: 50%; background: var(--wors-surface); }
+    .wors-browser-tiles a > span:first-child img { width: 18px; height: 18px; }
+    .wors-browser-tiles a > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wors-browser-newtab-page section { width: min(640px, 100%); }
+    .wors-browser-menu { position: absolute; right: 6px; top: 70px; z-index: 30; background: var(--wors-surface); border: 1px solid var(--wors-border); border-radius: 8px; box-shadow: var(--wors-shadow); padding: 4px; min-width: 260px; max-height: calc(100vh - 80px); overflow: auto; }
+    .wors-browser-menu button { display: flex; width: 100%; text-align: left; border: 0 !important; background: none !important; padding: 7px 10px !important; border-radius: 5px !important; gap: 12px; }
+    .wors-browser-menu button span { flex: 1; }
+    .wors-browser-menu button kbd { color: var(--wors-muted); font: 11px var(--wors-mono); }
     .wors-browser-menu button:hover { background: var(--wors-surface-2) !important; }
+    .wors-browser-menu button:disabled { opacity: .45; }
     .wors-browser-menu hr { border: 0; border-top: 1px solid var(--wors-border); margin: 4px 0; }
+    .wors-browser-menu .zoomrow { display: flex; align-items: center; gap: 4px; padding: 4px 10px; }
+    .wors-browser-menu .zoomrow span { flex: 1; }
+    .wors-browser-menu .zoomrow button { width: auto; padding: 3px 10px !important; background: var(--wors-surface-2) !important; }
     .icon-btn { min-width: 32px; }
     #star.on { color: gold; }
+    /* Full screen: the page gets the whole window. */
+    body.wors-browser-full .wors-browser-tabs, body.wors-browser-full .toolbar, body.wors-browser-full .wors-browser-bookmarks, body.wors-browser-full .statusbar { display: none; }
     /* Phone width: the address bar gets its own row, like every phone browser's. */
     @media (max-width: 600px) {
       .toolbar { flex-wrap: wrap; }
-      #url { order: -1; flex: 1 1 100%; }
+      .wors-browser-omni { order: -1; flex: 1 1 100%; }
       .toolbar .icon-btn { flex: 1; }
       #fwd, #home { display: none; }
       .wors-browser-tab { width: 150px; flex-basis: 150px; }
       .wors-browser-menu { left: 6px; right: 6px; top: 100px; min-width: 0; }
+      .wors-browser-menu button kbd { display: none; }
       .wors-browser-page { padding: 16px; }
+      .wors-browser-find { left: 8px; right: 8px; }
+      .wors-browser-find input { flex: 1; width: auto; min-width: 0; }
+      .wors-browser-page label > span:first-child { min-width: 0; flex: 1 1 100%; }
     }
     @media (max-width: 700px) and (pointer: coarse) {
       .wors-browser-tab-close { width: 32px; height: 32px; min-height: 0 !important; }
       .wors-browser-bookmarks button { min-height: 36px; }
       .wors-browser-menu button { min-height: 44px; }
+      .wors-browser-suggest div { min-height: 40px; align-items: center; }
     }
   </style>
 </head>
 <body>
   <div class="wors-browser-tabs" id="tabs" role="tablist">
-    <button class="wors-browser-newtab" id="newtab" title="New tab">+</button>
+    <button class="wors-browser-newtab" id="newtab" title="New tab (Ctrl+T)">+</button>
   </div>
   <div class="toolbar">
-    <button id="back" class="icon-btn" title="Back">←</button>
-    <button id="fwd" class="icon-btn" title="Forward">→</button>
-    <button id="reload" class="icon-btn" title="Reload (F5)">⟳</button>
+    <button id="back" class="icon-btn" title="Back (Alt+Shift+←)">←</button>
+    <button id="fwd" class="icon-btn" title="Forward (Alt+Shift+→)">→</button>
+    <button id="reload" class="icon-btn" title="Reload (Ctrl+R)">⟳</button>
     <button id="home" class="icon-btn" title="Home">🏠</button>
+    <span class="wors-browser-private-badge" title="Private window: no history, no saved tabs">🕶️ Private</span>
     <span class="wors-browser-chain" id="chain" title=""></span>
-    <input id="url" aria-label="Address or search" spellcheck="false" autocomplete="off">
-    <button id="star" class="icon-btn" title="Bookmark this page">☆</button>
-    <button id="dl" class="icon-btn" title="Downloads">⬇</button>
+    <div class="wors-browser-omni">
+      <input id="url" aria-label="Address or search" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false">
+      <div class="wors-browser-suggest" id="suggest" role="listbox" hidden></div>
+    </div>
+    <button id="zoom" title="Reset zoom (Ctrl+0)">100%</button>
+    <button id="star" class="icon-btn" title="Bookmark this page (Ctrl+D)">☆</button>
+    <button id="dl" class="icon-btn" title="Downloads (Ctrl+J)">⬇</button>
     <button id="menu" class="icon-btn" title="Menu">☰</button>
   </div>
   <div class="wors-browser-bookmarks" id="bookmarks"></div>
-  <div class="wors-browser-view" id="view"></div>
+  <div class="wors-browser-view" id="view">
+    <div class="wors-browser-progress" id="progress" hidden></div>
+    <div class="wors-browser-find" id="find" hidden role="search">
+      <input id="findq" aria-label="Find in page" placeholder="Find in page" spellcheck="false">
+      <span id="findcount"></span>
+      <button id="findprev" title="Previous (Shift+Enter)">↑</button>
+      <button id="findnext" title="Next (Enter)">↓</button>
+      <button id="findclose" title="Close (Esc)">×</button>
+    </div>
+  </div>
   <div class="statusbar" id="status"></div>
   <script type="application/wors" src="../../runtime/dist/apps-browser-0.js" data-source="browser.js"></script>
   <script type="module" src="../../runtime/dist/browser.js"></script>

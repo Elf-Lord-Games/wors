@@ -7,6 +7,7 @@
  */
 
 import W, { fs, proc, req, machine, base, prefix, enc, VERSION, hotkeyName } from './sdk.js';
+import { watchNetwork, storageNotice, describeNetwork, networkGlyph } from './host.js';
 import {
   getCssVar, setCssVar, readTheme, setTheme, readA11y, setA11y, TEXT_SIZES, ACCENTS, formatTime, formatDate, ago,
   wav, SOUNDS, SHORTCUTS, snapZone, snapRect as zoneRect, MONTHS,
@@ -133,6 +134,17 @@ async function boot() {
       });
     }
     if (!navigator.serviceWorker.controller) throw new Error('kernel did not take control of this tab; rebooting');
+    // A kernel can be registered and still not start: on a live USB stick, a power cut can
+    // leave its cached scripts half-written. It still "controls" the tab, so every syscall
+    // falls through to the web server and boot fails with a 404, on every boot from then on.
+    // Ask it something only the kernel answers, and if it can't, install it afresh.
+    const alive = await fetch(base + 'sys/', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null)).then((j) => !!(j && j.kernel), () => false);
+    if (!alive) {
+      console.warn('WOrS: the kernel service worker is registered but not answering; reinstalling it');
+      await reg.unregister();
+      throw new Error('kernel is registered but not answering; reinstalling it');
+    }
   }).catch(async () => {
     if (!sessionStorage.getItem('wors-reloaded-twice')) {
       sessionStorage.setItem('wors-reloaded-twice', '1');
@@ -207,6 +219,7 @@ async function login() {
 
 let iconsEl, windowsEl, tasksEl, clockEl, menuEl, procTableEl, toastsEl, snapEl, netEl, battEl, trayEl, kernelTrayEl;
 let bellEl, volEl, statusBtnEl, panelEl, dimEl, phoneBellEl, startBtnEl;
+let hostNetStatus = null; // GET /_host/network, on bare metal (os/host.js)
 let battery = null;
 let ctxEl = null;
 const wins = new Map();
@@ -430,6 +443,7 @@ async function desktop() {
   if (!NESTED && machine === 'main' && !localStorage.getItem('wors-setup-done') && !localStorage.getItem('wors-welcomed')) await firstRunSetup();
   else if (!locked) playSound('startup');
   const restored = await restoreSession();
+  if (HOST) storageNotice(toast); // a live USB with nowhere to keep files says so
   if (!locked) { await startupItems(); runScripts(); }
   if (kernelVar('--wapp-mode') === 'shared') {
     toast('Shared kernel mode is on. Apps will share one copy of WOrS. This is efficient, sensible, and not the WOrS way.');
@@ -470,7 +484,12 @@ async function autoUpdate() {
 /* ------------------------------------------------------- tray: net, power */
 
 async function trayStatus() {
+  // On bare metal the host knows better than navigator.onLine: wired, Wi-Fi or offline.
+  // The icon lives in the Quick settings button, whose network tile opens Settings > Network.
+  let hostNet = false;
+  if (HOST) watchNetwork(netEl, { onUpdate: (s) => { hostNetStatus = s; } }).then((ok) => { hostNet = ok; });
   const net = () => {
+    if (hostNet) return;
     netEl.textContent = navigator.onLine ? '📶' : '🚫';
     netEl.title = navigator.onLine ? 'Online. The OS works offline too, apart from the internet.' : 'Offline. Your OS still works; the internet doesn\'t.';
     if (panelEl && !panelEl.hidden) renderPanel();
@@ -1202,9 +1221,16 @@ function renderPanel() {
   const online = navigator.onLine;
   const dnd = pref('do-not-disturb', 'off') === 'on';
   const sounds = pref('system-sounds', 'on') !== 'off';
-  const net = h('div', { class: 'wors-qs-tile wors-qs-static' + (online ? ' wors-qs-on' : ''), role: 'status', 'aria-label': online ? 'Network: online' : 'Network: offline' },
-    h('span', { class: 'wors-qs-icon', 'aria-hidden': 'true' }, online ? '📶' : '🚫'), h('span', { class: 'wors-qs-label' }, online ? 'Online' : 'Offline'),
-    h('span', { class: 'wors-qs-sub' }, online ? 'Connected' : 'No internet'));
+  const hs = hostNetStatus;
+  const net = hs
+    // Bare metal: the host's view, and a way to change it.
+    ? tile(networkGlyph(hs), hs.state === 'wired' ? 'Wired' : hs.state === 'wifi' ? (hs.wifi.ssid || 'Wi-Fi') : 'Offline',
+      hs.state === 'offline' ? (hs.wifi ? 'Pick a network' : 'No Wi-Fi') : hs.internet ? 'Connected' : 'No internet', hs.state !== 'offline',
+      () => { closePanel(); W.run('settings', { tab: 'network' }); })
+    : h('div', { class: 'wors-qs-tile wors-qs-static' + (online ? ' wors-qs-on' : ''), role: 'status', 'aria-label': online ? 'Network: online' : 'Network: offline' },
+      h('span', { class: 'wors-qs-icon', 'aria-hidden': 'true' }, online ? '📶' : '🚫'), h('span', { class: 'wors-qs-label' }, online ? 'Online' : 'Offline'),
+      h('span', { class: 'wors-qs-sub' }, online ? 'Connected' : 'No internet'));
+  if (hs) net.title = describeNetwork(hs);
   const tiles = h('div', { class: 'wors-qs-tiles' },
     net,
     tile(isDark() ? '🌙' : '☀️', 'Dark mode', themeMode === 'auto' ? 'Automatic' : isDark() ? 'On' : 'Off', isDark(), toggleDark),

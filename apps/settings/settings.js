@@ -1,4 +1,5 @@
 import W, { fs, req, base, VERSION } from '../../os/sdk.js';
+import { loadNetwork, loadHostStorage } from './host.js';
 import {
   ACCENTS, TEXT_SIZES, getCssVar, setCssVar, readTheme, setTheme, readA11y, setA11y, THEMES_DIR, SNIPPETS_DIR, SCRIPTS_FILE,
   SHORTCUTS_FILE, STARTUP_FILE, SHELL_VARS, readShell, setShell, themeMeta, setThemeMeta, makeTheme, activeTheme, setActiveTheme,
@@ -16,7 +17,8 @@ document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click
   $(b.dataset.tab).classList.add('active');
   b.setAttribute('aria-current', 'page');
   document.querySelectorAll('nav button').forEach((x) => { if (x !== b) x.removeAttribute('aria-current'); });
-  if (b.dataset.tab === 'storage') loadStorage();
+  if (b.dataset.tab === 'storage') { loadStorage(); loadHostStorage(); }
+  if (b.dataset.tab === 'network') loadNetwork();
   if (b.dataset.tab === 'updates') loadUpdates();
   if (loaders[b.dataset.tab]) loaders[b.dataset.tab]();
 }));
@@ -533,7 +535,11 @@ $('openKernel').onclick = () => W.run('notepad', { path: '/boot/kernel.js' });
 
 /* ------------------------------------------- appearance, a11y, time, sound */
 
+// `edits` counts changes, so a loadLook() that started reading before one
+// doesn't put the old values back in the controls.
+let edits = 0;
 function editUserCss(fn) {
+  edits++;
   return serial(async () => {
     const css = await fs.read('/etc/user.css').catch(() => '');
     const next = fn(css);
@@ -554,6 +560,7 @@ function editKernelCss(fn) {
 const setKernel = (name, value, comment) => editKernelCss((css) => setCssVar(css, name, value, comment));
 /** Mode and accent: in the active theme's file, or in user.css when there is no theme. */
 function editLook(fn) {
+  edits++;
   return serial(async () => {
     const file = await W.themes.lookFile();
     const css = await fs.read(file).catch(() => '');
@@ -590,15 +597,25 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $('textSize').append(o);
 }
-// Each control changes only its own setting, on top of what the file says (the others may not be drawn yet).
-const saveA11y = (change) => editUserCss((css) => setA11y(css, { ...readA11y(css), ...change }));
-$('textSize').onchange = () => saveA11y({ scale: +$('textSize').value });
-$('contrast').onchange = () => saveA11y({ contrast: $('contrast').checked });
-$('motion').onchange = () => saveA11y({ motion: $('motion').checked });
+// Each control saves only its own setting, with the value it had when it
+// changed (not when the queued write runs, when a reload may have reset it),
+// on top of what user.css says: the other controls may still show their
+// defaults while the page loads, or old values from a reload.
+const saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
+$('textSize').onchange = () => saveA11y('scale', +$('textSize').value);
+$('contrast').onchange = () => saveA11y('contrast', $('contrast').checked);
+$('motion').onchange = () => saveA11y('motion', $('motion').checked);
 
 async function loadLook() {
-  const css = await fs.read('/etc/user.css').catch(() => '');
-  const t = readTheme(await fs.read(await W.themes.lookFile()).catch(() => ''));
+  // Read after any edit still queued, and give up if another starts meanwhile:
+  // either way the controls would show a choice older than the user's last.
+  const before = edits;
+  const [css, look] = await serial(async () => {
+    const userCss = await fs.read('/etc/user.css').catch(() => '');
+    return [userCss, await fs.read(await W.themes.lookFile()).catch(() => '')];
+  });
+  if (edits !== before) return;
+  const t = readTheme(look);
   $('modeNote').hidden = !activeTheme(css);
   pressed($('modeSeg'), 'mode', t.mode);
   const accent = t.accent || ACCENTS[0][1];
@@ -734,7 +751,7 @@ async function checkForUpdates() {
       ? 'This is WOrS Lite: it runs whatever the website serves, so "installing" just fetches the newest kernel from it.'
       : electron
         ? 'In the desktop app, updates are downloaded into the app data folder and used from the next reboot. This updates WOrS, not the Electron app around it.'
-        : 'On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off.';
+        : 'On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off, unless Settings > Storage keeps your files.';
   } catch (e) {
     $('updateInfo').textContent = `Couldn't check: ${e.message}`;
   }
