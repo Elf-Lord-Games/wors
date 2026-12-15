@@ -251,10 +251,10 @@ async function place(ctx, name, range, root, top2) {
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
-    const topDir = `${ROOT}/${dep}`;
+    const topDir = `${ctx.root}/${dep}`;
     const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
     if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
-    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
+    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ctx.root, false);
   }
   return { name, version: v.version, dir, pkg, fresh: true };
 }
@@ -339,7 +339,7 @@ async function install(specs, { log = () => {
   if (typeof specs === "string") specs = [specs];
   if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log };
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
@@ -353,6 +353,23 @@ async function install(specs, { log = () => {
   await writeWorld(world);
   const secs = ((performance.now() - t0) / 1e3).toFixed(1);
   log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} in ${secs}s` : `up to date in ${secs}s`);
+  return { added: ctx.added, packages };
+}
+async function installProject(dir, { log = () => {
+}, dev = true } = {}) {
+  const pkg = await readPkg(dir);
+  if (!pkg) throw fail(404, `no package.json in ${dir}. Name a package to install it for everyone: npm install <pkg>`);
+  const t0 = performance.now();
+  const root = `${dir}/node_modules`;
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root };
+  const wanted = { ...pkg.dependencies || {}, ...dev ? pkg.devDependencies || {} : {} };
+  const packages = [];
+  for (const [name, range] of Object.entries(wanted)) {
+    const placed = await place(ctx, name, range, root, true);
+    packages.push({ name, version: placed.version, dir: placed.dir, fresh: placed.fresh });
+  }
+  const secs = ((performance.now() - t0) / 1e3).toFixed(1);
+  log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} to ${root} in ${secs}s` : `up to date in ${secs}s`);
   return { added: ctx.added, packages };
 }
 async function ls() {
@@ -390,13 +407,13 @@ async function uninstall(names, { log = () => {
     log(`- ${n}${app ? ` (and ${app})` : ""}`);
   }
   const needed = /* @__PURE__ */ new Set();
-  const queue = Object.keys(world.explicit);
-  while (queue.length) {
-    const n = queue.pop();
+  const queue2 = Object.keys(world.explicit);
+  while (queue2.length) {
+    const n = queue2.pop();
     if (needed.has(n)) continue;
     needed.add(n);
     const pkg = await readPkg(`${ROOT}/${n}`);
-    queue.push(...Object.keys(pkg?.dependencies || {}));
+    queue2.push(...Object.keys(pkg?.dependencies || {}));
   }
   for (const n of Object.keys(world.added)) {
     if (needed.has(n)) continue;
@@ -444,9 +461,9 @@ async function discover(text = "", { size = 40, onProgress = () => {
   else for (const h of await search(words, { size })) add(h);
   const out = [];
   let checked = 0;
-  const queue = [...hits];
+  const queue2 = [...hits];
   await Promise.all(Array.from({ length: 6 }, async () => {
-    for (let h = queue.shift(); h; h = queue.shift()) {
+    for (let h = queue2.shift(); h; h = queue2.shift()) {
       const k = known.get(h.name);
       const made = h.keywords.includes("wors-app");
       let entry = null;
@@ -495,7 +512,7 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 
 // os/prefs.js
 var varRe = (name) => new RegExp(`(--${name}\\s*:\\s*)([^;]*)(;)`);
@@ -834,6 +851,7 @@ var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
   if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wasm$/i.test(p)) list.push(["WebAssembly program (WASI)", () => run("terminal", { run: "wasm " + shellPath(p) })]);
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
@@ -892,6 +910,7 @@ async function open(target) {
   if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
     const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
     if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+    if (signature[0] === 0 && signature[1] === 97 && signature[2] === 115 && signature[3] === 109) return run("terminal", { run: "wasm " + shellPath(p) });
   }
   return (await handlersForPreferred(p))[0][1]();
 }
@@ -1724,22 +1743,23 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
   if (b.dataset.tab === "updates") loadUpdates();
   if (loaders[b.dataset.tab]) loaders[b.dataset.tab]();
 }));
+var queue = Promise.resolve();
+var serial = (fn) => queue = queue.then(fn, fn);
 function liveEditor(textarea, path, savedEl, after) {
   let timer = null;
-  let lastSaved = "";
   textarea.addEventListener("input", () => {
     clearTimeout(timer);
     savedEl.textContent = "Editing...";
-    timer = setTimeout(async () => {
+    timer = setTimeout(() => serial(async () => {
+      timer = null;
       try {
         await fs.write(path, textarea.value);
-        lastSaved = textarea.value;
         savedEl.textContent = `Saved: PUT /fs${path} at ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`;
         if (after) after(textarea.value);
       } catch (e) {
         savedEl.textContent = `${e.status || ""} ${e.message}`;
       }
-    }, 350);
+    }), 350);
   });
   textarea.addEventListener("keydown", (e) => {
     if (e.key === "Tab") {
@@ -1748,7 +1768,9 @@ function liveEditor(textarea, path, savedEl, after) {
     }
   });
   return async () => {
-    lastSaved = textarea.value = await fs.read(path).catch(() => "");
+    if (timer) return;
+    const text = await fs.read(path).catch(() => "");
+    if (!timer && textarea.value !== text) textarea.value = text;
   };
 }
 var loadUser = liveEditor($2("userCss"), "/etc/user.css", $2("userSaved"));
@@ -1764,22 +1786,15 @@ function syncMode(text) {
 var PHONE_RE = /--phone-mode:\s*([a-z]+)\s*;/;
 $2("phoneMode").addEventListener("change", async () => {
   const v = $2("phoneMode").value;
-  let t = $2("kernelCss").value || ":root {\n}\n";
-  t = PHONE_RE.test(t) ? t.replace(PHONE_RE, `--phone-mode: ${v};`) : t.replace(/:root\s*\{/, `:root {
+  await editKernelCss((t) => PHONE_RE.test(t) ? t.replace(PHONE_RE, `--phone-mode: ${v};`) : t.replace(/:root\s*\{/, `:root {
   /* Phone mode: auto | on | off */
   --phone-mode: ${v};
-`);
-  $2("kernelCss").value = t;
-  await fs.write("/etc/kernel.css", t);
+`));
   $2("kernelSaved").textContent = v === "on" ? "Phone mode on. Your windows have been told to take turns." : v === "off" ? "Phone mode off. Windows everywhere, even where they don't fit." : "Phone mode is automatic: on for small touch screens, off for everything else.";
 });
 document.querySelectorAll("input[name=mode]").forEach((r) => r.addEventListener("change", async () => {
-  let t = $2("kernelCss").value;
-  if (/--wapp-mode:\s*[a-z]+/.test(t)) t = t.replace(/--wapp-mode:\s*[a-z]+/, `--wapp-mode: ${r.value}`);
-  else t = t.replace(/:root\s*\{/, `:root {
-  --wapp-mode: ${r.value};`);
-  $2("kernelCss").value = t;
-  await fs.write("/etc/kernel.css", t);
+  await editKernelCss((t) => /--wapp-mode:\s*[a-z]+/.test(t) ? t.replace(/--wapp-mode:\s*[a-z]+/, `--wapp-mode: ${r.value}`) : t.replace(/:root\s*\{/, `:root {
+  --wapp-mode: ${r.value};`));
   $2("kernelSaved").textContent = r.value === "shared" ? "Shared mode on. New app windows will share this kernel. Your apps are now 2.4 GB lighter and slightly sadder." : "Bundled mode on. Every app gets its own WOrS again, as nature intended.";
 }));
 var HEADER = "/* /etc/user.css: loaded into every part of WOrS. Edit freely. */\n";
@@ -1848,12 +1863,12 @@ for (const [name, css] of Object.entries(PRESETS)) {
   const b = document.createElement("button");
   b.textContent = name;
   b.addEventListener("click", async () => {
-    const kept = generatedBlocks($2("userCss").value);
-    const t = HEADER + (css ? `
+    await editUserCss((now) => {
+      const kept = generatedBlocks(now);
+      return HEADER + (css ? `
 /* Preset: ${name} */
 ${css}` : "") + (kept ? "\n" + kept : "");
-    $2("userCss").value = t;
-    await fs.write("/etc/user.css", t);
+    });
     $2("userSaved").textContent = `Applied "${name}". Everything you can see just got restyled by one PUT request.`;
   });
   $2("presets").append(b);
@@ -1867,19 +1882,14 @@ $2("wallpaperInput").onchange = async (e) => {
   const ext = (f.name.split(".").pop() || "png").toLowerCase();
   const path = `/home/user/Pictures/wallpaper.${ext}`;
   await fs.write(path, f, { parents: true });
-  let css = (await fs.read("/etc/user.css").catch(() => "")).replace(WP_RE, "");
-  css += `/* wors:wallpaper */
+  await editUserCss((css) => `${css.replace(WP_RE, "")}/* wors:wallpaper */
 :root { --wors-bg: url("${fs.url(path)}?v=${Date.now()}") center / cover no-repeat, #111; }
 /* /wors:wallpaper */
-`;
-  $2("userCss").value = css;
-  await fs.write("/etc/user.css", css);
+`);
   $2("userSaved").textContent = `Wallpaper saved to ${path} and wired up in /etc/user.css.`;
 };
 $2("noWallpaper").onclick = async () => {
-  const css = (await fs.read("/etc/user.css").catch(() => "")).replace(WP_RE, "");
-  $2("userCss").value = css;
-  await fs.write("/etc/user.css", css);
+  await editUserCss((css) => css.replace(WP_RE, ""));
   $2("userSaved").textContent = "Wallpaper removed.";
 };
 $2("backup").onclick = async () => {
@@ -1946,19 +1956,27 @@ Executable support: ARMv4T Linux ELF (static or dynamic/PIE with an installed gu
 Everything is a web app. We took that literally.`;
 $2("openHome").onclick = () => sdk_default.run("browser", { url: base + "os/home.html" });
 $2("openKernel").onclick = () => sdk_default.run("notepad", { path: "/boot/kernel.js" });
-async function editUserCss(fn) {
-  const css = await fs.read("/etc/user.css").catch(() => "");
-  const next = fn(css);
-  if (next !== css) await fs.write("/etc/user.css", next);
-  $2("userCss").value = next;
-  return next;
+var edits = 0;
+function editUserCss(fn) {
+  edits++;
+  return serial(async () => {
+    const css = await fs.read("/etc/user.css").catch(() => "");
+    const next = fn(css);
+    if (next !== css) await fs.write("/etc/user.css", next);
+    $2("userCss").value = next;
+    return next;
+  });
 }
-async function setKernel(name, value, comment) {
-  const css = await fs.read("/etc/kernel.css").catch(() => ":root {\n}\n");
-  const next = setCssVar(css, name, value, comment);
-  await fs.write("/etc/kernel.css", next);
-  $2("kernelCss").value = next;
+function editKernelCss(fn) {
+  return serial(async () => {
+    const css = await fs.read("/etc/kernel.css").catch(() => ":root {\n}\n");
+    const next = fn(css);
+    if (next !== css) await fs.write("/etc/kernel.css", next);
+    $2("kernelCss").value = next;
+    return next;
+  });
 }
+var setKernel = (name, value, comment) => editKernelCss((css) => setCssVar(css, name, value, comment));
 var pressed = (group, attr, value) => group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset[attr] === value)));
 for (const [name, color] of ACCENTS) {
   const b = document.createElement("button");
@@ -1985,12 +2003,14 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $2("textSize").append(o);
 }
-var saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$2("textSize").value, contrast: $2("contrast").checked, motion: $2("motion").checked }));
-$2("textSize").onchange = saveA11y;
-$2("contrast").onchange = saveA11y;
-$2("motion").onchange = saveA11y;
+var saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
+$2("textSize").onchange = () => saveA11y("scale", +$2("textSize").value);
+$2("contrast").onchange = () => saveA11y("contrast", $2("contrast").checked);
+$2("motion").onchange = () => saveA11y("motion", $2("motion").checked);
 async function loadLook() {
-  const css = await fs.read("/etc/user.css").catch(() => "");
+  const before = edits;
+  const css = await serial(() => fs.read("/etc/user.css").catch(() => ""));
+  if (edits !== before) return;
   const t = readTheme(css);
   pressed($2("modeSeg"), "mode", t.mode);
   const accent = t.accent || ACCENTS[0][1];
@@ -2095,7 +2115,11 @@ loadKernel().then(() => syncMode($2("kernelCss").value));
 var startTab = document.querySelector(`nav button[data-tab="${sdk_default.args.tab}"]`) || document.querySelector('nav button[data-tab="appearance"]');
 startTab.click();
 sdk_default.on((m) => {
-  if (m.type === "fs-change" && m.machine === sdk_default.machine && (m.path === "/etc/user.css" || m.path === "/etc/kernel.css")) {
+  if (m.type !== "fs-change" || m.machine !== sdk_default.machine) return;
+  const paths = [m.path, m.to];
+  if (paths.includes("/etc/user.css")) loadUser();
+  if (paths.includes("/etc/kernel.css")) loadKernel().then(() => syncMode($2("kernelCss").value));
+  if (paths.includes("/etc/user.css") || paths.includes("/etc/kernel.css")) {
     const a = document.querySelector("nav button.active");
     if (a && loaders[a.dataset.tab]) loaders[a.dataset.tab]();
   }
@@ -2154,12 +2178,10 @@ Failed: ${e.message}`;
 $2("rebootUpdate").onclick = () => window.top.wors ? window.top.wors.reboot() : window.top.location.reload();
 $2("autoUpdate").onchange = async () => {
   const v = $2("autoUpdate").value;
-  let css = await fs.read("/etc/kernel.css").catch(() => ":root {\n}\n");
-  css = AUTO_RE.test(css) ? css.replace(AUTO_RE, `--auto-update: ${v};`) : css.replace(/:root\s*\{/, `:root {
+  await editKernelCss((css) => AUTO_RE.test(css) ? css.replace(AUTO_RE, `--auto-update: ${v};`) : css.replace(/:root\s*\{/, `:root {
   /* Updates: notify | install | off */
   --auto-update: ${v};
-`);
-  await fs.write("/etc/kernel.css", css);
+`));
 };
 
 })().catch(error => console.error('WOrS application failed', error));

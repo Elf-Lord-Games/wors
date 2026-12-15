@@ -494,6 +494,12 @@ Things to try:
     ["/lib/wors/ld-demo.so", "examples/arm/ld-demo.so"],
     ["/lib/wors/libdemo.so", "examples/arm/libdemo.so"],
     ["/home/user/ARM-demos.md", "examples/arm/README.md"],
+    ["/bin/wasi-hello", "examples/wasi/hello.wasm"],
+    ["/bin/wasi-wc", "examples/wasi/wc.wasm"],
+    ["/bin/wasi-cp", "examples/wasi/cp.wasm"],
+    ["/bin/wasi-spin", "examples/wasi/spin.wasm"],
+    ["/bin/qjs", "examples/wasi/quickjs-ng/qjs-wasi.wasm"],
+    ["/home/user/WASI-demos.md", "examples/wasi/README.md"],
     ["/apps/calculator/index.html", "examples/calculator/index.html"],
     ["/apps/calculator/style.css", "examples/calculator/style.css"],
     ["/apps/calculator/app.js", "examples/calculator/app.js"]
@@ -530,16 +536,24 @@ Things to try:
     await ensureBasics(m);
   }
   async function copyFromServer(m, onlyMissing = false) {
-    for (const [p, src] of COPIED_FILES) {
-      if (onlyMissing && await idbGet("files", fkey(m, p))) continue;
+    const wanted = [];
+    for (const [p, src] of COPIED_FILES) if (!onlyMissing || !await idbGet("files", fkey(m, p))) wanted.push([p, src]);
+    const fetched = await Promise.all(wanted.map(async ([p, src]) => {
       try {
         const r = await fetch(new URL(src, self.registration.scope), { cache: "no-cache" });
         if (!r.ok) throw new Error(r.status);
-        const blob = await r.blob();
+        return [p, src, await r.blob()];
+      } catch (e) {
+        return [p, src, null, e];
+      }
+    }));
+    for (const [p, src, blob, e] of fetched) {
+      try {
+        if (!blob) throw e;
         await mkdirp(m, parentOf(p));
         await writeNode(m, p, { type: "file", data: blob, mime: "", size: blob.size, mtime: Date.now() });
-      } catch (e) {
-        klog(`could not copy ${src} -> ${p}: ${e.message}`);
+      } catch (err2) {
+        klog(`could not copy ${src} -> ${p}: ${err2.message}`);
       }
     }
   }

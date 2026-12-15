@@ -70,7 +70,7 @@ test('installs apps into the filesystem, runs them from fs/, and uninstalls them
   const store = page.frameLocator('iframe[src*="apps/store/index.html"]');
   await expect(store.locator('#device .card.device')).toHaveCount(INSTALLABLE.length);
   // First boot opens the README in Notepad; put the store on top, full size.
-  await expect(page.locator('.wors-window[data-app="notepad"]')).toBeVisible();
+  await expect(page.locator('.wors-window[data-app="notepad"]')).toBeVisible({ timeout: 20000 });
   await page.locator('.wors-window[data-app="app-store"] .wors-title').click();
   await page.locator('.wors-window[data-app="app-store"] .wors-win-max').click();
   const card2048 = store.locator('.card.device[data-slug="2048"]');

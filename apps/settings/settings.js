@@ -21,25 +21,40 @@ document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click
 
 /* ---------------------------------------------------------- live editors */
 
+/*
+ * Settings never keeps its own copy of a file. Every change reads the file,
+ * changes it and writes it back, one at a time (serial), and the editors
+ * reload whenever anyone else (quick settings, the Assistant, Notepad, another
+ * Settings window) writes the file. Before, a preset was built from the text
+ * in the editor, which could be minutes old, so picking a theme quietly undid
+ * whatever had changed since Settings opened.
+ */
+let queue = Promise.resolve();
+const serial = (fn) => (queue = queue.then(fn, fn));
+
 function liveEditor(textarea, path, savedEl, after) {
   let timer = null;
-  let lastSaved = '';
   textarea.addEventListener('input', () => {
     clearTimeout(timer);
     savedEl.textContent = 'Editing...';
-    timer = setTimeout(async () => {
+    timer = setTimeout(() => serial(async () => {
+      timer = null;
       try {
         await fs.write(path, textarea.value);
-        lastSaved = textarea.value;
         savedEl.textContent = `Saved: PUT /fs${path} at ${new Date().toLocaleTimeString()}`;
         if (after) after(textarea.value);
       } catch (e) { savedEl.textContent = `${e.status || ''} ${e.message}`; }
-    }, 350);
+    }), 350);
   });
   textarea.addEventListener('keydown', (e) => {
     if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
   });
-  return async () => { lastSaved = textarea.value = await fs.read(path).catch(() => ''); };
+  // Reloads the editor from the file, unless you are in the middle of typing in it.
+  return async () => {
+    if (timer) return;
+    const text = await fs.read(path).catch(() => '');
+    if (!timer && textarea.value !== text) textarea.value = text;
+  };
 }
 
 const loadUser = liveEditor($('userCss'), '/etc/user.css', $('userSaved'));
@@ -57,20 +72,13 @@ function syncMode(text) {
 const PHONE_RE = /--phone-mode:\s*([a-z]+)\s*;/;
 $('phoneMode').addEventListener('change', async () => {
   const v = $('phoneMode').value;
-  let t = $('kernelCss').value || ':root {\n}\n';
-  t = PHONE_RE.test(t) ? t.replace(PHONE_RE, `--phone-mode: ${v};`) : t.replace(/:root\s*\{/, `:root {\n  /* Phone mode: auto | on | off */\n  --phone-mode: ${v};\n`);
-  $('kernelCss').value = t;
-  await fs.write('/etc/kernel.css', t);
+  await editKernelCss((t) => (PHONE_RE.test(t) ? t.replace(PHONE_RE, `--phone-mode: ${v};`) : t.replace(/:root\s*\{/, `:root {\n  /* Phone mode: auto | on | off */\n  --phone-mode: ${v};\n`)));
   $('kernelSaved').textContent = v === 'on' ? 'Phone mode on. Your windows have been told to take turns.'
     : v === 'off' ? 'Phone mode off. Windows everywhere, even where they don\'t fit.'
     : 'Phone mode is automatic: on for small touch screens, off for everything else.';
 });
 document.querySelectorAll('input[name=mode]').forEach((r) => r.addEventListener('change', async () => {
-  let t = $('kernelCss').value;
-  if (/--wapp-mode:\s*[a-z]+/.test(t)) t = t.replace(/--wapp-mode:\s*[a-z]+/, `--wapp-mode: ${r.value}`);
-  else t = t.replace(/:root\s*\{/, `:root {\n  --wapp-mode: ${r.value};`);
-  $('kernelCss').value = t;
-  await fs.write('/etc/kernel.css', t);
+  await editKernelCss((t) => (/--wapp-mode:\s*[a-z]+/.test(t) ? t.replace(/--wapp-mode:\s*[a-z]+/, `--wapp-mode: ${r.value}`) : t.replace(/:root\s*\{/, `:root {\n  --wapp-mode: ${r.value};`)));
   $('kernelSaved').textContent = r.value === 'shared'
     ? 'Shared mode on. New app windows will share this kernel. Your apps are now 2.4 GB lighter and slightly sadder.'
     : 'Bundled mode on. Every app gets its own WOrS again, as nature intended.';
@@ -144,11 +152,12 @@ for (const [name, css] of Object.entries(PRESETS)) {
   const b = document.createElement('button');
   b.textContent = name;
   b.addEventListener('click', async () => {
-    // A preset replaces your hand-written CSS but keeps the mode, accent, accessibility and wallpaper settings.
-    const kept = generatedBlocks($('userCss').value);
-    const t = HEADER + (css ? `\n/* Preset: ${name} */\n${css}` : '') + (kept ? '\n' + kept : '');
-    $('userCss').value = t;
-    await fs.write('/etc/user.css', t);
+    // A preset replaces your hand-written CSS but keeps the mode, accent, accessibility and wallpaper settings,
+    // as they are in the file now: not as they were when Settings opened.
+    await editUserCss((now) => {
+      const kept = generatedBlocks(now);
+      return HEADER + (css ? `\n/* Preset: ${name} */\n${css}` : '') + (kept ? '\n' + kept : '');
+    });
     $('userSaved').textContent = `Applied "${name}". Everything you can see just got restyled by one PUT request.`;
   });
   $('presets').append(b);
@@ -165,16 +174,11 @@ $('wallpaperInput').onchange = async (e) => {
   const ext = (f.name.split('.').pop() || 'png').toLowerCase();
   const path = `/home/user/Pictures/wallpaper.${ext}`;
   await fs.write(path, f, { parents: true });
-  let css = (await fs.read('/etc/user.css').catch(() => '')).replace(WP_RE, '');
-  css += `/* wors:wallpaper */\n:root { --wors-bg: url("${fs.url(path)}?v=${Date.now()}") center / cover no-repeat, #111; }\n/* /wors:wallpaper */\n`;
-  $('userCss').value = css;
-  await fs.write('/etc/user.css', css);
+  await editUserCss((css) => `${css.replace(WP_RE, '')}/* wors:wallpaper */\n:root { --wors-bg: url("${fs.url(path)}?v=${Date.now()}") center / cover no-repeat, #111; }\n/* /wors:wallpaper */\n`);
   $('userSaved').textContent = `Wallpaper saved to ${path} and wired up in /etc/user.css.`;
 };
 $('noWallpaper').onclick = async () => {
-  const css = (await fs.read('/etc/user.css').catch(() => '')).replace(WP_RE, '');
-  $('userCss').value = css;
-  await fs.write('/etc/user.css', css);
+  await editUserCss((css) => css.replace(WP_RE, ''));
   $('userSaved').textContent = 'Wallpaper removed.';
 };
 
@@ -244,19 +248,29 @@ $('openKernel').onclick = () => W.run('notepad', { path: '/boot/kernel.js' });
 
 /* ------------------------------------------- appearance, a11y, time, sound */
 
-async function editUserCss(fn) {
-  const css = await fs.read('/etc/user.css').catch(() => '');
-  const next = fn(css);
-  if (next !== css) await fs.write('/etc/user.css', next);
-  $('userCss').value = next;
-  return next;
+// `edits` counts changes, so a loadLook() that started reading before one
+// doesn't put the old values back in the controls.
+let edits = 0;
+function editUserCss(fn) {
+  edits++;
+  return serial(async () => {
+    const css = await fs.read('/etc/user.css').catch(() => '');
+    const next = fn(css);
+    if (next !== css) await fs.write('/etc/user.css', next);
+    $('userCss').value = next;
+    return next;
+  });
 }
-async function setKernel(name, value, comment) {
-  const css = await fs.read('/etc/kernel.css').catch(() => ':root {\n}\n');
-  const next = setCssVar(css, name, value, comment);
-  await fs.write('/etc/kernel.css', next);
-  $('kernelCss').value = next;
+function editKernelCss(fn) {
+  return serial(async () => {
+    const css = await fs.read('/etc/kernel.css').catch(() => ':root {\n}\n');
+    const next = fn(css);
+    if (next !== css) await fs.write('/etc/kernel.css', next);
+    $('kernelCss').value = next;
+    return next;
+  });
 }
+const setKernel = (name, value, comment) => editKernelCss((css) => setCssVar(css, name, value, comment));
 const pressed = (group, attr, value) => group.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset[attr] === value)));
 
 for (const [name, color] of ACCENTS) {
@@ -284,13 +298,21 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $('textSize').append(o);
 }
-const saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$('textSize').value, contrast: $('contrast').checked, motion: $('motion').checked }));
-$('textSize').onchange = saveA11y;
-$('contrast').onchange = saveA11y;
-$('motion').onchange = saveA11y;
+// Each control saves only its own setting, with the value it had when it
+// changed (not when the queued write runs, when a reload may have reset it),
+// on top of what user.css says: the other controls may still show their
+// defaults while the page loads, or old values from a reload.
+const saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
+$('textSize').onchange = () => saveA11y('scale', +$('textSize').value);
+$('contrast').onchange = () => saveA11y('contrast', $('contrast').checked);
+$('motion').onchange = () => saveA11y('motion', $('motion').checked);
 
 async function loadLook() {
-  const css = await fs.read('/etc/user.css').catch(() => '');
+  // Read after any edit still queued, and give up if another starts meanwhile:
+  // either way the controls would show a choice older than the user's last.
+  const before = edits;
+  const css = await serial(() => fs.read('/etc/user.css').catch(() => ''));
+  if (edits !== before) return;
   const t = readTheme(css);
   pressed($('modeSeg'), 'mode', t.mode);
   const accent = t.accent || ACCENTS[0][1];
@@ -383,7 +405,13 @@ loadUser();
 loadKernel().then(() => syncMode($('kernelCss').value));
 const startTab = document.querySelector(`nav button[data-tab="${W.args.tab}"]`) || document.querySelector('nav button[data-tab="appearance"]');
 startTab.click();
-W.on((m) => { if (m.type === 'fs-change' && m.machine === W.machine && (m.path === '/etc/user.css' || m.path === '/etc/kernel.css')) { const a = document.querySelector('nav button.active'); if (a && loaders[a.dataset.tab]) loaders[a.dataset.tab](); } });
+W.on((m) => {
+  if (m.type !== 'fs-change' || m.machine !== W.machine) return;
+  const paths = [m.path, m.to];
+  if (paths.includes('/etc/user.css')) loadUser();
+  if (paths.includes('/etc/kernel.css')) loadKernel().then(() => syncMode($('kernelCss').value));
+  if (paths.includes('/etc/user.css') || paths.includes('/etc/kernel.css')) { const a = document.querySelector('nav button.active'); if (a && loaders[a.dataset.tab]) loaders[a.dataset.tab](); }
+});
 
 /* --------------------------------------------------------------- updates */
 
@@ -436,7 +464,5 @@ $('installUpdate').onclick = async () => {
 $('rebootUpdate').onclick = () => (window.top.wors ? window.top.wors.reboot() : window.top.location.reload());
 $('autoUpdate').onchange = async () => {
   const v = $('autoUpdate').value;
-  let css = await fs.read('/etc/kernel.css').catch(() => ':root {\n}\n');
-  css = AUTO_RE.test(css) ? css.replace(AUTO_RE, `--auto-update: ${v};`) : css.replace(/:root\s*\{/, `:root {\n  /* Updates: notify | install | off */\n  --auto-update: ${v};\n`);
-  await fs.write('/etc/kernel.css', css);
+  await editKernelCss((css) => (AUTO_RE.test(css) ? css.replace(AUTO_RE, `--auto-update: ${v};`) : css.replace(/:root\s*\{/, `:root {\n  /* Updates: notify | install | off */\n  --auto-update: ${v};\n`)));
 };

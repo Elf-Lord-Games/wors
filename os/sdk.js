@@ -184,6 +184,7 @@ export const MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|
 export function handlersFor(p) {
   const list = [];
   if (/\.(elf|arm)$/i.test(p)) list.push(['ARM Linux executable', () => run('terminal', { run: 'arm ' + shellPath(p) })]);
+  if (/\.wasm$/i.test(p)) list.push(['WebAssembly program (WASI)', () => run('terminal', { run: 'wasm ' + shellPath(p) })]);
   if (/\.wapp$/i.test(p)) list.push(['Launch', () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(['Photos', () => run('photos', { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(['Media Player', () => run('media', { path: p })]);
@@ -246,6 +247,7 @@ export async function open(target) {
   if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
     const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
     if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run('terminal', { run: 'arm ' + shellPath(p) });
+    if (signature[0] === 0 && signature[1] === 97 && signature[2] === 115 && signature[3] === 109) return run('terminal', { run: 'wasm ' + shellPath(p) });
   }
   return (await handlersForPreferred(p))[0][1]();
 }

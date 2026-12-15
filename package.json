@@ -58,8 +58,9 @@
   },
   "devDependencies": {
     "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
-    "quickjs-emscripten-core": "0.32.0",
     "@playwright/test": "1.66.0",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "esbuild-wasm": "0.28.2",
+    "quickjs-emscripten-core": "0.32.0"
   }
 }
