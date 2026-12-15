@@ -101,7 +101,7 @@ On the live image, WOrS's files (IndexedDB in Chromium's profile) live in RAM an
 - `medium`: the disk WOrS started from, or `null`.
 - `options`: where files could be kept, in the order WOrS shows them:
   - `free-space`: the empty space after WOrS on the disk it started from. Nothing already on it changes. Only offered with at least 512 MB free.
-  - `erase-disk`: another disk of at least 1 GB, with nothing on it mounted. **Everything on it is erased.** The disk WOrS started from is never offered.
+  - `erase-disk`: another disk of at least 1 GB with nothing on it in use. **Everything on it is erased.** The disk WOrS started from is never offered, and neither is a disk where anything, at any depth, is mounted, is active swap, or is a LUKS, LVM, RAID or other device-mapper volume (mounted or not). A volume spanning several disks rules out all of them. Fail closed: when in doubt, don't offer it.
 
 ### `POST /_host/storage/enable`
 
