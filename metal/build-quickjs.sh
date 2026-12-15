@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 || ! -f "$1/quickjs.h" || ! -f "$2/src/internal/libm.h" ]]; then
-    echo 'Usage: bash metal/build-quickjs.sh path/to/quickjs-ng path/to/musl' >&2
+if [[ $# -lt 2 || $# -gt 3 || ! -f "$1/quickjs.h" || ! -f "$2/src/internal/libm.h" ]]; then
+    echo 'Usage: bash metal/build-quickjs.sh path/to/quickjs-ng path/to/musl [host-source-checkout]' >&2
     exit 2
 fi
 
@@ -10,6 +10,16 @@ quickjs="$1"
 musl="$2"
 out=".cache/metal/runtime-build"
 mkdir -p "$out" metal/.cache
+if [[ $# == 3 ]]; then
+    cp -- "$3/host/core/host.js" "$3/host/core/bytes.js" metal/.cache/
+    cat > metal/.cache/host-smoke.zig <<'EOF'
+pub const enabled = true;
+pub const host = @embedFile("host.js");
+pub const bytes = @embedFile("bytes.js");
+EOF
+else
+    printf 'pub const enabled = false;\n' > metal/.cache/host-smoke.zig
+fi
 base_flags=(-target x86_64-linux-musl -O2 -fno-pie -fno-stack-protector -mno-red-zone)
 objects=()
 

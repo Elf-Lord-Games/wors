@@ -60,6 +60,13 @@ bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-desktop.img 
 python3 metal/test-boot.py .cache/metal/wors-desktop.img .cache/metal/desktop-smoke --packaged-assets
 ```
 
+For the HTTP smoke test, pass a checkout containing `host/core/host.js` and
+`host/core/bytes.js` as the third argument to `build-quickjs.sh`. Rebuild the
+desktop disk with that EFI binary and pass `--packaged-assets --host-core` to
+`test-boot.py`. The guest runs the host core against the real FAT32 hooks and
+tests HTTP requests over an in-memory connection. Guest networking is tested
+separately as it becomes available.
+
 The runtime build uses GNU binutils. Distribute runtime images with the
 QuickJS-NG and musl notices in `.cache/metal/runtime-build/`.
 

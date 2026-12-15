@@ -7,6 +7,7 @@ const timer = @import("timer.zig");
 const javascript = @import("javascript.zig");
 const events = @import("events.zig");
 const fat = @import("fat.zig");
+const host_smoke = @import(".cache/host-smoke.zig");
 
 const image = @embedFile(".cache/quickjs-native.elf");
 const load_type = 1;
@@ -30,6 +31,7 @@ const Hooks = extern struct {
     lookup: *const fn (*boot.Storage, [*]const u8, usize, *FileEntry) callconv(javascript.sysv) c_int,
     read: *const fn (*boot.Storage, *const FileEntry, [*]u8) callconv(javascript.sysv) c_int,
     list: *const fn (*boot.Storage, *const FileEntry, ListName, *anyopaque) callconv(javascript.sysv) c_int,
+    log: *const fn ([*]const u8, usize) callconv(javascript.sysv) void,
 };
 const Session = opaque {};
 const Api = extern struct {
@@ -41,9 +43,14 @@ const Entry = *const fn (*const Hooks) callconv(javascript.sysv) *const Api;
 const sources = [_]javascript.Module{
     javascript.Module.make("calculation.js", "export const result = await Promise.resolve([2,3,7].reduce((a,b) => a*b, 1));"),
     javascript.Module.make("runtime-timers.js", @embedFile("runtime-timers.js")),
-};
+} ++ (if (host_smoke.enabled) [_]javascript.Module{
+    javascript.Module.make("host-smoke.js", @embedFile("host-smoke.js")),
+    javascript.Module.make("host/core/host.js", host_smoke.host),
+    javascript.Module.make("host/core/bytes.js", host_smoke.bytes),
+} else [_]javascript.Module{});
 const modules: javascript.Modules = .{ .entries = &sources, .count = sources.len };
 var runtime_clock: clock.Clock = undefined;
+var runtime_log: *const fn ([]const u8) void = undefined;
 var live: Live = undefined;
 
 const Live = struct {
@@ -144,6 +151,11 @@ fn monotonicMillis() callconv(javascript.sysv) u64 {
     return timer.ticks() * 10;
 }
 
+fn logLine(bytes: [*]const u8, len: usize) callconv(javascript.sysv) void {
+    runtime_log(bytes[0..len]);
+    runtime_log("\r\n");
+}
+
 fn lookup(storage: *boot.Storage, path: [*]const u8, len: usize, file: *FileEntry) callconv(javascript.sysv) c_int {
     const entry = (storage.volume.lookup(&storage.disk, path[0..len]) catch return -1) orelse return -1;
     file.* = .{ .cluster = entry.cluster, .size = entry.size, .directory = @intFromBool(entry.directory) };
@@ -173,6 +185,7 @@ fn reportFailure(log: *const fn ([]const u8) void, diagnostic: []const u8) error
 
 fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.Storage, fixture: bool, log: *const fn ([]const u8) void) !boot.RuntimeLoop {
     runtime_clock = rtc;
+    runtime_log = log;
     const entry = try load(frames, image);
     const hooks: Hooks = .{
         .allocator = javascript.SysV.functions,
@@ -183,22 +196,23 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         .lookup = &lookup,
         .read = &read,
         .list = &list,
+        .log = &logLine,
     };
     const source =
         \\import {result} from './calculation.js';
         \\import {createTimers} from './runtime-timers.js';
-        \\let now = 0;
         \\let fired = 0;
         \\let keyboardEvents = 0;
-        \\const timers = createTimers(() => now);
-        \\const canceled = timers.setTimeout(() => { fired = -100; }, 0);
-        \\timers.clearTimeout(canceled);
-        \\timers.setTimeout(() => {
+        \\const timers = createTimers(platform.monotonicMillis);
+        \\platform.setTimeout = timers.setTimeout;
+        \\platform.clearTimeout = timers.clearTimeout;
+        \\const canceled = platform.setTimeout(() => { fired = -100; }, 0);
+        \\platform.clearTimeout(canceled);
+        \\platform.setTimeout(() => {
         \\    fired++;
-        \\    timers.setTimeout(() => { fired++; }, 10);
+        \\    platform.setTimeout(() => { fired++; }, 10);
         \\}, 10);
-        \\export async function tick(value) {
-        \\    now = value;
+        \\export async function tick() {
         \\    timers.runDue();
         \\    return Date.now() > 1700000000000 && /^wors$/.test('wors')
         \\        ? await Promise.resolve(result + fired)
@@ -225,6 +239,7 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\        system().os !== 'WOrS' || system().arch !== 'x86_64') {
         \\        throw new Error('unexpected filesystem or system information');
         \\    }
+        \\    platform.log('WOrS platform log verified');
         \\    return 1;
         \\}
         \\export function checkDesktop() {
@@ -238,6 +253,10 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\        throw new Error('incomplete WOrS desktop files on boot disk');
         \\    }
         \\    return 1;
+        \\}
+        \\export async function checkHost() {
+        \\    const smoke = await import('./host-smoke.js');
+        \\    return await smoke.checkHost(platform);
         \\}
     ;
     var diagnostic: [160]u8 = @splat(0);
@@ -269,6 +288,13 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
             return reportFailure(log, &diagnostic);
         }
         if (result == 1) log("WORS_METAL: QuickJS read WOrS desktop files from the boot disk\r\n");
+        if (host_smoke.enabled and result == 1) {
+            if (api.call(session, "checkHost", 0, &result, &diagnostic, diagnostic.len) != 0 or result != 1) {
+                api.close(session);
+                return reportFailure(log, &diagnostic);
+            }
+            log("WORS_METAL: host core served the WOrS desktop through an in-memory connection\r\n");
+        }
     }
     live = .{ .api = api, .session = session, .log = log };
     return .{ .state = &live, .dispatch = &Live.dispatch };

@@ -34,6 +34,7 @@ PERSISTED = "WORS_METAL: storage survived reboot"
 ASSET = "WORS_METAL: FAT32 asset read verified"
 JS_ASSET = "WORS_METAL: QuickJS read files through the platform hooks"
 DESKTOP = "WORS_METAL: QuickJS read WOrS desktop files from the boot disk"
+HOST = "WORS_METAL: host core served the WOrS desktop through an in-memory connection"
 READY = "WORS_METAL: keyboard ready"
 INVERTED = "WORS_METAL: colors inverted"
 RESTORED = "WORS_METAL: colors restored"
@@ -99,6 +100,8 @@ def check_boot(work, reboot, quickjs):
     after_queue = [PERSISTED if reboot else STORED, ASSET]
     if quickjs:
         after_queue += [JS_ASSET, READY, JS]
+        if "WOrS platform log verified" not in boot_log.splitlines():
+            raise RuntimeError("QuickJS platform.log did not write to the serial console")
     else:
         after_queue.append(READY)
     clock_index = len(before_clock)
@@ -173,6 +176,8 @@ def smoke_test(args, work, scratch=None, reboot=False):
             wait_for_marker(process, serial_path, JS if args.quickjs else READY, timeout=45)
             if scratch is None:
                 wait_for_marker(process, serial_path, DESKTOP)
+                if args.host_core:
+                    wait_for_marker(process, serial_path, HOST)
                 return
             check_boot(work, reboot, args.quickjs)
             if reboot:
@@ -200,7 +205,10 @@ def main():
     parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
     parser.add_argument("--packaged-assets", action="store_true", help="boot only the VirtIO disk and check its desktop files")
+    parser.add_argument("--host-core", action="store_true", help="also require the in-memory HTTP host check")
     args = parser.parse_args()
+    if args.host_core and not args.packaged_assets:
+        parser.error("--host-core requires --packaged-assets")
     args.artifacts.mkdir(parents=True, exist_ok=True)
     if args.packaged_assets:
         args.quickjs = True

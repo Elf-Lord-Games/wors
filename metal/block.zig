@@ -62,6 +62,7 @@ pub const Device = struct {
     consumed: u16 = 0,
     sectors: u64,
     writable: bool,
+    failed: bool = false,
 
     pub fn start(frames: *memory.Frames, log: *const fn ([]const u8) void) !Device {
         const port = try pciPort();
@@ -117,6 +118,7 @@ pub const Device = struct {
     }
 
     pub fn transfer(self: *Device, op: Op, sector: u64) !void {
+        if (self.failed) return error.BlockQueueFailed;
         if (op != .flush and sector >= self.sectors) return error.SectorOutOfRange;
         if (op != .read and !self.writable) return error.BlockWriteUnavailable;
 
@@ -153,13 +155,25 @@ pub const Device = struct {
 
         const used_index: *volatile u16 = @ptrCast(@alignCast(&self.queue[self.used_offset + 2]));
         const started_at = timer.ticks();
+        // A completion can arrive before the next PIT tick. Check briefly
+        // before sleeping, especially when reading many sectors in sequence.
+        for (0..1024) |_| {
+            if (used_index.* != self.consumed) break;
+            std.atomic.spinLoopHint();
+        }
         while (used_index.* == self.consumed) {
-            if (timer.ticks() -% started_at >= 200) return error.BlockRequestTimeout;
+            if (timer.ticks() -% started_at >= 200) {
+                self.failed = true; // The device may still own these descriptors.
+                return error.BlockRequestTimeout;
+            }
             timer.idle();
         }
         fence();
         const used_ring: [*]volatile Used = @ptrCast(@alignCast(&self.queue[self.used_offset + 4]));
-        if (used_index.* != self.consumed +% 1 or used_ring[self.consumed % self.count].id != 0) return error.InvalidBlockCompletion;
+        if (used_index.* != self.consumed +% 1 or used_ring[self.consumed % self.count].id != 0) {
+            self.failed = true;
+            return error.InvalidBlockCompletion;
+        }
         self.consumed +%= 1;
         _ = io.readPort(self.port + 19); // Clear the device's interrupt status.
         if (@as(*volatile u8, &reply).* != 0) return error.BlockRequestFailed;

@@ -78,6 +78,25 @@ pub const DirectoryEntry = struct {
     }
 };
 
+const FatLinks = struct {
+    sector: ?u64 = null,
+    bytes: [512]u8 = undefined,
+
+    fn next(self: *FatLinks, volume: Volume, disk: *block.Device, cluster: u32) !?u32 {
+        const offset: u64 = @as(u64, cluster) * 4;
+        const sector = volume.fat_sector + offset / 512;
+        if (self.sector != sector) {
+            try disk.transfer(.read, sector);
+            self.bytes = disk.buffer().*;
+            self.sector = sector;
+        }
+        const link = get(u32, &self.bytes, @intCast(offset % 512)) & 0x0fff_ffff;
+        if (link >= 0x0fff_fff8) return null;
+        if (link < 2 or link > volume.last_cluster) return error.InvalidFatChain;
+        return link;
+    }
+};
+
 pub const Directory = struct {
     volume: Volume,
     cluster: u32,
@@ -86,11 +105,12 @@ pub const Directory = struct {
     offset: usize = 512,
     sector: [512]u8 = undefined,
     long_name: LongName = .{},
+    links: FatLinks = .{},
     finished: bool = false,
 
     fn advance(self: *Directory, disk: *block.Device) !bool {
         if (self.sector_index == self.volume.sectors_per_cluster) {
-            const following = try self.volume.nextCluster(disk, self.cluster) orelse return false;
+            const following = try self.links.next(self.volume, disk, self.cluster) orelse return false;
             if (self.remaining_clusters <= 1) return error.InvalidFatChain;
             self.remaining_clusters -= 1;
             self.cluster = following;
@@ -201,15 +221,6 @@ pub const Volume = struct {
         return self.data_sector + (cluster - 2) * self.sectors_per_cluster;
     }
 
-    fn nextCluster(self: Volume, disk: *block.Device, cluster: u32) !?u32 {
-        const offset: u64 = @as(u64, cluster) * 4;
-        try disk.transfer(.read, self.fat_sector + offset / 512);
-        const link = get(u32, disk.buffer(), @intCast(offset % 512)) & 0x0fff_ffff;
-        if (link >= 0x0fff_fff8) return null;
-        if (link < 2 or link > self.last_cluster) return error.InvalidFatChain;
-        return link;
-    }
-
     pub fn directory(self: Volume, entry: Entry) !Directory {
         if (!entry.directory) return error.NotFatDirectory;
         _ = try self.firstSector(entry.cluster);
@@ -244,6 +255,7 @@ pub const Volume = struct {
         if (output.len == 0) return;
         var cluster = entry.cluster;
         var written: usize = 0;
+        var links: FatLinks = .{};
         while (true) {
             const start = try self.firstSector(cluster);
             for (0..self.sectors_per_cluster) |offset| {
@@ -254,7 +266,7 @@ pub const Volume = struct {
                 written += count;
                 if (written == output.len) return;
             }
-            cluster = try self.nextCluster(disk, cluster) orelse return error.TruncatedFatFile;
+            cluster = try links.next(self, disk, cluster) orelse return error.TruncatedFatFile;
         }
     }
 };

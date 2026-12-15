@@ -20,6 +20,7 @@ struct wors_runtime_hooks {
     int (*lookup)(void *, const char *, size_t, struct file_entry *);
     int (*read)(void *, const struct file_entry *, uint8_t *);
     int (*list)(void *, const struct file_entry *, int (*)(void *, const char *, size_t), void *);
+    void (*log)(const char *, size_t);
 };
 
 struct wors_runtime_api {
@@ -168,6 +169,26 @@ static JSValue system_info(JSContext *context, JSValueConst this_value,
     return object;
 }
 
+static JSValue monotonic_millis(JSContext *context, JSValueConst this_value,
+                                int argc, JSValueConst *argv)
+{
+    return JS_NewInt64(context, host.monotonic_millis());
+}
+
+static JSValue log_line(JSContext *context, JSValueConst this_value,
+                        int argc, JSValueConst *argv)
+{
+    if (!argc)
+        return JS_UNDEFINED;
+    size_t length;
+    const char *text = JS_ToCStringLen(context, &length, argv[0]);
+    if (!text)
+        return JS_EXCEPTION;
+    host.log(text, length);
+    JS_FreeCString(context, text);
+    return JS_UNDEFINED;
+}
+
 static int setup_platform(JSContext *context)
 {
     static const JSCFunctionListEntry methods[] = {
@@ -176,6 +197,11 @@ static int setup_platform(JSContext *context)
         JS_CFUNC_MAGIC_DEF("list", 1, files_call, FILE_LIST),
         JS_CFUNC_MAGIC_DEF("realpath", 1, files_call, FILE_REALPATH),
     };
+    static const JSCFunctionListEntry services[] = {
+        JS_CFUNC_DEF("system", 0, system_info),
+        JS_CFUNC_DEF("log", 1, log_line),
+        JS_CFUNC_DEF("monotonicMillis", 0, monotonic_millis),
+    };
     JSValue global = JS_GetGlobalObject(context);
     JSValue platform = JS_NewObject(context);
     JSValue files = JS_NewObject(context);
@@ -183,8 +209,8 @@ static int setup_platform(JSContext *context)
     if (JS_IsException(platform) || JS_IsException(files))
         goto done;
     if (JS_SetPropertyFunctionList(context, files, methods, sizeof(methods) / sizeof(methods[0])) < 0 ||
-        JS_SetPropertyStr(context, platform, "files", JS_DupValue(context, files)) < 0 ||
-        JS_SetPropertyStr(context, platform, "system", JS_NewCFunction(context, system_info, "system", 0)) < 0)
+        JS_SetPropertyFunctionList(context, platform, services, sizeof(services) / sizeof(services[0])) < 0 ||
+        JS_SetPropertyStr(context, platform, "files", JS_DupValue(context, files)) < 0)
         goto done;
     status = JS_SetPropertyStr(context, global, "platform", JS_DupValue(context, platform));
 done:
