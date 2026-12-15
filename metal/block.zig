@@ -63,10 +63,14 @@ pub const Device = struct {
     sectors: u64,
     writable: bool,
 
-    pub fn start() !Device {
+    pub fn start(log: *const fn ([]const u8) void) !Device {
         const port = try pciPort();
         io.writePort(port + 18, 0); // Reset any queue left by firmware.
-        if (io.readPort(port + 18) != 0) return error.BlockResetFailed;
+        const reset_at = timer.ticks();
+        while (io.readPort(port + 18) != 0) {
+            if (timer.ticks() -% reset_at >= 20) return error.BlockResetFailed;
+            timer.idle();
+        }
         io.writePort(port + 18, 1); // Acknowledge.
         io.writePort(port + 18, 3); // Driver present.
         const features = io.read32(port);
@@ -75,7 +79,13 @@ pub const Device = struct {
 
         io.write16(port + 14, 0);
         const count = io.read16(port + 12);
-        if (count < 4 or count > max_queue or !std.math.isPowerOfTwo(count)) return error.InvalidBlockQueue;
+        if (count < 4 or count > max_queue or !std.math.isPowerOfTwo(count)) {
+            var line: [144]u8 = undefined;
+            log(std.fmt.bufPrint(&line, "WORS_METAL: block I/O {x}, features {x}, status {x}, queue {d}, size {d}\r\n", .{
+                port, features, io.readPort(port + 18), io.read16(port + 14), count,
+            }) catch unreachable);
+            return error.InvalidBlockQueue;
+        }
         const available_offset = @sizeOf(Descriptor) * @as(usize, count);
         const used_offset = std.mem.alignForward(usize, available_offset + 6 + 2 * @as(usize, count), page_size);
         const available_flags: *u16 = @ptrCast(@alignCast(&queue[available_offset]));

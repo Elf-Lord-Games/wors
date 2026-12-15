@@ -96,7 +96,7 @@ fn serial(text: []const u8) void {
 }
 
 fn checkStorage() !void {
-    var disk = block.Device.start() catch |err| {
+    var disk = block.Device.start(&serial) catch |err| {
         if (err == error.NoBlockDevice) return;
         return err;
     };

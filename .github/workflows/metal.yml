@@ -2,6 +2,12 @@ name: Experimental UEFI boot
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - 'feat/standalone-metal-*'
+    paths:
+      - 'metal/**'
+      - '.github/workflows/metal.yml'
   pull_request:
     paths:
       - 'metal/**'
@@ -22,13 +28,19 @@ jobs:
           ref: d7215b0ad3fc2c562e8317fd9bca058fd4863804 # v0.18.0
           path: .cache/metal/quickjs-ng
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ifduyue/musl
+          ref: 0784374d561435f7c787a555aeab8ede699ed298 # v1.2.5
+          path: .cache/metal/musl
+          persist-credentials: false
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
       - name: Install QEMU and EFI image tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf fdisk mtools
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf fdisk mtools binutils
       - name: Build the image
         run: |
           mkdir -p .cache/metal
@@ -41,6 +53,11 @@ jobs:
         run: python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
       - name: Check QuickJS embedding with the kernel heap
         run: bash metal/test-quickjs.sh .cache/metal/quickjs-ng
+      - name: Check QuickJS inside the standalone guest
+        run: |
+          bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl
+          bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-runtime.img
+          python3 metal/test-boot.py .cache/metal/wors-runtime.img .cache/metal/runtime-smoke --quickjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -49,3 +66,7 @@ jobs:
           path: |
             .cache/metal/wors-metal.img
             .cache/metal/smoke/
+            .cache/metal/wors-runtime.img
+            .cache/metal/runtime-smoke/
+            .cache/metal/runtime-build/*-LICENSE.txt
+            .cache/metal/runtime-build/*-COPYRIGHT.txt

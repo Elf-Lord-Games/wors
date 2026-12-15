@@ -27,15 +27,24 @@ checks its final contents. Logs and screenshots are saved in the output
 directory. Use `--ovmf-code` and `--ovmf-vars` for firmware outside the default
 Ubuntu paths.
 
-The current QuickJS-NG embedding is tested in a host executable using the
-kernel heap. It evaluates plain ES, returns exceptions, and releases heap
-allocations when the engine exits. The guest image exercises the heap and UTC
-clock separately. To run the host embedding test with QuickJS-NG v0.18.0:
+The QuickJS-NG host test exercises evaluation, exceptions, and cleanup using
+the same heap code as the kernel. A second image embeds the statically linked
+engine and evaluates JavaScript in the guest, including a regular expression
+and a check against the kernel's UTC clock. The guest has no Linux syscall
+handler and runs a trusted bootstrap script. The WOrS JS host and browser
+engine are later milestones.
 
 ```sh
 git clone --depth 1 --branch v0.18.0 https://github.com/quickjs-ng/quickjs .cache/metal/quickjs-ng
+git clone --depth 1 --branch v1.2.5 https://github.com/ifduyue/musl .cache/metal/musl
 bash metal/test-quickjs.sh .cache/metal/quickjs-ng
+bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-runtime.img
+python3 metal/test-boot.py .cache/metal/wors-runtime.img .cache/metal/runtime-smoke --quickjs
 ```
+
+The runtime build uses GNU binutils. Distribute `wors-runtime.img` with the
+QuickJS-NG and musl notices in `.cache/metal/runtime-build/`.
 
 ## What standalone means for WOrS
 

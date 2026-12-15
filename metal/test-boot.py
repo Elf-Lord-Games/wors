@@ -26,6 +26,7 @@ HEAP = "WORS_METAL: kernel heap verified"
 PAINTED = "WORS_METAL: framebuffer painted"
 TIMER = "WORS_METAL: timer interrupts verified"
 CLOCK = "WORS_METAL: UTC milliseconds "
+JS = "WORS_METAL: QuickJS evaluated JavaScript"
 STORED = "WORS_METAL: storage write verified"
 PERSISTED = "WORS_METAL: storage survived reboot"
 READY = "WORS_METAL: keyboard ready"
@@ -85,14 +86,15 @@ def set_space(stream, pressed):
     qmp_command(stream, "input-send-event", {"events": [event]})
 
 
-def check_boot(work, storage_marker):
+def check_boot(work, storage_marker, quickjs):
     serial_path = work / "serial.log"
     boot_log = serial_path.read_text(errors="replace")
     markers = [line for line in boot_log.splitlines() if line.startswith("WORS_METAL:")]
     before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER]
+    after_clock = [JS, storage_marker, READY] if quickjs else [storage_marker, READY]
     clock_index = len(before_clock)
-    if (len(markers) != clock_index + 3 or markers[:clock_index] != before_clock or
-            not markers[clock_index].startswith(CLOCK) or markers[-2:] != [storage_marker, READY]):
+    if (len(markers) != clock_index + 1 + len(after_clock) or markers[:clock_index] != before_clock or
+            not markers[clock_index].startswith(CLOCK) or markers[clock_index + 1:] != after_clock):
         raise RuntimeError(f"Unexpected boot marker sequence: {markers}")
     epoch_ms = int(markers[clock_index].removeprefix(CLOCK))
     expected_ms = int(RTC_START.timestamp()) * 1000
@@ -132,7 +134,7 @@ def smoke_test(args, work, scratch, reboot=False):
     qmp = work / "qmp.sock"
     serial_path = work / "serial.log"
     command = [
-        "qemu-system-x86_64", "-machine", "q35,accel=tcg", "-m", "256",
+        "qemu-system-x86_64", "-machine", f"{args.machine},accel=tcg", "-m", "256",
         "-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf_code}",
         "-drive", f"if=pflash,format=raw,file={vars_path}",
         "-drive", f"if=ide,format=raw,snapshot=on,file={args.image.resolve()}",
@@ -146,7 +148,7 @@ def smoke_test(args, work, scratch, reboot=False):
     with (work / "qemu.log").open("wb") as log, subprocess.Popen(command, stderr=log) as process:
         try:
             wait_for_marker(process, serial_path, READY, timeout=45)
-            check_boot(work, PERSISTED if reboot else STORED)
+            check_boot(work, PERSISTED if reboot else STORED, args.quickjs)
             if reboot:
                 return
             with socket.socket(socket.AF_UNIX) as sock:
@@ -169,6 +171,8 @@ def main():
     parser.add_argument("artifacts", type=Path)
     parser.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
+    parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
+    parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
     args = parser.parse_args()
     args.artifacts.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="wors-metal-") as temp:
