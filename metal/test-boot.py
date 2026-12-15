@@ -31,6 +31,7 @@ JS_INPUT = "WORS_METAL: QuickJS handled keyboard event"
 QUEUE = "WORS_METAL: block queue size "
 STORED = "WORS_METAL: storage write verified"
 PERSISTED = "WORS_METAL: storage survived reboot"
+ASSET = "WORS_METAL: FAT32 asset read verified"
 READY = "WORS_METAL: keyboard ready"
 INVERTED = "WORS_METAL: colors inverted"
 RESTORED = "WORS_METAL: colors restored"
@@ -93,7 +94,7 @@ def check_boot(work, reboot, quickjs):
     boot_log = serial_path.read_text(errors="replace")
     markers = [line for line in boot_log.splitlines() if line.startswith("WORS_METAL:")]
     before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER]
-    after_queue = [PERSISTED if reboot else STORED, READY] + ([JS] if quickjs else [])
+    after_queue = [PERSISTED if reboot else STORED, ASSET, READY] + ([JS] if quickjs else [])
     clock_index = len(before_clock)
     queue_index = clock_index + 1
     if (len(markers) != queue_index + 1 + len(after_queue) or markers[:clock_index] != before_clock or
@@ -192,6 +193,16 @@ def main():
         fixture = work / "state.bin"
         fixture.write_bytes(STATE)
         subprocess.run(["mcopy", "-i", scratch, fixture, "::/STATE.BIN"], check=True)
+        asset = work / "asset.bin"
+        asset.write_bytes(bytes((index * 17 + 3) % 256 for index in range(8123)))
+        subprocess.run(["mmd", "-i", scratch, "::/runtime", "::/runtime/dist"], check=True)
+        empty = work / "empty"
+        empty.touch()
+        # Dot entries and twelve short names place the long-name records at
+        # the end of a directory sector and its short alias in the next one.
+        for index in range(12):
+            subprocess.run(["mcopy", "-i", scratch, empty, f"::/runtime/dist/FILL{index:02}.TXT"], check=True)
+        subprocess.run(["mcopy", "-i", scratch, asset, "::/runtime/dist/Standalone Test Asset.html"], check=True)
         reboot = work / "reboot"
         reboot.mkdir()
         try:

@@ -23,7 +23,9 @@ The smoke test verifies the serial markers for the firmware handoff, memory,
 heap, and timer. It sends Space events and checks the framebuffer colors. It
 also attaches a temporary FAT32 disk via VirtIO. The kernel updates and flushes
 a preallocated test file, reads it again after a fresh QEMU boot, and the host
-checks its final contents. Logs and screenshots are saved in the output
+checks its final contents. The guest also lists a nested directory and reads a
+long-named asset across multiple clusters, including a name whose directory
+records cross a sector boundary. Logs and screenshots are saved in the output
 directory. Use `--ovmf-code` and `--ovmf-vars` for firmware outside the default
 Ubuntu paths.
 

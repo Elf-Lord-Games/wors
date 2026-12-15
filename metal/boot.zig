@@ -111,26 +111,48 @@ fn checkStorage() !void {
         if (err == error.NotFat32) return;
         return err;
     };
-    const file = try volume.findRootFile(&disk, "STATE   BIN") orelse return;
+    const file = try volume.lookup(&disk, "/state.bin") orelse return;
     const signature = "WORS-TEST-DISK-1";
-    if (file.size <= signature.len or file.size > 512) return;
-    try disk.transfer(.read, file.first_sector);
+    if (file.directory or file.size <= signature.len or file.size > 512) return;
+    const sector_index = try volume.firstSector(file.cluster);
+    try disk.transfer(.read, sector_index);
     const sector = disk.buffer();
     // Only the smoke test's explicitly formatted scratch image opts into writes.
     if (!std.mem.eql(u8, sector[0..signature.len], signature)) return;
     switch (sector[signature.len]) {
         0 => {
             sector[signature.len] = 1;
-            try disk.transfer(.write, file.first_sector);
+            try disk.transfer(.write, sector_index);
             try disk.transfer(.flush, 0);
             @memset(sector, 0);
-            try disk.transfer(.read, file.first_sector);
+            try disk.transfer(.read, sector_index);
             if (!std.mem.eql(u8, sector[0..signature.len], signature) or sector[signature.len] != 1) return error.BlockReadbackFailed;
             serial("WORS_METAL: storage write verified\r\n");
         },
         1 => serial("WORS_METAL: storage survived reboot\r\n"),
         else => return error.InvalidStorageFixture,
     }
+
+    const asset = try volume.lookup(&disk, "/runtime/dist/Standalone Test Asset.html") orelse return error.MissingFatAsset;
+    const folder = try volume.lookup(&disk, "/runtime/dist") orelse return error.MissingFatAsset;
+    var list = try volume.directory(folder);
+    var names: usize = 0;
+    var found_asset = false;
+    while (try list.next(&disk)) |item| {
+        if (std.mem.eql(u8, item.name(), "Standalone Test Asset.html")) {
+            found_asset = true;
+            if (item.entry.size != asset.size or item.entry.directory) return error.InvalidFatAssetEntry;
+        }
+        names += 1;
+    }
+    if (!found_asset or names != 13) return error.InvalidFatAssetListing;
+    var contents: [8123]u8 = undefined;
+    try volume.readFile(&disk, asset, &contents);
+    for (&contents, 0..) |byte, i| {
+        if (byte != @as(u8, @truncate(i * 17 + 3))) return error.InvalidFatAssetContent;
+    }
+    if (try volume.lookup(&disk, "/runtime/dist/missing.html") != null) return error.UnexpectedFatAsset;
+    serial("WORS_METAL: FAT32 asset read verified\r\n");
 }
 
 fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
