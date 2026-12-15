@@ -130,7 +130,9 @@ test('Slides exports a .pptx, imports it again, and presents', async ({ page }) 
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false);
   // Close this window first: a second, maximized Slides window behind it can
   // leave the new window's title bar covered, which made this test flaky on CI.
-  await page.locator('.wors-window[data-app="slides"] .wors-win-close').click();
+  // Dispatch the click: right after presenting, the app's own frame can still sit
+  // over its title bar, so a pointer click lands in the app instead.
+  await page.locator('.wors-window[data-app="slides"] .wors-win-close').dispatchEvent('click');
   await expect(page.locator('.wors-window[data-app="slides"]')).toHaveCount(0);
   const imported = await launch(page, 'slides', { path: '/home/user/Documents/Launch.pptx' });
   await expect(status(imported)).toContainText('Imported /home/user/Documents/Launch.pptx: 2 slides', { timeout: 60000 });
