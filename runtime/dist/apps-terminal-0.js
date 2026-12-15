@@ -251,10 +251,10 @@ async function place(ctx, name, range, root, top) {
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
-    const topDir = `${ROOT}/${dep}`;
+    const topDir = `${ctx.root}/${dep}`;
     const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
     if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
-    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
+    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ctx.root, false);
   }
   return { name, version: v.version, dir, pkg, fresh: true };
 }
@@ -339,7 +339,7 @@ async function install(specs, { log = () => {
   if (typeof specs === "string") specs = [specs];
   if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log };
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
@@ -353,6 +353,23 @@ async function install(specs, { log = () => {
   await writeWorld(world);
   const secs = ((performance.now() - t0) / 1e3).toFixed(1);
   log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} in ${secs}s` : `up to date in ${secs}s`);
+  return { added: ctx.added, packages };
+}
+async function installProject(dir, { log = () => {
+}, dev = true } = {}) {
+  const pkg = await readPkg(dir);
+  if (!pkg) throw fail(404, `no package.json in ${dir}. Name a package to install it for everyone: npm install <pkg>`);
+  const t0 = performance.now();
+  const root = `${dir}/node_modules`;
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root };
+  const wanted2 = { ...pkg.dependencies || {}, ...dev ? pkg.devDependencies || {} : {} };
+  const packages = [];
+  for (const [name, range] of Object.entries(wanted2)) {
+    const placed = await place(ctx, name, range, root, true);
+    packages.push({ name, version: placed.version, dir: placed.dir, fresh: placed.fresh });
+  }
+  const secs = ((performance.now() - t0) / 1e3).toFixed(1);
+  log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} to ${root} in ${secs}s` : `up to date in ${secs}s`);
   return { added: ctx.added, packages };
 }
 async function ls() {
@@ -495,7 +512,7 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 
 // os/prefs.js
 var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -716,6 +733,7 @@ var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
   if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wasm$/i.test(p)) list.push(["WebAssembly program (WASI)", () => run("terminal", { run: "wasm " + shellPath(p) })]);
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
@@ -774,6 +792,7 @@ async function open(target) {
   if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
     const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
     if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+    if (signature[0] === 0 && signature[1] === 97 && signature[2] === 115 && signature[3] === 109) return run("terminal", { run: "wasm " + shellPath(p) });
   }
   return (await handlersForPreferred(p))[0][1]();
 }
@@ -1528,10 +1547,22 @@ async function readMeta(root) {
 async function writeMeta(root, meta) {
   await fs.write(`${root}/${META}`, JSON.stringify(meta, null, 2), { parents: true });
 }
+function gitignore(text) {
+  const rules = String(text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("!")).map((l) => {
+    const dir = l.endsWith("/"), anchored = l.startsWith("/") || l.slice(0, -1).includes("/");
+    const body = l.replace(/^\//, "").replace(/\/$/, "").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\0").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\0/g, ".*");
+    return new RegExp(`${anchored ? "^" : "(^|/)"}${body}${dir ? "/" : "(/|$)"}`);
+  });
+  return (path) => rules.some((r) => r.test(path));
+}
 async function status(from) {
   const root = await needRoot(from);
   const meta = await readMeta(root);
-  const local = (await walk(root, { maxDepth: 64 })).filter((f) => !f.path.slice(root.length + 1).startsWith(".git/"));
+  const ignored = gitignore(await fs.read(`${root}/.gitignore`).catch(() => ""));
+  const local = (await walk(root, { maxDepth: 64 })).filter((f) => {
+    const path = f.path.slice(root.length + 1);
+    return !path.startsWith(".git/") && (meta.files[path] || !ignored(path));
+  });
   const seen = /* @__PURE__ */ new Set();
   const changes = [];
   await pool(local, 8, async (f) => {
@@ -1711,8 +1742,9 @@ ${body}` : "");
   await writeMeta(root, meta);
   if (!meta.pr) {
     const owner = pushRepo.split("/")[0];
-    const needsBuild = meta.files["scripts/build.mjs"] && changes.some((c) => /\.(js|html)$/.test(c.path) && !c.path.startsWith("runtime/dist/") && c.path !== "sw.js");
-    const footer = "_Sent from WOrS, by WOrS._" + (needsBuild ? " It changes source that gets bundled, and WOrS can't run esbuild: run `npm run build` and commit the result before merging." : "");
+    const built = (c) => c.path.startsWith("runtime/dist/") || c.path === "sw.js";
+    const source = meta.files["scripts/build.mjs"] && changes.some((c) => /\.(js|mjs|html)$/.test(c.path) && !built(c));
+    const footer = "_Sent from WOrS, by WOrS._" + (!source ? "" : changes.some(built) ? " Bundles rebuilt in WOrS with `npm run build` (esbuild-wasm)." : " It changes source that gets bundled, and the bundles weren't rebuilt: run `npm run build` (in WOrS or out) and commit the result before merging.");
     const pr = await post(`/repos/${meta.repo}/pulls`, {
       title,
       body: body + (body ? "\n\n" : "") + footer,
@@ -5935,6 +5967,50 @@ async function runARM(bytes, options = {}) {
   return { exitCode: linux.exitCode, instructions, unsupportedSyscalls: [...linux.unsupported] };
 }
 
+// os/run.js
+var isWasm = (bytes) => bytes[0] === 0 && bytes[1] === 97 && bytes[2] === 115 && bytes[3] === 109;
+var STATUS2 = { 403: "Forbidden", 404: "Not Found", 409: "Conflict", 415: "Unsupported Media Type", 424: "Failed Dependency", 501: "Not Implemented" };
+function runWorker(script, job2, { signal, stdout = () => {
+}, stderr = () => {
+} } = {}) {
+  const Worker = globalThis.Worker || globalThis.__browser?.Worker;
+  if (!Worker) throw Object.assign(new Error("this browser has no Web Workers"), { status: 501, statusText: "Not Implemented" });
+  const worker = new Worker(new URL(script, base).href, { type: "module" });
+  const t0 = performance.now();
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      worker.terminate();
+      reject(Object.assign(new Error("interrupted"), { interrupted: true }));
+    };
+    if (signal) {
+      if (signal.aborted) return stop();
+      signal.addEventListener("abort", stop);
+    }
+    worker.onmessage = (event) => {
+      const m = event.data;
+      if (m.type === "stdout") stdout(m.text);
+      else if (m.type === "stderr") stderr(m.text);
+      else if (m.type === "exit") resolve({ ...m, exitCode: m.code, ms: performance.now() - t0 });
+      else if (m.type === "error") reject(Object.assign(new Error(m.message), m.status ? { status: m.status, statusText: STATUS2[m.status] || "" } : {}));
+    };
+    worker.onerror = (event) => reject(new Error(`${script} failed: ${event.message || "it did not start"}`));
+    worker.postMessage({ prefix, ...job2 });
+  }).finally(() => worker.terminate());
+}
+function runWASI({ path, argv, env = {}, cwd: cwd2 = "/home/user", home = "/home/user", stdin = "", ...io }) {
+  return runWorker("os/wasi/worker.js", {
+    path,
+    argv,
+    cwd: cwd2,
+    home,
+    stdin,
+    env: { HOME: home, USER: "user", PWD: cwd2, PATH: "/bin:/usr/bin", LANG: "C.UTF-8", TERM: "dumb", ...env }
+  }, io);
+}
+function runNode({ script, args: args2 = [], cwd: cwd2 = "/home/user", env = {}, ...io }) {
+  return runWorker("os/node/worker.js", { script, args: args2, cwd: cwd2, env }, io);
+}
+
 // apps/store/installable.js
 var INSTALLABLE = [
   // Office
@@ -6214,12 +6290,12 @@ var showHttp = localStorage.getItem("wors-term-http") !== "off";
 var hist = JSON.parse(localStorage.getItem("wors-term-history") || "[]");
 var histPos = hist.length;
 var busy = false;
-var armController = null;
+var jobController = null;
 var capture = null;
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && e.key === "c" && armController) {
+  if (e.ctrlKey && e.key === "c" && jobController) {
     e.preventDefault();
-    armController.abort();
+    jobController.abort();
   }
 });
 function print(text = "", cls = "") {
@@ -6434,7 +6510,7 @@ async function execLine(line) {
   for (let i = 0; i < stages.length; i++) {
     const [cmd, ...args2] = stages[i];
     if (!cmd) return print("wsh: syntax error near |", "term-err");
-    const fn = COMMANDS[cmd] || ((args3, stdin, ctx) => execARMCommand(cmd, args3, stdin, ctx));
+    const fn = COMMANDS[cmd] || ((args3, stdin, ctx) => execProgram(cmd, args3, stdin, ctx));
     try {
       const out = await fn(args2, data, { piped: i < stages.length - 1 || !!redirect });
       data = out === void 0 || out === null ? "" : String(out);
@@ -6465,7 +6541,7 @@ async function execLine(line) {
     for (const l of t.split("\n")) print(l);
   }
 }
-async function execARMCommand(command, args2, stdin, ctx = {}) {
+async function execProgram(command, args2, stdin, ctx = {}, only = null) {
   let path;
   for (const candidate of command.includes("/") ? [P(command)] : [`/bin/${command}`, `/usr/bin/${command}`]) {
     if ((await fs.stat(candidate))?.type === "file") {
@@ -6473,64 +6549,87 @@ async function execARMCommand(command, args2, stdin, ctx = {}) {
       break;
     }
   }
-  if (!path) throw new Error(`${command}: command not found; try help`);
-  const bytes = new Uint8Array(await (await fs.readBlob(path)).arrayBuffer());
-  if (bytes.length < 4 || bytes[0] !== 127 || bytes[1] !== 69 || bytes[2] !== 76 || bytes[3] !== 70) throw new Error(`${path}: not an ARM Linux ELF executable`);
-  const process = await proc.spawn({ name: command.split("/").pop(), entry: `arm:${path}`, headless: true, architecture: "armv4t" });
-  const controller = armController = new AbortController();
+  if (!path) throw new Error(only ? `${command}: no such file` : `${command}: command not found; try help`);
+  const head = new Uint8Array(await (await fs.readBlob(path)).slice(0, 4).arrayBuffer());
+  const elf = head[0] === 127 && head[1] === 69 && head[2] === 76 && head[3] === 70;
+  if (isWasm(head) && only !== "arm") return execWASM(command, path, args2, stdin, ctx);
+  if (!elf || only === "wasm") {
+    throw Object.assign(new Error(`${path}: not ${only === "wasm" ? "a WebAssembly module" : only === "arm" ? "an ARM Linux ELF executable" : "a program WOrS can run (an ARM Linux ELF or a WASI .wasm)"}`), { status: 415, statusText: "Unsupported Media Type" });
+  }
+  return execARM(command, path, args2, stdin, ctx);
+}
+async function job(command, path, spec, ctx, run2) {
+  const process = await proc.spawn({ name: command.split("/").pop(), headless: true, ...spec });
+  const controller = jobController = new AbortController();
   const off = sdk_default.on((message) => {
     if (message.type === "signal" && message.machine === sdk_default.machine && message.pid === process.pid) controller.abort();
   });
   let output = "";
-  const out = new TextDecoder(), err = new TextDecoder();
-  let outLine = null, errLine = null;
+  const lines = { out: null, err: null };
   const stream = (text, stderr = false) => {
+    const k = stderr ? "err" : "out", cls = stderr ? "term-err" : "";
     for (const [i, part] of text.split("\n").entries()) {
-      let line = stderr ? errLine : outLine;
-      if (!line) {
-        line = print("", stderr ? "term-err" : "");
-        if (stderr) errLine = line;
-        else outLine = line;
-      }
       if (i) {
-        line = print("", stderr ? "term-err" : "");
-        if (stderr) errLine = line;
-        else outLine = line;
+        if (!lines[k]) print("", cls);
+        lines[k] = null;
       }
-      line.textContent += part;
+      if (part) (lines[k] ||= print("", cls)).textContent += part;
+    }
+  };
+  const io = {
+    signal: controller.signal,
+    pid: process.pid,
+    stdout: (text) => {
+      if (ctx.piped) output += text;
+      else if (text) stream(text);
+    },
+    stderr: (text) => {
+      if (text) stream(text, true);
     }
   };
   try {
+    const { exitCode, note } = await run2(io);
+    globalThis.lastExitCode = exitCode;
+    if (exitCode) print(`${command}: exited with status ${exitCode}`, "term-dim");
+    if (note) print(note, "term-dim");
+    return ctx.piped ? output : "";
+  } finally {
+    off();
+    jobController = null;
+    await proc.kill(process.pid).catch(() => {
+    });
+  }
+}
+function execARM(command, path, args2, stdin, ctx) {
+  return job(command, path, { entry: `arm:${path}`, architecture: "armv4t" }, ctx, async (io) => {
+    const bytes = new Uint8Array(await (await fs.readBlob(path)).arrayBuffer());
+    const out = new TextDecoder(), err = new TextDecoder();
     const result = await runARM(bytes, {
       fs,
       cwd,
       path,
       args: args2,
       stdin: stdin || "",
-      pid: process.pid,
-      signal: controller.signal,
-      stdout: (bytes2) => {
-        const text = out.decode(bytes2, { stream: true });
-        if (ctx.piped) output += text;
-        else stream(text);
-      },
-      stderr: (bytes2) => stream(err.decode(bytes2, { stream: true }), true)
+      pid: io.pid,
+      signal: io.signal,
+      stdout: (bytes2) => io.stdout(out.decode(bytes2, { stream: true })),
+      stderr: (bytes2) => io.stderr(err.decode(bytes2, { stream: true }))
     });
-    const tail = out.decode();
-    if (ctx.piped) output += tail;
-    else if (tail) stream(tail);
-    const errTail = err.decode();
-    if (errTail) stream(errTail, true);
-    globalThis.lastExitCode = result.exitCode;
-    if (result.exitCode) print(`${command}: exited with status ${result.exitCode}`, "term-dim");
-    if (result.unsupportedSyscalls.length) print(`ARM: unsupported Linux syscalls: ${result.unsupportedSyscalls.join(", ")} (returned ENOSYS)`, "term-dim");
-    return ctx.piped ? output : "";
-  } finally {
-    off();
-    armController = null;
-    await proc.kill(process.pid).catch(() => {
-    });
-  }
+    io.stdout(out.decode());
+    io.stderr(err.decode());
+    return { exitCode: result.exitCode, note: result.unsupportedSyscalls.length && `ARM: unsupported Linux syscalls: ${result.unsupportedSyscalls.join(", ")} (returned ENOSYS)` };
+  });
+}
+function execWASM(command, path, args2, stdin, ctx) {
+  return job(command, path, { entry: `wasm:${path}`, architecture: "wasm32-wasi" }, ctx, async (io) => {
+    try {
+      const result = await runWASI({ path, argv: [command, ...args2], cwd, stdin: stdin || "", signal: io.signal, stdout: io.stdout, stderr: io.stderr });
+      return { exitCode: result.exitCode, note: result.unsupported.length && `WASI: unsupported calls: ${result.unsupported.join(", ")} (returned ENOSYS)` };
+    } catch (e) {
+      if (e.interrupted) throw new Error("^C (WebAssembly program interrupted)");
+      throw e;
+    }
+  });
 }
 var flags = (args2) => {
   const f = /* @__PURE__ */ new Set();
@@ -6573,12 +6672,14 @@ Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [f
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   notify <title> [body]
 Apps       store   store ls   store install <app>   uninstall <app>   (store install downloads it to /apps/<app>/)
-ARMv4T     arm <ELF path> [args...]   ./program [args...]   /bin/<program> [args...]
-           ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
-           Pipes, redirects and Ctrl+C work.
+Programs   ./program [args...]   /bin/<program> [args...]   (ARM ELF or WASI .wasm, by its first bytes)
+ARMv4T     arm <ELF path> [args...]   ARM Linux ELF, soft-float; dynamic/PIE needs an installed guest linker.
+WASI       wasm <file.wasm> [args...]   WebAssembly on the browser's engine; sees the current folder and ~.
+           Try wasi-hello, wasi-wc, wasi-cp, qjs. Pipes, redirects and Ctrl+C work for both.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
 npm        npm install <pkg>[@range]..   npm uninstall <pkg>..   npm ls   npm search <words>   npm apps [words]
+           in a project: npm install (its package.json, into ./node_modules)   npm run [script]   node <script>
            npx <pkg> (install and launch a WOrS app package)   Packages go in /node_modules.
 System     uname [-a]   date   uptime   free   df   dmesg   whoami   hostname   neofetch
            sudo <cmd>   http on|off   update [check|install]   panic   reboot   shutdown   history   clear   exit
@@ -6587,11 +6688,54 @@ Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b re
            code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
 
 Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
+async function projectDir() {
+  for (let d = cwd; ; d = d.slice(0, d.lastIndexOf("/")) || "/") {
+    if ((await fs.stat(`${d === "/" ? "" : d}/package.json`))?.type === "file") return d;
+    if (d === "/") return null;
+  }
+}
+async function runScript(script, extra, dir) {
+  const parts = script.split("&&").map((p) => p.trim());
+  let output = "";
+  for (const [i, part] of parts.entries()) {
+    const [cmd, ...args2] = tokenize(part);
+    if (typeof cmd !== "string" || args2.some((a) => typeof a !== "string") || /[;|<>`$]/.test(part)) {
+      throw Object.assign(new Error(`can't run "${part}": WOrS runs npm scripts made of commands joined with &&, without pipes or redirects`), { status: 501, statusText: "Not Implemented" });
+    }
+    const all = i === parts.length - 1 ? [...args2, ...extra] : args2;
+    globalThis.lastExitCode = 0;
+    if (cmd === "node") output += await COMMANDS.node(all, null, { cwd: dir });
+    else if (COMMANDS[cmd] && !["npm", "npx", "cd", "exit"].includes(cmd)) output += await COMMANDS[cmd](all, null, {}) ?? "";
+    else throw Object.assign(new Error(`can't run "${part}": ${cmd} is not a WOrS command`), { status: 501, statusText: "Not Implemented" });
+    if (globalThis.lastExitCode) throw Object.assign(new Error(`"${part}" exited with status ${globalThis.lastExitCode}`), { status: 500, statusText: "Internal Server Error" });
+  }
+  return output;
+}
 var COMMANDS = {
   help: () => HELP,
   arm: ([path, ...args2], stdin, ctx) => {
     if (!path) throw new Error("usage: arm <ELF path> [args...]");
-    return execARMCommand(P(path), args2, stdin, ctx);
+    return execProgram(P(path), args2, stdin, ctx, "arm");
+  },
+  async node(args2, stdin, ctx = {}) {
+    const dir = ctx.cwd || cwd;
+    if (args2[0] === "-v" || args2[0] === "--version") return "v22.0.0 (WOrS: Node build scripts, bundled by esbuild-wasm and run in a Web Worker)";
+    if (!args2.length || args2[0].startsWith("-")) throw Object.assign(new Error(args2.length ? `node ${args2[0]}: WOrS runs script files only: node <script> [args...]` : "usage: node <script.mjs> [args...] (build scripts: fs, path, crypto, esbuild; docs/self-hosting.md)"), { status: args2.length ? 501 : 400, statusText: args2.length ? "Not Implemented" : "Bad Request" });
+    const [script, ...rest] = args2;
+    const path = norm(script, dir);
+    if ((await fs.stat(path))?.type !== "file") throw Object.assign(new Error(`Cannot find module '${path}'`), { status: 404, statusText: "Not Found" });
+    return job("node", path, { entry: `node:${path}`, architecture: "js-worker" }, ctx, async (io) => {
+      try {
+        return { exitCode: (await runNode({ script: path, args: rest, cwd: dir, signal: io.signal, stdout: io.stdout, stderr: io.stderr })).exitCode };
+      } catch (e) {
+        if (e.interrupted) throw new Error("^C (interrupted)");
+        throw e;
+      }
+    });
+  },
+  wasm: ([path, ...args2], stdin, ctx) => {
+    if (!path) throw new Error("usage: wasm <file.wasm> [args...]");
+    return execProgram(path.includes("/") ? path : "./" + path, args2, stdin, ctx, "wasm");
   },
   man: ([page]) => page ? `No manual entry for ${page}. It's a web app: try clicking things until it works.` : "What manual page do you want?",
   async ls(args2, stdin, ctx) {
@@ -6865,11 +7009,18 @@ var COMMANDS = {
     const log = (line) => print(line, line.startsWith("GET ") ? "term-http" : "");
     const usage = "usage: npm install <pkg>[@range].. | uninstall <pkg>.. | ls | search <words> | apps [words] | prefix | root";
     switch (sub) {
+      case "ci":
       case "i":
       case "install":
       case "add": {
         const specs = rest.filter((a) => !a.startsWith("-"));
-        if (!specs.length) throw Object.assign(new Error("npm install with no package: WOrS has no package.json of its own to read. Name one."), { status: 400, statusText: "Bad Request" });
+        if (!specs.length || sub === "ci") {
+          const dir = await projectDir();
+          if (!dir) throw Object.assign(new Error("npm install with no package, and no package.json here or above. Name a package to install it into /node_modules."), { status: 400, statusText: "Bad Request" });
+          const dev = !rest.some((a) => a === "--production" || a === "--omit=dev");
+          const { packages: packages2 } = await sdk_default.npm.installProject(dir, { log, dev });
+          return packages2.length ? "" : `${dir}/package.json has no dependencies`;
+        }
         const { packages } = await sdk_default.npm.install(specs, { log });
         return packages.map((p) => p.app ? `${p.name}@${p.version} is a WOrS app: it's on your desktop (${p.app}). Or run: npx ${p.name}` : `${p.name}@${p.version} is a library: import it from '/node_modules/${p.name}'`).join("\n");
       }
@@ -6906,10 +7057,25 @@ var COMMANDS = {
       case "publish":
         throw Object.assign(new Error("publishing needs an npm token, and WOrS keeps no secrets. Publish from a computer with Node, then npm install it here. (docs/npm.md)"), { status: 501, statusText: "Not Implemented" });
       case "run":
+      case "run-script":
       case "start":
-      case "exec":
       case "test":
-        throw Object.assign(new Error(`npm ${sub} runs Node scripts. WOrS has no Node, only fetch(). Try npx for WOrS apps.`), { status: 501, statusText: "Not Implemented" });
+      case "t": {
+        const dir = await projectDir();
+        if (!dir) throw Object.assign(new Error(`npm ${sub}: no package.json here or above`), { status: 404, statusText: "Not Found" });
+        const pkg = JSON.parse(await fs.read(`${dir}/package.json`));
+        const name = sub === "run" || sub === "run-script" ? rest[0] : sub === "t" ? "test" : sub;
+        if (!name) return Object.entries(pkg.scripts || {}).map(([k, v]) => `  ${k}
+    ${v}`).join("\n") || `${dir}/package.json has no scripts`;
+        const script = pkg.scripts?.[name];
+        if (!script) throw Object.assign(new Error(`Missing script: "${name}". npm run lists them.`), { status: 404, statusText: "Not Found" });
+        const extra = sub === "run" || sub === "run-script" ? rest.slice(1).filter((a, i, all) => a !== "--" || i !== all.indexOf("--")) : rest;
+        print(`> ${pkg.name || "package"}@${pkg.version || "0.0.0"} ${name}`, "term-dim");
+        print(`> ${script}`, "term-dim");
+        return runScript(script, extra, dir);
+      }
+      case "exec":
+        throw Object.assign(new Error("npm exec runs package binaries, and WOrS has no Node to run them. Try npx for WOrS apps, or node <script>."), { status: 501, statusText: "Not Implemented" });
       case "-v":
       case "--version":
       case "version":

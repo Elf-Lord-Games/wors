@@ -251,10 +251,10 @@ async function place(ctx, name, range, root2, top) {
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
-    const topDir = `${ROOT}/${dep}`;
+    const topDir = `${ctx.root}/${dep}`;
     const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
     if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
-    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
+    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ctx.root, false);
   }
   return { name, version: v.version, dir, pkg, fresh: true };
 }
@@ -339,7 +339,7 @@ async function install(specs, { log = () => {
   if (typeof specs === "string") specs = [specs];
   if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log };
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
@@ -353,6 +353,23 @@ async function install(specs, { log = () => {
   await writeWorld(world);
   const secs = ((performance.now() - t0) / 1e3).toFixed(1);
   log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} in ${secs}s` : `up to date in ${secs}s`);
+  return { added: ctx.added, packages };
+}
+async function installProject(dir, { log = () => {
+}, dev = true } = {}) {
+  const pkg = await readPkg(dir);
+  if (!pkg) throw fail(404, `no package.json in ${dir}. Name a package to install it for everyone: npm install <pkg>`);
+  const t0 = performance.now();
+  const root2 = `${dir}/node_modules`;
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: root2 };
+  const wanted = { ...pkg.dependencies || {}, ...dev ? pkg.devDependencies || {} : {} };
+  const packages = [];
+  for (const [name, range] of Object.entries(wanted)) {
+    const placed = await place(ctx, name, range, root2, true);
+    packages.push({ name, version: placed.version, dir: placed.dir, fresh: placed.fresh });
+  }
+  const secs = ((performance.now() - t0) / 1e3).toFixed(1);
+  log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} to ${root2} in ${secs}s` : `up to date in ${secs}s`);
   return { added: ctx.added, packages };
 }
 async function ls() {
@@ -495,7 +512,7 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 
 // os/prefs.js
 var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -716,6 +733,7 @@ var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
   if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wasm$/i.test(p)) list.push(["WebAssembly program (WASI)", () => run("terminal", { run: "wasm " + shellPath(p) })]);
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
@@ -774,6 +792,7 @@ async function open(target) {
   if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
     const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
     if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+    if (signature[0] === 0 && signature[1] === 97 && signature[2] === 115 && signature[3] === 109) return run("terminal", { run: "wasm " + shellPath(p) });
   }
   return (await handlersForPreferred(p))[0][1]();
 }
@@ -1403,10 +1422,22 @@ async function needRoot(from) {
 async function readMeta(root2) {
   return fs.readJson(`${root2}/${META}`);
 }
+function gitignore(text2) {
+  const rules = String(text2 || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("!")).map((l) => {
+    const dir = l.endsWith("/"), anchored = l.startsWith("/") || l.slice(0, -1).includes("/");
+    const body = l.replace(/^\//, "").replace(/\/$/, "").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\0").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\0/g, ".*");
+    return new RegExp(`${anchored ? "^" : "(^|/)"}${body}${dir ? "/" : "(/|$)"}`);
+  });
+  return (path2) => rules.some((r) => r.test(path2));
+}
 async function status(from) {
   const root2 = await needRoot(from);
   const meta = await readMeta(root2);
-  const local = (await walk(root2, { maxDepth: 64 })).filter((f) => !f.path.slice(root2.length + 1).startsWith(".git/"));
+  const ignored = gitignore(await fs.read(`${root2}/.gitignore`).catch(() => ""));
+  const local = (await walk(root2, { maxDepth: 64 })).filter((f) => {
+    const path2 = f.path.slice(root2.length + 1);
+    return !path2.startsWith(".git/") && (meta.files[path2] || !ignored(path2));
+  });
   const seen = /* @__PURE__ */ new Set();
   const changes2 = [];
   await pool(local, 8, async (f) => {

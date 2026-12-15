@@ -218,11 +218,29 @@ async function needRoot(from) {
 export async function readMeta(root) { return fs.readJson(`${root}/${META}`); }
 async function writeMeta(root, meta) { await fs.write(`${root}/${META}`, JSON.stringify(meta, null, 2), { parents: true }); }
 
-/** What changed since the clone (or the last push): [{ path, status: 'M'|'A'|'D' }]. */
+/**
+ * The clone's top-level .gitignore, as a test: the common forms only (`name`,
+ * `dir/`, `/anchored`, `*.ext`, `**`), and no negation. Enough to keep
+ * node_modules/ (from npm install) out of a pull request.
+ */
+export function gitignore(text) {
+  const rules = String(text || '').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith('!')).map((l) => {
+    const dir = l.endsWith('/'), anchored = l.startsWith('/') || l.slice(0, -1).includes('/');
+    const body = l.replace(/^\//, '').replace(/\/$/, '').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?/g, '\0').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\0/g, '.*');
+    return new RegExp(`${anchored ? '^' : '(^|/)'}${body}${dir ? '/' : '(/|$)'}`);
+  });
+  return (path) => rules.some((r) => r.test(path));
+}
+
+/** What changed since the clone (or the last push): [{ path, status: 'M'|'A'|'D' }]. Ignored files don't count, unless the commit has them. */
 export async function status(from) {
   const root = await needRoot(from);
   const meta = await readMeta(root);
-  const local = (await walk(root, { maxDepth: 64 })).filter((f) => !f.path.slice(root.length + 1).startsWith('.git/'));
+  const ignored = gitignore(await fs.read(`${root}/.gitignore`).catch(() => ''));
+  const local = (await walk(root, { maxDepth: 64 })).filter((f) => {
+    const path = f.path.slice(root.length + 1);
+    return !path.startsWith('.git/') && (meta.files[path] || !ignored(path));
+  });
   const seen = new Set();
   const changes = [];
   await pool(local, 8, async (f) => {
@@ -388,9 +406,12 @@ export async function pullRequest(from, { title, body = '', branch, draft = fals
 
   if (!meta.pr) {
     const owner = pushRepo.split('/')[0];
-    // WOrS has no esbuild, so built files (runtime/dist/, sw.js) were not regenerated.
-    const needsBuild = meta.files['scripts/build.mjs'] && changes.some((c) => /\.(js|html)$/.test(c.path) && !c.path.startsWith('runtime/dist/') && c.path !== 'sw.js');
-    const footer = '_Sent from WOrS, by WOrS._' + (needsBuild ? ' It changes source that gets bundled, and WOrS can\'t run esbuild: run `npm run build` and commit the result before merging.' : '');
+    // Source that gets bundled changed: were the bundles (runtime/dist/, sw.js) rebuilt with it?
+    const built = (c) => c.path.startsWith('runtime/dist/') || c.path === 'sw.js';
+    const source = meta.files['scripts/build.mjs'] && changes.some((c) => /\.(js|mjs|html)$/.test(c.path) && !built(c));
+    const footer = '_Sent from WOrS, by WOrS._' + (!source ? '' : changes.some(built)
+      ? ' Bundles rebuilt in WOrS with `npm run build` (esbuild-wasm).'
+      : ' It changes source that gets bundled, and the bundles weren\'t rebuilt: run `npm run build` (in WOrS or out) and commit the result before merging.');
     const pr = await post(`/repos/${meta.repo}/pulls`, {
       title, body: body + (body ? '\n\n' : '') + footer, head: pushRepo === meta.repo ? br : `${owner}:${br}`, base: meta.base, draft,
     });
