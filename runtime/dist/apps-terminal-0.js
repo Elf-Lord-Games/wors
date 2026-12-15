@@ -1559,10 +1559,19 @@ async function status(from) {
   const root = await needRoot(from);
   const meta = await readMeta(root);
   const ignored = gitignore(await fs.read(`${root}/.gitignore`).catch(() => ""));
-  const local = (await walk(root, { maxDepth: 64 })).filter((f) => {
-    const path = f.path.slice(root.length + 1);
-    return !path.startsWith(".git/") && (meta.files[path] || !ignored(path));
-  });
+  const trackedDirs = new Set(Object.keys(meta.files).flatMap((f) => f.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))));
+  const local = [];
+  const visit = async (dir) => {
+    const entries = await fs.list(dir ? `${root}/${dir}` : root).catch(() => []);
+    await Promise.all(entries.map(async (e) => {
+      const path = dir ? `${dir}/${e.name}` : e.name;
+      if (path === ".git") return;
+      if (e.type === "dir") {
+        if (trackedDirs.has(path) || !ignored(path + "/")) await visit(path);
+      } else if (meta.files[path] || !ignored(path)) local.push({ path: `${root}/${path}` });
+    }));
+  };
+  await visit("");
   const seen = /* @__PURE__ */ new Set();
   const changes = [];
   await pool(local, 8, async (f) => {
