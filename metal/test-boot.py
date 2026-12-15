@@ -32,6 +32,7 @@ QUEUE = "WORS_METAL: block queue size "
 STORED = "WORS_METAL: storage write verified"
 PERSISTED = "WORS_METAL: storage survived reboot"
 ASSET = "WORS_METAL: FAT32 asset read verified"
+JS_ASSET = "WORS_METAL: QuickJS read files through the platform hooks"
 READY = "WORS_METAL: keyboard ready"
 INVERTED = "WORS_METAL: colors inverted"
 RESTORED = "WORS_METAL: colors restored"
@@ -94,7 +95,11 @@ def check_boot(work, reboot, quickjs):
     boot_log = serial_path.read_text(errors="replace")
     markers = [line for line in boot_log.splitlines() if line.startswith("WORS_METAL:")]
     before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER]
-    after_queue = [PERSISTED if reboot else STORED, ASSET, READY] + ([JS] if quickjs else [])
+    after_queue = [PERSISTED if reboot else STORED, ASSET]
+    if quickjs:
+        after_queue += [JS_ASSET, READY, JS]
+    else:
+        after_queue.append(READY)
     clock_index = len(before_clock)
     queue_index = clock_index + 1
     if (len(markers) != queue_index + 1 + len(after_queue) or markers[:clock_index] != before_clock or

@@ -35,9 +35,11 @@ embeds the statically linked engine. The guest imports a module with top-level
 `await`, checks a regular expression and the kernel's UTC clock, and retains
 the module while the kernel loop delivers timer and keyboard events through a
 bounded queue. The guest checks JavaScript `setTimeout` and `clearTimeout`
-against the kernel's monotonic clock. It runs a trusted bootstrap script and has no Linux
-syscall handler. Wiring the WOrS host hooks and browser engine are later
-milestones.
+against the kernel's monotonic clock. Timer interrupts use a separate stack
+while QuickJS waits for the block device. The trusted bootstrap script uses
+`platform.files` to read and list the FAT32 fixture and `platform.system()` to
+identify the guest as WOrS. The filesystem hooks are read-only. HTTP service
+and the browser engine remain future work.
 
 ```sh
 git clone --depth 1 --branch v0.18.0 https://github.com/quickjs-ng/quickjs .cache/metal/quickjs-ng

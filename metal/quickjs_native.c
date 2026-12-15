@@ -5,11 +5,21 @@
 #include <time.h>
 #include "quickjs_embed.h"
 
+struct file_entry {
+    uint32_t cluster;
+    uint32_t size;
+    uint32_t directory;
+};
+
 struct wors_runtime_hooks {
     JSMallocFunctions allocator;
     void *heap;
     uint64_t (*utc_millis)(void);
     uint64_t (*monotonic_millis)(void);
+    void *storage;
+    int (*lookup)(void *, const char *, size_t, struct file_entry *);
+    int (*read)(void *, const struct file_entry *, uint8_t *);
+    int (*list)(void *, const struct file_entry *, int (*)(void *, const char *, size_t), void *);
 };
 
 struct wors_runtime_api {
@@ -21,11 +31,174 @@ struct wors_runtime_api {
 static struct wors_runtime_hooks host;
 static int platform_errno;
 
+/* Resolve dot segments within the FAT volume's root. The volume has no symlinks. */
+static size_t normalize_path(char *out, const char *path, size_t length)
+{
+    size_t used = 0;
+    for (size_t start = 1; start < length;) {
+        size_t end = start;
+        while (end < length && path[end] != '/')
+            ++end;
+        size_t count = end - start;
+        if (count == 2 && path[start] == '.' && path[start + 1] == '.') {
+            while (used && out[--used] != '/')
+                ;
+        } else if (count && !(count == 1 && path[start] == '.')) {
+            out[used++] = '/';
+            memcpy(out + used, path + start, count);
+            used += count;
+        }
+        start = end + 1;
+    }
+    if (!used)
+        out[used++] = '/';
+    return used;
+}
+
+struct listing {
+    JSContext *context;
+    JSValue array;
+    uint32_t count;
+};
+
+static int add_name(void *opaque, const char *name, size_t length)
+{
+    struct listing *list = opaque;
+    JSValue value = JS_NewStringLen(list->context, name, length);
+    if (JS_IsException(value))
+        return -1;
+    return JS_DefinePropertyValueUint32(list->context, list->array,
+                                        list->count++, value, JS_PROP_C_W_E);
+}
+
+static JSValue file_stat(JSContext *context, const struct file_entry *file)
+{
+    JSValue object = JS_NewObject(context);
+    if (JS_IsException(object))
+        return object;
+    JSValue type = JS_NewString(context, file->directory ? "dir" : "file");
+    if (JS_IsException(type) || JS_SetPropertyStr(context, object, "type", type) < 0 ||
+        JS_SetPropertyStr(context, object, "size", JS_NewUint32(context, file->size)) < 0) {
+        JS_FreeValue(context, object);
+        return JS_EXCEPTION;
+    }
+    return object;
+}
+
+static JSValue read_file(JSContext *context, const struct file_entry *file)
+{
+    if (file->directory)
+        return JS_NULL;
+    JSValue length = JS_NewUint32(context, file->size);
+    JSValue bytes = JS_NewTypedArray(context, 1, &length, JS_TYPED_ARRAY_UINT8);
+    if (JS_IsException(bytes) || file->size == 0)
+        return bytes;
+    size_t size;
+    uint8_t *data = JS_GetUint8Array(context, &size, bytes);
+    if (data && host.read(host.storage, file, data) == 0)
+        return bytes;
+    JS_FreeValue(context, bytes);
+    return data ? JS_NULL : JS_EXCEPTION;
+}
+
+static JSValue list_files(JSContext *context, const struct file_entry *file)
+{
+    if (!file->directory)
+        return JS_NULL;
+    struct listing list = {context, JS_NewArray(context), 0};
+    if (JS_IsException(list.array))
+        return list.array;
+    int status = host.list(host.storage, file, add_name, &list);
+    if (status == 0)
+        return list.array;
+    JS_FreeValue(context, list.array);
+    return status == -2 ? JS_EXCEPTION : JS_NULL;
+}
+
+enum file_op { FILE_STAT, FILE_READ, FILE_LIST, FILE_REALPATH };
+
+static JSValue files_call(JSContext *context, JSValueConst this_value,
+                           int argc, JSValueConst *argv, int operation)
+{
+    if (!host.storage || !argc || !JS_IsString(argv[0]))
+        return JS_NULL;
+    size_t length;
+    const char *path = JS_ToCStringLen(context, &length, argv[0]);
+    if (!path)
+        return JS_EXCEPTION;
+    JSValue result = JS_NULL;
+    if (length && path[0] == '/' && !memchr(path, 0, length)) {
+        char *normalized = js_malloc(context, length);
+        if (!normalized) {
+            result = JS_EXCEPTION;
+        } else {
+            size_t size = normalize_path(normalized, path, length);
+            struct file_entry file;
+            if (host.lookup(host.storage, normalized, size, &file) == 0) {
+                switch (operation) {
+                case FILE_STAT: result = file_stat(context, &file); break;
+                case FILE_READ: result = read_file(context, &file); break;
+                case FILE_LIST: result = list_files(context, &file); break;
+                case FILE_REALPATH: result = JS_NewStringLen(context, normalized, size); break;
+                }
+            }
+            js_free(context, normalized);
+        }
+    }
+    JS_FreeCString(context, path);
+    return result;
+}
+
+static JSValue system_info(JSContext *context, JSValueConst this_value,
+                            int argc, JSValueConst *argv)
+{
+    static const JSCFunctionListEntry info[] = {
+        JS_PROP_STRING_DEF("hostname", "wors", JS_PROP_C_W_E),
+        JS_PROP_STRING_DEF("arch", "x86_64", JS_PROP_C_W_E),
+        JS_PROP_STRING_DEF("os", "WOrS", JS_PROP_C_W_E),
+        JS_PROP_STRING_DEF("release", "experimental", JS_PROP_C_W_E),
+    };
+    JSValue object = JS_NewObject(context);
+    if (JS_IsException(object))
+        return object;
+    if (JS_SetPropertyFunctionList(context, object, info, sizeof(info) / sizeof(info[0])) < 0) {
+        JS_FreeValue(context, object);
+        return JS_EXCEPTION;
+    }
+    return object;
+}
+
+static int setup_platform(JSContext *context)
+{
+    static const JSCFunctionListEntry methods[] = {
+        JS_CFUNC_MAGIC_DEF("stat", 1, files_call, FILE_STAT),
+        JS_CFUNC_MAGIC_DEF("readFile", 1, files_call, FILE_READ),
+        JS_CFUNC_MAGIC_DEF("list", 1, files_call, FILE_LIST),
+        JS_CFUNC_MAGIC_DEF("realpath", 1, files_call, FILE_REALPATH),
+    };
+    JSValue global = JS_GetGlobalObject(context);
+    JSValue platform = JS_NewObject(context);
+    JSValue files = JS_NewObject(context);
+    int status = -1;
+    if (JS_IsException(platform) || JS_IsException(files))
+        goto done;
+    if (JS_SetPropertyFunctionList(context, files, methods, sizeof(methods) / sizeof(methods[0])) < 0 ||
+        JS_SetPropertyStr(context, platform, "files", JS_DupValue(context, files)) < 0 ||
+        JS_SetPropertyStr(context, platform, "system", JS_NewCFunction(context, system_info, "system", 0)) < 0)
+        goto done;
+    status = JS_SetPropertyStr(context, global, "platform", JS_DupValue(context, platform));
+done:
+    JS_FreeValue(context, files);
+    JS_FreeValue(context, platform);
+    JS_FreeValue(context, global);
+    return status;
+}
+
 static int open_session(const char *source, size_t length,
                         const struct wors_modules *modules, struct wors_session **session,
                         char *message, size_t capacity)
 {
-    return wors_quickjs_open(&host.allocator, host.heap, source, length, modules,
+    return wors_quickjs_open(&host.allocator, host.heap, source, length, modules, setup_platform,
                              session, message, capacity);
 }
 

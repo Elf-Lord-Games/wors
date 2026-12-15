@@ -22,7 +22,7 @@ pub const RuntimeLoop = struct {
     state: *anyopaque,
     dispatch: *const fn (*anyopaque, events.Event) anyerror!void,
 };
-const Runtime = *const fn (*memory.Frames, *heap.Heap, clock.Clock, *const fn ([]const u8) void) anyerror!RuntimeLoop;
+const Runtime = *const fn (*memory.Frames, *heap.Heap, clock.Clock, ?*Storage, bool, *const fn ([]const u8) void) anyerror!RuntimeLoop;
 var runtime: ?Runtime = null;
 
 const Framebuffer = struct {
@@ -100,25 +100,36 @@ fn serial(text: []const u8) void {
     }
 }
 
-fn checkStorage() !void {
+pub const Storage = struct {
+    disk: block.Device,
+    volume: fat.Volume,
+};
+
+fn openStorage() !?Storage {
     var disk = block.Device.start(&frames, &serial) catch |err| {
-        if (err == error.NoBlockDevice) return;
+        if (err == error.NoBlockDevice) return null;
         return err;
     };
     var line: [64]u8 = undefined;
     serial(try std.fmt.bufPrint(&line, "WORS_METAL: block queue size {d}\r\n", .{disk.count}));
     const volume = fat.Volume.open(&disk) catch |err| {
-        if (err == error.NotFat32) return;
+        if (err == error.NotFat32) return null;
         return err;
     };
-    const file = try volume.lookup(&disk, "/state.bin") orelse return;
+    return .{ .disk = disk, .volume = volume };
+}
+
+fn checkStorage(storage: *Storage) !bool {
+    const disk = &storage.disk;
+    const volume = storage.volume;
+    const file = try volume.lookup(disk, "/state.bin") orelse return false;
     const signature = "WORS-TEST-DISK-1";
-    if (file.directory or file.size <= signature.len or file.size > 512) return;
+    if (file.directory or file.size <= signature.len or file.size > 512) return false;
     const sector_index = try volume.firstSector(file.cluster);
     try disk.transfer(.read, sector_index);
     const sector = disk.buffer();
     // Only the smoke test's explicitly formatted scratch image opts into writes.
-    if (!std.mem.eql(u8, sector[0..signature.len], signature)) return;
+    if (!std.mem.eql(u8, sector[0..signature.len], signature)) return false;
     switch (sector[signature.len]) {
         0 => {
             sector[signature.len] = 1;
@@ -133,12 +144,12 @@ fn checkStorage() !void {
         else => return error.InvalidStorageFixture,
     }
 
-    const asset = try volume.lookup(&disk, "/runtime/dist/Standalone Test Asset.html") orelse return error.MissingFatAsset;
-    const folder = try volume.lookup(&disk, "/runtime/dist") orelse return error.MissingFatAsset;
+    const asset = try volume.lookup(disk, "/runtime/dist/Standalone Test Asset.html") orelse return error.MissingFatAsset;
+    const folder = try volume.lookup(disk, "/runtime/dist") orelse return error.MissingFatAsset;
     var list = try volume.directory(folder);
     var names: usize = 0;
     var found_asset = false;
-    while (try list.next(&disk)) |item| {
+    while (try list.next(disk)) |item| {
         if (std.mem.eql(u8, item.name(), "Standalone Test Asset.html")) {
             found_asset = true;
             if (item.entry.size != asset.size or item.entry.directory) return error.InvalidFatAssetEntry;
@@ -147,12 +158,13 @@ fn checkStorage() !void {
     }
     if (!found_asset or names != 13) return error.InvalidFatAssetListing;
     var contents: [8123]u8 = undefined;
-    try volume.readFile(&disk, asset, &contents);
+    try volume.readFile(disk, asset, &contents);
     for (&contents, 0..) |byte, i| {
         if (byte != @as(u8, @truncate(i * 17 + 3))) return error.InvalidFatAssetContent;
     }
-    if (try volume.lookup(&disk, "/runtime/dist/missing.html") != null) return error.UnexpectedFatAsset;
+    if (try volume.lookup(disk, "/runtime/dist/missing.html") != null) return error.UnexpectedFatAsset;
     serial("WORS_METAL: FAT32 asset read verified\r\n");
+    return true;
 }
 
 fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
@@ -166,8 +178,10 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const rtc = try clock.Clock.start();
     var line: [96]u8 = undefined;
     serial(try std.fmt.bufPrint(&line, "WORS_METAL: UTC milliseconds {d}\r\n", .{rtc.unixMillis()}));
-    const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, &serial) else null;
-    try checkStorage();
+    var storage = try openStorage();
+    const mounted = if (storage) |*volume| volume else null;
+    const fixture = if (mounted) |volume| try checkStorage(volume) else false;
+    const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, mounted, fixture, &serial) else null;
     serial("WORS_METAL: keyboard ready\r\n");
 
     var space: keyboard.SpaceKey = .{};

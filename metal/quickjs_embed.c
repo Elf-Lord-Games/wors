@@ -113,7 +113,8 @@ static JSRuntime *create_runtime(const JSMallocFunctions *allocator, void *opaqu
 
 int wors_quickjs_open(const JSMallocFunctions *allocator, void *opaque,
                       const char *source, size_t length,
-                      const struct wors_modules *modules, struct wors_session **result,
+                      const struct wors_modules *modules, int (*setup)(JSContext *),
+                      struct wors_session **result,
                       char *diagnostic, size_t diagnostic_size)
 {
     *result = NULL;
@@ -128,6 +129,12 @@ int wors_quickjs_open(const JSMallocFunctions *allocator, void *opaque,
     if (!session->context) {
         wors_quickjs_close(session);
         return 1;
+    }
+    session->namespace = JS_UNDEFINED;
+    if (setup && setup(session->context) < 0) {
+        capture_exception(session->context, diagnostic, diagnostic_size);
+        wors_quickjs_close(session);
+        return 2;
     }
     JS_SetModuleLoaderFunc(session->runtime, NULL, load_module, (void *)modules);
     session->namespace = load_namespace(session->context, source, length);
@@ -174,7 +181,7 @@ int wors_quickjs_eval(const JSMallocFunctions *allocator, void *opaque,
 {
     if (modules) {
         struct wors_session *session;
-        int status = wors_quickjs_open(allocator, opaque, source, length, modules,
+        int status = wors_quickjs_open(allocator, opaque, source, length, modules, NULL,
                                        &session, diagnostic, diagnostic_size);
         if (status != 0)
             return status;

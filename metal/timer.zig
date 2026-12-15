@@ -22,6 +22,7 @@ const Gate = extern struct {
         return .{
             .address_low = @truncate(address),
             .selector = selector,
+            .stack_index = 1,
             .address_middle = @truncate(address >> 16),
             .address_high = @truncate(address >> 32),
         };

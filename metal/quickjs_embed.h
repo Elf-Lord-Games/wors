@@ -19,7 +19,8 @@ struct wors_session;
 
 int wors_quickjs_open(const JSMallocFunctions *allocator, void *opaque,
                       const char *source, size_t length,
-                      const struct wors_modules *modules, struct wors_session **result,
+                      const struct wors_modules *modules, int (*setup)(JSContext *),
+                      struct wors_session **result,
                       char *diagnostic, size_t diagnostic_size);
 int wors_quickjs_call(struct wors_session *session, const char *export_name,
                       int64_t argument, int32_t *result, char *diagnostic,

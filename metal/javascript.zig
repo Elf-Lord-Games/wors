@@ -68,7 +68,7 @@ pub const Modules = extern struct { entries: [*]const Module, count: usize };
 
 extern fn wors_quickjs_eval(*const Native.Functions, *anyopaque, [*:0]const u8, usize, ?*const Modules, *i32, [*]u8, usize) c_int;
 const NativeSession = opaque {};
-extern fn wors_quickjs_open(*const Native.Functions, *anyopaque, [*:0]const u8, usize, *const Modules, *?*NativeSession, [*]u8, usize) c_int;
+extern fn wors_quickjs_open(*const Native.Functions, *anyopaque, [*:0]const u8, usize, *const Modules, ?*const fn (*anyopaque) callconv(.c) c_int, *?*NativeSession, [*]u8, usize) c_int;
 extern fn wors_quickjs_call(*NativeSession, [*:0]const u8, i64, *i32, [*]u8, usize) c_int;
 extern fn wors_quickjs_close(*NativeSession) void;
 
@@ -132,7 +132,7 @@ test "a QuickJS session retains module state and remains usable after an exporte
     ;
     var diagnostic: [128]u8 = @splat(0);
     var session: ?*NativeSession = null;
-    try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_open(&Native.functions, &heap, source, source.len, &modules, &session, &diagnostic, diagnostic.len));
+    try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_open(&Native.functions, &heap, source, source.len, &modules, null, &session, &diagnostic, diagnostic.len));
     const active = session.?;
     {
         defer wors_quickjs_close(active);

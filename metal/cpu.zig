@@ -7,11 +7,19 @@ const present_writable: u64 = 0x03;
 const large_page: u64 = 0x80;
 const uncached: u64 = 0x18;
 
-// The kernel starts with just ring-0 code and data segments. The accessed
-// bits are already set so the processor can load them from read-only memory.
-const gdt align(8) = [_]u64{ 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff };
+// The two trailing entries hold the 64-bit task-state segment descriptor.
+var gdt: [5]u64 align(8) = .{ 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff, 0, 0 };
+var task_state: [104]u8 align(16) = @splat(0);
+var interrupt_stack: [4096]u8 align(16) = undefined;
 
 pub fn loadSegments() !void {
+    // IST1 protects the interrupted code's stack, including the SysV red zone.
+    std.mem.writeInt(u64, task_state[36..44], @intFromPtr(&interrupt_stack) + interrupt_stack.len, .little);
+    std.mem.writeInt(u16, task_state[102..104], task_state.len, .little);
+    const base: u64 = @intFromPtr(&task_state);
+    gdt[3] = (task_state.len - 1) | ((base & 0x00ff_ffff) << 16) |
+        (0x89 << 40) | ((base & 0xff00_0000) << 32);
+    gdt[4] = base >> 32;
     var descriptor: [10]u8 = undefined;
     std.mem.writeInt(u16, descriptor[0..2], @sizeOf(@TypeOf(gdt)) - 1, .little);
     std.mem.writeInt(u64, descriptor[2..10], @intFromPtr(&gdt), .little);
@@ -26,6 +34,8 @@ pub fn loadSegments() !void {
         \\movw %%ax, %%ss
         \\movw %%ax, %%ds
         \\movw %%ax, %%es
+        \\movw $0x18, %%ax
+        \\ltr %%ax
         :
         : [descriptor] "r" (&descriptor),
         : .{ .rax = true, .memory = true });

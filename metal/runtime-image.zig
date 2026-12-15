@@ -6,15 +6,30 @@ const clock = @import("clock.zig");
 const timer = @import("timer.zig");
 const javascript = @import("javascript.zig");
 const events = @import("events.zig");
+const fat = @import("fat.zig");
 
 const image = @embedFile(".cache/quickjs-native.elf");
 const load_type = 1;
 const executable = 1;
+const ListName = *const fn (*anyopaque, [*]const u8, usize) callconv(javascript.sysv) c_int;
+const FileEntry = extern struct {
+    cluster: u32,
+    size: u32,
+    directory: u32,
+
+    fn entry(self: FileEntry) fat.Entry {
+        return .{ .cluster = self.cluster, .size = self.size, .directory = self.directory != 0 };
+    }
+};
 const Hooks = extern struct {
     allocator: javascript.SysV.Functions,
     heap: *Heap,
     utc_millis: *const fn () callconv(javascript.sysv) u64,
     monotonic_millis: *const fn () callconv(javascript.sysv) u64,
+    storage: ?*boot.Storage,
+    lookup: *const fn (*boot.Storage, [*]const u8, usize, *FileEntry) callconv(javascript.sysv) c_int,
+    read: *const fn (*boot.Storage, *const FileEntry, [*]u8) callconv(javascript.sysv) c_int,
+    list: *const fn (*boot.Storage, *const FileEntry, ListName, *anyopaque) callconv(javascript.sysv) c_int,
 };
 const Session = opaque {};
 const Api = extern struct {
@@ -47,7 +62,6 @@ const Live = struct {
 
         var result: i32 = 0;
         var diagnostic: [160]u8 = @splat(0);
-        asm volatile ("cli" ::: .{ .memory = true });
         const status = self.api.call(self.session, export_name, value, &result, &diagnostic, diagnostic.len);
         const matches = switch (event) {
             .timer => result >= 42 + self.timers_fired and result <= @min(44, 43 + self.timers_fired),
@@ -55,7 +69,6 @@ const Live = struct {
         };
         const success = status == 0 and matches;
         if (!success) self.api.close(self.session);
-        asm volatile ("sti" ::: .{ .memory = true });
         if (!success) return reportFailure(self.log, &diagnostic);
 
         switch (event) {
@@ -131,6 +144,26 @@ fn monotonicMillis() callconv(javascript.sysv) u64 {
     return timer.ticks() * 10;
 }
 
+fn lookup(storage: *boot.Storage, path: [*]const u8, len: usize, file: *FileEntry) callconv(javascript.sysv) c_int {
+    const entry = (storage.volume.lookup(&storage.disk, path[0..len]) catch return -1) orelse return -1;
+    file.* = .{ .cluster = entry.cluster, .size = entry.size, .directory = @intFromBool(entry.directory) };
+    return 0;
+}
+
+fn read(storage: *boot.Storage, file: *const FileEntry, bytes: [*]u8) callconv(javascript.sysv) c_int {
+    storage.volume.readFile(&storage.disk, file.entry(), bytes[0..file.size]) catch return -1;
+    return 0;
+}
+
+fn list(storage: *boot.Storage, file: *const FileEntry, emit: ListName, state: *anyopaque) callconv(javascript.sysv) c_int {
+    var directory = storage.volume.directory(file.entry()) catch return -1;
+    while (directory.next(&storage.disk) catch return -1) |item| {
+        const name = item.name();
+        if (emit(state, name.ptr, name.len) < 0) return -2;
+    }
+    return 0;
+}
+
 fn reportFailure(log: *const fn ([]const u8) void, diagnostic: []const u8) error{QuickJsBootstrapFailed} {
     log("WORS_METAL: QuickJS diagnostic: ");
     log(std.mem.sliceTo(diagnostic, 0));
@@ -138,7 +171,7 @@ fn reportFailure(log: *const fn ([]const u8) void, diagnostic: []const u8) error
     return error.QuickJsBootstrapFailed;
 }
 
-fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]const u8) void) !boot.RuntimeLoop {
+fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.Storage, fixture: bool, log: *const fn ([]const u8) void) !boot.RuntimeLoop {
     runtime_clock = rtc;
     const entry = try load(frames, image);
     const hooks: Hooks = .{
@@ -146,6 +179,10 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
         .heap = heap,
         .utc_millis = &utcMillis,
         .monotonic_millis = &monotonicMillis,
+        .storage = storage,
+        .lookup = &lookup,
+        .read = &read,
+        .list = &list,
     };
     const source =
         \\import {result} from './calculation.js';
@@ -170,16 +207,33 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
         \\export async function space(pressed) {
         \\    return await Promise.resolve(result + 10 * fired + keyboardEvents++ + pressed);
         \\}
+        \\export function checkAssets() {
+        \\    const {files, system} = platform;
+        \\    const dir = '/runtime/dist';
+        \\    const name = 'Standalone Test Asset.html';
+        \\    const path = dir + '/' + name;
+        \\    const {type, size} = files.stat(path);
+        \\    const bytes = files.readFile(path);
+        \\    const names = files.list(dir);
+        \\    if (type !== 'file' || size !== 8123 || !(bytes instanceof Uint8Array) ||
+        \\        bytes.length !== size || !bytes.every((byte, i) => byte === ((i * 17 + 3) & 255)) ||
+        \\        names.length !== 13 || !names.includes(name) || files.stat(dir).type !== 'dir' ||
+        \\        files.realpath('/runtime/../runtime//dist/./' + name) !== path ||
+        \\        files.realpath('/.././') !== '/' || files.readFile(dir + '/fill00.txt').length !== 0 ||
+        \\        files.readFile(dir) !== null || files.list(path) !== null ||
+        \\        files.stat(dir + '/missing.html') !== null || files.realpath(dir + '/missing.html') !== null ||
+        \\        system().os !== 'WOrS' || system().arch !== 'x86_64') {
+        \\        throw new Error('unexpected filesystem or system information');
+        \\    }
+        \\    return 1;
+        \\}
     ;
     var diagnostic: [160]u8 = @splat(0);
     var session_ptr: ?*Session = null;
 
-    // The static C library can use the SysV red zone. Keep interrupts masked
-    // during calls into the engine before user-mode execution exists.
     // No Linux syscall ABI is installed. Keep SYSCALL disabled as well so an
     // accidental libc syscall cannot enter a leftover firmware handler.
     asm volatile (
-        \\cli
         \\movl $0xc0000080, %%ecx
         \\rdmsr
         \\andl $-2, %%eax
@@ -187,9 +241,16 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
         ::: .{ .rax = true, .rcx = true, .rdx = true, .memory = true });
     const api = entry(&hooks);
     const status = api.open(source, source.len, &modules, &session_ptr, &diagnostic, diagnostic.len);
-    asm volatile ("sti" ::: .{ .memory = true });
     const session = session_ptr orelse return reportFailure(log, &diagnostic);
     if (status != 0) return reportFailure(log, &diagnostic);
+    if (fixture) {
+        var result: i32 = 0;
+        if (api.call(session, "checkAssets", 0, &result, &diagnostic, diagnostic.len) != 0 or result != 1) {
+            api.close(session);
+            return reportFailure(log, &diagnostic);
+        }
+        log("WORS_METAL: QuickJS read files through the platform hooks\r\n");
+    }
     live = .{ .api = api, .session = session, .log = log };
     return .{ .state = &live, .dispatch = &Live.dispatch };
 }
