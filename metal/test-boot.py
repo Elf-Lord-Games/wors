@@ -27,6 +27,7 @@ HEAP = "WORS_METAL: kernel heap verified"
 PAINTED = "WORS_METAL: framebuffer painted"
 TIMER = "WORS_METAL: timer interrupts verified"
 USER_MODE = "WORS_METAL: user mode exit, supervisor page fault, and ELF load verified"
+USER_WRITE = "WORS_METAL: user syscall write verified"
 CLOCK = "WORS_METAL: UTC milliseconds "
 JS = "WORS_METAL: QuickJS timers survived separate kernel events"
 JS_INPUT = "WORS_METAL: QuickJS handled keyboard event"
@@ -165,7 +166,7 @@ def check_boot(work, reboot, quickjs):
     serial_path = work / "serial.log"
     boot_log = serial_path.read_text(errors="replace")
     markers = [line for line in boot_log.splitlines() if line.startswith("WORS_METAL:")]
-    before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER, USER_MODE]
+    before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER, USER_WRITE, USER_MODE]
     after_queue = [PERSISTED if reboot else STORED, ASSET]
     if quickjs:
         after_queue += [JS_ASSET, READY, JS]

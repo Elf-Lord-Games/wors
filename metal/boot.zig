@@ -186,7 +186,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const initial_tick = timer.ticks();
     while (timer.ticks() -% initial_tick < 3) timer.idle();
     serial("WORS_METAL: timer interrupts verified\r\n");
-    try usermode.verify(&frames);
+    try usermode.verify(&frames, &serial);
     serial("WORS_METAL: user mode exit, supervisor page fault, and ELF load verified\r\n");
     const rtc = try clock.Clock.start();
     var line: [96]u8 = undefined;

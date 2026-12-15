@@ -29,7 +29,12 @@ heap, and timer. The guest runs two built-in x86-64 user-mode probes. One
 returns a value to the kernel and the other verifies that the processor
 rejects a read through a supervisor-only page mapping.
 The kernel also loads a separately linked static ELF, verifies initialized
-data and zeroed BSS, and checks its exit value. The test sends Space
+data and zeroed BSS, and checks its exit value. The boot fixture uses an
+x86-64 `int 0x80` ABI with the syscall number in `rax`, two arguments in
+`rdi` and `rsi`, and the result in `rax`. It exercises exit (0), serial
+write (1), and monotonic milliseconds (2). The fixture waits for the clock to
+advance in user mode and checks the errors for a supervisor pointer and an
+unknown syscall. The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it
 again after a fresh QEMU boot, and the host checks its final contents. The

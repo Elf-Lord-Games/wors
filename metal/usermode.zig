@@ -1,3 +1,4 @@
+const std = @import("std");
 const cpu = @import("cpu.zig");
 const memory = @import("memory.zig");
 const timer = @import("timer.zig");
@@ -11,6 +12,10 @@ const stack_top = code_address + (stack_index + 1) * page_size;
 const demo = @embedFile(".cache/user-demo.elf");
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
+const user_address_end = stack_top;
+
+var active_pages: ?*const [512]u64 = null;
+var console: *const fn ([]const u8) void = undefined;
 
 export var wors_user_saved_stack: usize = 0;
 export var wors_user_saved_ip: usize = 0;
@@ -26,12 +31,77 @@ export fn wors_user_resume() callconv(.naked) void {
         ::: .{ .memory = true });
 }
 
-fn userExit() callconv(.naked) void {
+export fn wors_user_syscall(number: usize, address: usize, length: usize) callconv(std.os.uefi.cc) isize {
+    switch (number) {
+        1 => {
+            var buffer: [256]u8 = undefined;
+            if (length > buffer.len) return -22; // EINVAL
+            if (length == 0) return 0;
+            if (address < code_address or address >= user_address_end or length > user_address_end - address)
+                return -14; // EFAULT
+            const pages = active_pages orelse return -14;
+            var copied: usize = 0;
+            while (copied < length) {
+                const offset = address - code_address + copied;
+                const mapping = pages[offset / page_size];
+                if (mapping & user_readonly != user_readonly) return -14;
+                const physical: [*]const u8 = @ptrFromInt(mapping & 0x000f_ffff_ffff_f000);
+                const within_page = offset % page_size;
+                const amount = @min(length - copied, page_size - within_page);
+                @memcpy(buffer[copied..][0..amount], physical[within_page..][0..amount]);
+                copied += amount;
+            }
+            console(buffer[0..length]);
+            return @intCast(length);
+        },
+        2 => return @intCast(timer.ticks() * 10),
+        else => return -38, // ENOSYS
+    }
+}
+
+fn userSyscall() callconv(.naked) void {
     asm volatile (
         \\cmpq %[user_cs], 8(%%rsp)
-        \\jne 1f
+        \\jne 2f
+        \\test %%rax, %%rax
+        \\jnz 1f
+        \\mov %%rdi, %%rax
         \\jmp wors_user_resume
-        \\1: ud2
+        \\1:
+        \\pushq %%rcx
+        \\pushq %%rdx
+        \\pushq %%r8
+        \\pushq %%r9
+        \\pushq %%r10
+        \\pushq %%r11
+        // Microsoft x64 shadow space, volatile vector registers, and alignment.
+        \\subq $136, %%rsp
+        \\movdqu %%xmm0, 32(%%rsp)
+        \\movdqu %%xmm1, 48(%%rsp)
+        \\movdqu %%xmm2, 64(%%rsp)
+        \\movdqu %%xmm3, 80(%%rsp)
+        \\movdqu %%xmm4, 96(%%rsp)
+        \\movdqu %%xmm5, 112(%%rsp)
+        \\cld
+        \\mov %%rax, %%rcx
+        \\mov %%rdi, %%rdx
+        \\mov %%rsi, %%r8
+        \\call wors_user_syscall
+        \\movdqu 32(%%rsp), %%xmm0
+        \\movdqu 48(%%rsp), %%xmm1
+        \\movdqu 64(%%rsp), %%xmm2
+        \\movdqu 80(%%rsp), %%xmm3
+        \\movdqu 96(%%rsp), %%xmm4
+        \\movdqu 112(%%rsp), %%xmm5
+        \\addq $136, %%rsp
+        \\popq %%r11
+        \\popq %%r10
+        \\popq %%r9
+        \\popq %%r8
+        \\popq %%rdx
+        \\popq %%rcx
+        \\iretq
+        \\2: ud2
         :
         : [user_cs] "i" (cpu.user_code_selector),
         : .{ .memory = true });
@@ -64,7 +134,7 @@ fn enter(entry: usize, probe_address: usize) usize {
         \\movq %%rcx, wors_user_saved_ip(%%rip)
         \\pushq %[user_ss]
         \\pushq %[stack]
-        \\pushq $2
+        \\pushq $0x202
         \\pushq %[user_cs]
         \\pushq %[entry]
         \\iretq
@@ -75,7 +145,7 @@ fn enter(entry: usize, probe_address: usize) usize {
           [user_cs] "i" (cpu.user_code_selector),
           [entry] "r" (entry),
           [address] "{rdx}" (probe_address),
-        : .{ .rcx = true, .memory = true });
+        : .{ .rcx = true, .rdi = true, .rsi = true, .r11 = true, .memory = true });
 }
 
 fn flush(cr3: usize) void {
@@ -85,7 +155,7 @@ fn flush(cr3: usize) void {
         : .{ .memory = true });
 }
 
-pub fn verify(frames: *memory.Frames) !void {
+pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void) !void {
     const allocator = frames.allocator();
     const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (4 + image_pages) * page_size);
     defer allocator.free(pages);
@@ -110,21 +180,24 @@ pub fn verify(frames: *memory.Frames) !void {
         flush(cr3);
     }
 
-    const gates = timer.installUserProofGates(&userExit, &supervisorFault);
+    const gates = timer.installUserProofGates(&userSyscall, &supervisorFault);
     defer gates.restore();
+    active_pages = &tables[2];
+    defer active_pages = null;
+    console = log;
 
-    // push $42; pop %rax; int $0x80; ud2
-    @memcpy(code[0..7], &[_]u8{ 0x6a, 42, 0x58, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
+    // push $42; pop %rdi; xor %eax,%eax; int $0x80; ud2
+    @memcpy(code[0..9], &[_]u8{ 0x6a, 42, 0x5f, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
     if (enter(code_address, 0) != 42) return error.UserProofExitFailed;
 
-    // mov (%rdx),%rax; int $0x80; ud2. The physical alias of the same
+    // mov (%rdx),%rax; exit(0); ud2. The physical alias of the same
     // code page is supervisor-only, even though its high alias is readable.
-    @memcpy(code[0..7], &[_]u8{ 0x48, 0x8b, 0x02, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
+    @memcpy(code[0..11], &[_]u8{ 0x48, 0x8b, 0x02, 0x31, 0xff, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
     if (enter(code_address, @intFromPtr(code.ptr)) != 5) return error.UserProofProtectionFailed;
 
     tables[2][0] = 0;
     @memset(image, 0);
     const entry = try elf.load(demo, code_address, image, tables[2][0..image_pages]);
     flush(cr3);
-    if (enter(entry, 0) != 42) return error.UserElfExitFailed;
+    if (enter(entry, @intFromPtr(code.ptr)) != 42) return error.UserElfExitFailed;
 }
