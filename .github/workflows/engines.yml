@@ -1,0 +1,46 @@
+name: Engine probe
+
+# Optional: runs WOrS's engine probe and boot test under each candidate
+# browser engine (docs/engines.md). It never blocks a merge; an engine
+# failing WOrS is a result. Chromium, WPE WebKit and Servo install in a few
+# minutes. Ladybird has no binary releases and takes about an hour to build,
+# so it runs only when asked for (Run workflow, "ladybird").
+on:
+  pull_request:
+    paths: ['tests/engines/**', '.github/workflows/engines.yml']
+  workflow_dispatch:
+    inputs:
+      ladybird:
+        description: Also build and probe Ladybird (about an hour)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    continue-on-error: true
+    timeout-minutes: 150
+    steps:
+      - name: Install git and Node
+        run: apt-get update -q && apt-get install -y -q git nodejs ca-certificates >/dev/null
+      - uses: actions/checkout@v4
+      - name: Install the engines
+        run: |
+          for e in chromium cog servo; do sh tests/engines/install.sh $e; done
+          if [ "${{ inputs.ladybird }}" = "true" ]; then sh tests/engines/install.sh ladybird; fi
+      - name: Probe
+        run: |
+          engines="chromium cog servo servo-experimental"
+          if [ "${{ inputs.ladybird }}" = "true" ]; then engines="$engines ladybird"; fi
+          mkdir -p results
+          node tests/engines/run.mjs $engines --out results/engines.json | tee results/summary.txt
+          sed -n '/^| Engine/,/^$/p' results/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: engine-probe
+          path: results/

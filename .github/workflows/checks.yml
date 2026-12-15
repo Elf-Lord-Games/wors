@@ -25,7 +25,7 @@ jobs:
       - name: Python and shell syntax
         run: |
           python3 -m py_compile boot/host/wors-host.py boot/test-boot.py
-          for f in boot/build.sh boot/host/wors-session boot/host/wors-diag; do
+          for f in boot/build.sh boot/host/wors-session boot/host/wors-diag tests/engines/install.sh; do
             [ -f "$f" ] && sh -n "$f"
           done
 

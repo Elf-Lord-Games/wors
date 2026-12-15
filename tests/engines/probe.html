@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>WOrS engine probe</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; }
+    li.pass { color: #176b2c; } li.fail { color: #a11d1d; }
+  </style>
+</head>
+<body>
+  <h1>WOrS engine probe</h1>
+  <p>Checks what the WOrS shell needs from this browser engine, then boots WOrS and checks that a file survives a reload.
+     Add <code>?boot=0</code> to stop after the checks. See <code>docs/engines.md</code>.</p>
+  <ol id="results"></ol>
+  <script src="probe.js"></script>
+</body>
+</html>
