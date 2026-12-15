@@ -497,6 +497,31 @@ async function importMap() {
 }
 var npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 
+// os/prefs.js
+var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var pad = (n) => String(n).padStart(2, "0");
+function formatTime(d, { hour12 = false, seconds = false } = {}) {
+  let h = d.getHours();
+  let suffix = "";
+  if (hour12) {
+    suffix = h < 12 ? " AM" : " PM";
+    h = h % 12 || 12;
+  }
+  return `${hour12 ? h : pad(h)}:${pad(d.getMinutes())}${seconds ? ":" + pad(d.getSeconds()) : ""}${suffix}`;
+}
+function formatDate(d, { long = false } = {}) {
+  if (long) return `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+  return `${DAYS[d.getDay()].slice(0, 3)} ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
+}
+var extOf = (p) => ((String(p).split("/").pop().match(/\.([^.]+)$/) || [])[1] || "").toLowerCase();
+function preferHandler(handlers2, defaults2, p) {
+  const want = defaults2 && defaults2[extOf(p)];
+  if (!want) return handlers2;
+  const i = handlers2.findIndex(([n]) => n === want);
+  return i <= 0 ? handlers2 : [handlers2[i], ...handlers2.slice(0, i), ...handlers2.slice(i + 1)];
+}
+
 // os/sdk.js
 var VERSION = "0.5.0";
 var base = new URL("../", globalThis.__worsSdkURL).href;
@@ -709,6 +734,36 @@ function handlersFor(p) {
   if (/\.(html?|md|markdown|txt)$/i.test(p)) list.push(["Writer", () => run("writer", { path: p })]);
   return list;
 }
+var DEFAULTS_FILE = "/etc/defaults.json";
+var defaultsCache = null;
+var defaultsAt = 0;
+var defaults = {
+  async get() {
+    if (defaultsCache && Date.now() - defaultsAt < 2e3) return defaultsCache;
+    try {
+      defaultsCache = await fs.readJson(DEFAULTS_FILE);
+    } catch {
+      defaultsCache = {};
+    }
+    defaultsAt = Date.now();
+    return defaultsCache;
+  },
+  /** Make `app` (a handler name, as handlersFor gives it) the default for this path's type. Pass '' to go back to the built-in choice. */
+  async set(p, app) {
+    const ext = extOf(p);
+    if (!ext) throw new Error("files without an extension have no type to set a default for");
+    const d = { ...await defaults.get() };
+    if (app) d[ext] = app;
+    else delete d[ext];
+    await fs.write(DEFAULTS_FILE, JSON.stringify(d, null, 2), { parents: true });
+    defaultsCache = d;
+    defaultsAt = Date.now();
+    return d;
+  }
+};
+async function handlersForPreferred(p) {
+  return preferHandler(handlersFor(p), await defaults.get(), p);
+}
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
@@ -720,7 +775,7 @@ async function open(target) {
     const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
     if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
   }
-  return handlersFor(p)[0][1]();
+  return (await handlersForPreferred(p))[0][1]();
 }
 async function notify(title, body = "", icon = "\u{1F514}") {
   return req("POST", "sys/notify", { body: { title, body, icon } });
@@ -824,6 +879,14 @@ function applyTheme(appName) {
     if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
   });
   forwardHotkeys();
+  document.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, [contenteditable=""], [contenteditable="true"], a[href], img, video, audio, canvas, iframe')) return;
+    const sel = document.getSelection && document.getSelection();
+    if (sel && String(sel).trim()) return;
+    e.preventDefault();
+  });
 }
 function fmtBytes(n) {
   if (n < 1024) return n + " B";
@@ -943,7 +1006,8 @@ async function zip(files2) {
 function hotkeyName(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
-  return { KeyQ: "close", Backquote: "cycle", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant" }[e.code] || null;
+  if (e.code === "Backquote") return e.shiftKey ? "cycle-back" : "cycle";
+  return { KeyQ: "close", ArrowUp: "maximize", ArrowDown: "minimize", ArrowLeft: "snap-left", ArrowRight: "snap-right", KeyT: "terminal", KeyE: "files", KeyA: "assistant", Slash: "shortcuts", KeyN: "notifications", KeyL: "lock" }[e.code] || null;
 }
 function forwardHotkeys() {
   if (window.parent === window) return;
@@ -955,6 +1019,13 @@ function forwardHotkeys() {
         e.preventDefault();
         e.stopPropagation();
       }
+    } catch {
+    }
+  }, true);
+  document.addEventListener("keyup", (e) => {
+    if (e.key !== "Alt") return;
+    try {
+      if (window.parent.wors && window.parent.wors.altUp) window.parent.wors.altUp();
     } catch {
     }
   }, true);
@@ -1014,15 +1085,15 @@ function ask(message, value = "") {
       const style = document.createElement("style");
       style.id = "wors-ask-style";
       style.textContent = `
-:where(.wors-ask) { border: 1px solid rgba(255,255,255,.15); border-radius: 12px; padding: 18px; min-width: min(380px, 90vw);
-  background: #1e1f33; color: #e8e8f0; font: 14px system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+:where(.wors-ask) { border: 1px solid var(--wors-border, rgba(255,255,255,.15)); border-radius: 14px; padding: 18px; min-width: min(380px, 90vw);
+  background: var(--wors-surface, #1e1f33); color: var(--wors-fg, #e8e8f0); font: 14px system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
 :where(.wors-ask)::backdrop { background: rgba(0,0,0,.35); }
 :where(.wors-ask-message) { display: block; white-space: pre-line; margin-bottom: 10px; }
-:where(.wors-ask-input) { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2);
-  background: #12131f; color: inherit; font: inherit; }
+:where(.wors-ask-input) { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--wors-border, rgba(255,255,255,.2));
+  background: var(--wors-input-bg, #12131f); color: inherit; font: inherit; }
 :where(.wors-ask-buttons) { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-:where(.wors-ask button) { padding: 6px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: #2b2d48; color: inherit; font: inherit; cursor: pointer; }
-:where(.wors-ask .wors-ask-ok) { background: #6c5ce7; border-color: #6c5ce7; color: #fff; }`;
+:where(.wors-ask button) { padding: 6px 16px; border-radius: 8px; border: 1px solid var(--wors-border, rgba(255,255,255,.2)); background: var(--wors-surface-2, #2b2d48); color: inherit; font: inherit; cursor: pointer; }
+:where(.wors-ask .wors-ask-ok) { background: var(--wors-accent, #6c5ce7); border-color: transparent; color: var(--wors-accent-fg, #fff); }`;
       document.head.append(style);
     }
     const dialog = document.createElement("dialog");
@@ -1041,6 +1112,162 @@ function ask(message, value = "") {
     dialog.showModal();
     input.select();
   });
+}
+function confirmDialog(message, { title = "", ok = "OK", cancel: cancel2 = "Cancel", danger = false } = {}) {
+  ensureDialogStyle();
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "wors-dialog wors-confirm";
+    dialog.innerHTML = '<form method="dialog"><h2 class="wors-dialog-title"></h2><p class="wors-dialog-message"></p><div class="wors-dialog-buttons"><button type="button" class="wors-dialog-cancel"></button><button value="ok" class="wors-dialog-ok"></button></div></form>';
+    const t = dialog.querySelector(".wors-dialog-title");
+    if (title) t.textContent = title;
+    else t.remove();
+    dialog.querySelector(".wors-dialog-message").textContent = message;
+    dialog.querySelector(".wors-dialog-cancel").textContent = cancel2;
+    const okBtn = dialog.querySelector(".wors-dialog-ok");
+    okBtn.textContent = ok;
+    if (danger) okBtn.classList.add("wors-dialog-danger");
+    dialog.querySelector(".wors-dialog-cancel").addEventListener("click", () => dialog.close("cancel"));
+    dialog.addEventListener("close", () => {
+      const yes = dialog.returnValue === "ok";
+      dialog.remove();
+      resolve(yes);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    (danger ? dialog.querySelector(".wors-dialog-cancel") : okBtn).focus();
+  });
+}
+function toast(message, { title = "", error = false, actions = [] } = {}) {
+  try {
+    const wm = window.top.wors;
+    if (wm && wm.toast) return wm.toast(message, error ? "wors-toast-error" : "", title, { actions });
+  } catch {
+  }
+  return notify(title || "WOrS", message);
+}
+var KIND = [
+  [/\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i, "Image"],
+  [/\.(mp3|wav|ogg|oga|flac|m4a|aac|opus)$/i, "Audio"],
+  [/\.(mp4|webm|ogv|mov|mkv)$/i, "Video"],
+  [/\.(docx|odt)$/i, "Document"],
+  [/\.(xlsx|xlsm|xls|ods|csv|tsv)$/i, "Spreadsheet"],
+  [/\.(pptx|wslides)$/i, "Presentation"],
+  [/\.(zip)$/i, "Zip archive"],
+  [/\.wapp$/i, "WOrS app"],
+  [/\.(md|txt|log)$/i, "Text"],
+  [/\.(js|mjs|ts|css|json|html?|py|sh)$/i, "Code"],
+  [/\.(elf|arm)$/i, "ARM executable"],
+  [/\.pdf$/i, "PDF"]
+];
+function kindOf(p, type = "file") {
+  if (type === "dir") return "Folder";
+  const k = KIND.find(([re]) => re.test(p));
+  const ext = extOf(p);
+  return k ? `${k[1]} (.${ext})` : ext ? `${ext.toUpperCase()} file` : "File";
+}
+async function properties(target) {
+  const p = norm(target);
+  const st = await fs.stat(p);
+  if (!st) throw new Error(`404: ${p}: no such file or directory`);
+  ensureDialogStyle();
+  const dialog = document.createElement("dialog");
+  dialog.className = "wors-dialog wors-properties";
+  dialog.setAttribute("aria-label", `Properties of ${p.split("/").pop() || "/"}`);
+  const name = p.split("/").pop() || "/";
+  const icon = st.type === "dir" ? "\u{1F4C1}" : IMAGE_EXT.test(p) ? "\u{1F5BC}\uFE0F" : MEDIA_EXT.test(p) ? "\u{1F3B5}" : "\u{1F4C4}";
+  dialog.innerHTML = '<form method="dialog"><div class="wors-dialog-head"><span class="wors-dialog-icon" aria-hidden="true"></span><h2 class="wors-dialog-title"></h2></div><dl class="wors-props"></dl><div class="wors-dialog-buttons"><button value="ok" class="wors-dialog-ok">Close</button></div></form>';
+  dialog.querySelector(".wors-dialog-icon").textContent = icon;
+  dialog.querySelector(".wors-dialog-title").textContent = name;
+  const dl = dialog.querySelector(".wors-props");
+  const row = (label, value) => {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    if (typeof value === "string") dd.textContent = value;
+    else dd.append(value);
+    dl.append(dt, dd);
+    return dd;
+  };
+  row("Kind", kindOf(p, st.type));
+  row("Location", p.slice(0, p.lastIndexOf("/")) || "/");
+  const size = row("Size", st.type === "dir" ? "Counting\u2026" : `${fmtBytes(st.size)} (${st.size.toLocaleString()} bytes)`);
+  if (st.mtime) {
+    const d = new Date(st.mtime);
+    row("Modified", isNaN(d) ? st.mtime : `${formatDate(d, { long: true })}, ${formatTime(d)}`);
+  }
+  row("URL", fs.url(p)).classList.add("wors-props-mono");
+  if (st.type === "file") {
+    const ext = extOf(p);
+    const handlers2 = handlersFor(p).map(([n]) => n);
+    const select2 = document.createElement("select");
+    select2.className = "wors-props-opens";
+    select2.setAttribute("aria-label", "Opens with");
+    const current = (await defaults.get())[ext] || "";
+    const optAuto = document.createElement("option");
+    optAuto.value = "";
+    optAuto.textContent = `${handlers2[0]} (automatic)`;
+    select2.append(optAuto);
+    for (const n of handlers2) {
+      const o = document.createElement("option");
+      o.value = n;
+      o.textContent = n;
+      o.selected = n === current;
+      select2.append(o);
+    }
+    if (!ext) select2.disabled = true;
+    select2.addEventListener("change", () => defaults.set(p, select2.value).catch((e) => alert(e.message)));
+    const dd = row("Opens with", select2);
+    if (ext) {
+      const s = document.createElement("small");
+      s.textContent = `for every .${ext} file`;
+      dd.append(s);
+    }
+  }
+  document.body.append(dialog);
+  dialog.showModal();
+  if (st.type === "dir") {
+    walk(p, { includeDirs: true }).then((all) => {
+      const files2 = all.filter((x) => x.type === "file");
+      const bytes = files2.reduce((n, x) => n + (x.size || 0), 0);
+      size.textContent = `${fmtBytes(bytes)} in ${files2.length} file${files2.length === 1 ? "" : "s"}, ${all.length - files2.length} folder${all.length - files2.length === 1 ? "" : "s"}`;
+    }, () => {
+      size.textContent = "Unknown";
+    });
+  }
+  return new Promise((resolve) => dialog.addEventListener("close", () => {
+    dialog.remove();
+    resolve();
+  }));
+}
+function ensureDialogStyle() {
+  if (document.getElementById("wors-dialog-style")) return;
+  const style = document.createElement("style");
+  style.id = "wors-dialog-style";
+  style.textContent = `
+:where(.wors-dialog) { border: 1px solid var(--wors-border, rgba(255,255,255,.15)); border-radius: 14px; padding: 18px 20px; width: min(440px, 92vw);
+  background: var(--wors-surface, #1e1f33); color: var(--wors-fg, #e8e8f0); font: 14px var(--wors-font, system-ui, sans-serif); box-shadow: var(--wors-shadow, 0 20px 60px rgba(0,0,0,.5)); }
+:where(.wors-dialog)::backdrop { background: rgba(0,0,0,.35); }
+:where(.wors-dialog-head) { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+:where(.wors-dialog-icon) { font-size: 34px; line-height: 1; }
+:where(.wors-dialog-title) { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+:where(.wors-props) { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; font-size: 13px; }
+:where(.wors-props dt) { color: var(--wors-muted, #9a9cb8); }
+:where(.wors-props dd) { margin: 0; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+:where(.wors-props dd small) { display: block; color: var(--wors-muted, #9a9cb8); margin-top: 2px; }
+:where(.wors-props-mono) { font: 12px var(--wors-mono, monospace); }
+:where(.wors-dialog-buttons) { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+:where(.wors-dialog-message) { margin: 0; white-space: pre-line; line-height: 1.45; color: var(--wors-fg, #e8e8f0); }
+:where(.wors-confirm .wors-dialog-title) { margin-bottom: 8px; }
+:where(.wors-dialog-buttons button) { min-height: 32px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--wors-border, rgba(255,255,255,.2));
+  background: var(--wors-surface-2, #2b2d48); color: inherit; font: 600 13px var(--wors-font, system-ui, sans-serif); cursor: pointer; }
+:where(.wors-dialog-ok) { background: var(--wors-accent, #6c5ce7) !important; border-color: transparent !important; color: var(--wors-accent-fg, #fff) !important; }
+:where(.wors-dialog-ok.wors-dialog-danger) { background: var(--wors-danger, #ff5d6c) !important; color: #fff !important; }
+:where(.wors-dialog select) { font: inherit; color: inherit; background: var(--wors-input-bg, #12131f); border: 1px solid var(--wors-border, rgba(255,255,255,.2)); border-radius: 6px; padding: 4px 8px; max-width: 100%; }
+:where(.wors-dialog[open]) { animation: wors-dialog-in .16s cubic-bezier(.2,.8,.2,1); }
+@keyframes wors-dialog-in { from { opacity: 0; transform: scale(.97); } }
+@media (prefers-reduced-motion: reduce) { :where(.wors-dialog[open]) { animation: none; } }`;
+  document.head.append(style);
 }
 var WOrS = {
   VERSION,
@@ -1087,7 +1314,13 @@ var WOrS = {
   SLIDE_EXT,
   update,
   ask,
-  npm
+  npm,
+  defaults,
+  handlersForPreferred,
+  toast,
+  properties,
+  kindOf,
+  confirm: confirmDialog
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -1209,7 +1442,7 @@ function loadLib(global, fetchText) {
 // apps/office/office.js
 var $ = (id) => document.getElementById(id);
 var esc2 = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-var extOf = (p) => (/\.([^./]+)$/.exec(p || "") || [, ""])[1].toLowerCase();
+var extOf2 = (p) => (/\.([^./]+)$/.exec(p || "") || [, ""])[1].toLowerCase();
 var baseName = (p) => (p || "").split("/").pop();
 var dirName = (p) => (p || "").slice(0, (p || "").lastIndexOf("/")) || "/";
 var stem = (p) => baseName(p).replace(/\.[^.]+$/, "");
@@ -1292,8 +1525,8 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
       cwd = path;
       pathIn.value = path;
       selected = null;
-      const shown = entries.filter((e) => !e.name.startsWith(".") && (e.type === "dir" || !want().length || want().includes(extOf(e.name)) || mode === "open" && !exts.length));
-      list.innerHTML = shown.length ? shown.map((e) => `<li role="option" tabindex="-1" data-name="${esc2(e.name)}" data-type="${e.type}"><span class="od-ico">${e.type === "dir" ? ICON.dir : ICON[extOf(e.name)] || "\u{1F4C4}"}</span>${esc2(e.name)}</li>`).join("") : `<li class="od-empty">${mode === "open" ? "No matching files here." : "Empty folder."}</li>`;
+      const shown = entries.filter((e) => !e.name.startsWith(".") && (e.type === "dir" || !want().length || want().includes(extOf2(e.name)) || mode === "open" && !exts.length));
+      list.innerHTML = shown.length ? shown.map((e) => `<li role="option" tabindex="-1" data-name="${esc2(e.name)}" data-type="${e.type}"><span class="od-ico">${e.type === "dir" ? ICON.dir : ICON[extOf2(e.name)] || "\u{1F4C4}"}</span>${esc2(e.name)}</li>`).join("") : `<li class="od-empty">${mode === "open" ? "No matching files here." : "Empty folder."}</li>`;
       msg.textContent = mode === "open" && exts.length ? `Showing ${exts.map((x) => "." + x).join(" ")}` : "";
     }
     function pick(li) {
@@ -1317,10 +1550,10 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
         return;
       }
       const ext = want()[0];
-      if (ext && extOf(n) !== ext) n = `${n}.${ext}`;
+      if (ext && extOf2(n) !== ext) n = `${n}.${ext}`;
       const p = n.startsWith("/") || n.startsWith("~") ? norm(n) : norm(cwd + "/" + n);
       if (await fs.exists(p) && !confirm(`${baseName(p)} already exists. Replace it?`)) return;
-      finish({ path: p, ext: extOf(p) });
+      finish({ path: p, ext: extOf2(p) });
     }
     list.addEventListener("click", (e) => {
       const li = e.target.closest("li[data-name]");
@@ -1356,7 +1589,7 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
       });
     }
     if (fmtSel) {
-      const initial = formats.find((f) => f.ext === extOf(name));
+      const initial = formats.find((f) => f.ext === extOf2(name));
       if (initial) fmtSel.value = initial.ext;
       fmtSel.onchange = () => show(cwd);
     }
@@ -2266,7 +2499,7 @@ function formatValue(v, z) {
   } else if (v === 0 && sections[2] !== void 0) fmt = sections[2];
   fmt = fmt.replace(/\[(?!h\]|m\]|s\])[^\]]*\]/gi, "");
   const bare = fmt.replace(/"[^"]*"|\\./g, "");
-  if (/[ydhs]/i.test(bare) || /m/i.test(bare) && !/[0#?]/.test(bare)) return formatDate(n, fmt);
+  if (/[ydhs]/i.test(bare) || /m/i.test(bare) && !/[0#?]/.test(bare)) return formatDate2(n, fmt);
   return formatNumber(n, fmt, v < 0 && sections[1] === void 0);
 }
 function splitSections(z) {
@@ -2305,7 +2538,7 @@ function formatNumber(n, fmt, negative) {
   const body = (i || (d ? "" : "0")) + (d ? "." + d : "");
   return (negative ? "-" : "") + unmask(masked.slice(0, core.index)) + body + unmask(masked.slice(core.index + core[0].length));
 }
-function formatDate(serial, fmt) {
+function formatDate2(serial, fmt) {
   const { y, m, d, dow } = serialToDate(serial);
   let secs = Math.round((serial - Math.floor(serial)) * 86400);
   if (secs >= 86400) secs = 0;
@@ -3396,7 +3629,7 @@ function setBook(b) {
 }
 async function load(p) {
   p = norm(p);
-  const ext = extOf(p);
+  const ext = extOf2(p);
   doc.status(`Opening ${p}\u2026`);
   try {
     const st = await fs.stat(p);
@@ -3420,7 +3653,7 @@ async function load(p) {
 }
 async function writeTo(p) {
   if (editing) commit(editing.via === "bar" ? formula.value : editor.value);
-  const ext = extOf(p);
+  const ext = extOf2(p);
   doc.status(`Saving ${p}\u2026`);
   if (ext === "csv" || ext === "tsv") {
     await fs.write(p, toDelimited(S(), ext === "tsv" ? "	" : ","));
@@ -3434,7 +3667,7 @@ async function writeTo(p) {
   doc.status(`Saved ${p}${(ext === "csv" || ext === "tsv") && book.sheets.length > 1 ? ` (only "${S().name}": .${ext} holds one sheet)` : ""}.`);
 }
 async function save() {
-  if (!doc.path || !WRITES.includes(extOf(doc.path))) return saveAs();
+  if (!doc.path || !WRITES.includes(extOf2(doc.path))) return saveAs();
   try {
     await writeTo(doc.path);
   } catch (e) {
