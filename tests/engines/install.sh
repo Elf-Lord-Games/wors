@@ -34,7 +34,7 @@ case "$ENGINE" in
     # No binary releases: build the pinned commit. It wants Qt 6.10 (Debian 13
     # has 6.8), so vcpkg builds Qt too, and Rust (rustup installs the version
     # rust-toolchain.toml pins). Two to three hours on 20 cores the first
-    # time. The probe runs Build/release/bin/Ladybird --headless=manual.
+    # time. The probe runs Build/release/bin/ladybird --headless=manual.
     apt-get install -y -q autoconf autoconf-archive automake build-essential ccache cmake curl \
       fonts-liberation2 git glslang-tools libdrm-dev libgl1-mesa-dev libglvnd-dev libncurses-dev \
       libpipewire-0.3-dev libpulse-dev libssl-dev libtool libwayland-dev nasm ninja-build pkg-config \
@@ -65,6 +65,6 @@ case "$ENGINE" in
       # newer compilers'"'"' warnings from failing an older one.
       sed -i "s/^add_cxx_compile_options(-Werror)$/# add_cxx_compile_options(-Werror)  # off for clang 19 (WOrS probe)/" Meta/CMake/compile_options.cmake
       BUILD_PRESET=Release ./Meta/ladybird.py build --cc clang-19 --cxx clang++-19' sh "$DIR/ladybird" "$LADYBIRD_COMMIT"
-    ls -l "$DIR/ladybird/Build/release/bin/Ladybird" ;;
+    ls -l "$DIR/ladybird/Build/release/bin/ladybird" ;;
   *) echo "unknown engine: $ENGINE" >&2; exit 2 ;;
 esac

@@ -133,7 +133,14 @@
       return;
     }
     type(term, 'cat ' + FILE);
-    await waitFor('cat prints the token', function () { return termText(term).indexOf(run.token) >= 0; }, 30000);
+    try {
+      await waitFor('cat prints the token', function () { return termText(term).indexOf(run.token) >= 0; }, 30000);
+    } catch (e) {
+      // Say what was there instead: the Terminal's last lines, and what the kernel serves.
+      var r = await fetch('/fs' + FILE, { cache: 'no-store' }).catch(function () { return null; });
+      var body = r ? r.status + ' ' + (await r.text()).replace(/\s+/g, ' ').slice(0, 120) : 'fetch failed';
+      throw new Error(e.message + '. The Terminal ends "' + termText(term).slice(-160) + '"; GET /fs' + FILE + ' gives ' + body);
+    }
     clearInterval(beat);
     if (phase === 'reload') {
       await report('readback', {});

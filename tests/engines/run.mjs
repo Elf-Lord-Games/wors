@@ -24,6 +24,7 @@ const flag = (name, fallback) => { const i = argv.indexOf(name); if (i < 0) retu
 const OUT = flag('--out', '.cache/engines/results.json');
 const TIMEOUT = Number(flag('--timeout', 300)) * 1000; // per launch
 const IDLE = 75000; // no report for this long: the page has stopped
+// WORS_ENGINES_SETTLE: ms to wait between the reload read-back and the kill (default 3000).
 const BASE_PORT = Number(process.env.WORS_ENGINES_PORT || 47700); // never 8765 or 18080
 
 function which(names) {
@@ -76,11 +77,12 @@ const ENGINES = {
     args: (url, profile) => ['-z', `--config-dir=${profile}/servo`, '--window-size=1280x800', ...SERVO_FLAGS, url],
   },
   ladybird: {
-    find: () => process.env.LADYBIRD_BIN || findFile(`${DIR}/ladybird/Build/release/bin`, 'Ladybird', 1),
-    version: () => { try { return 'Ladybird ' + execFileSync('git', ['-C', `${DIR}/ladybird`, 'rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { return null; } },
+    find: () => process.env.LADYBIRD_BIN || findFile(`${DIR}/ladybird/Build/release/bin`, 'ladybird', 1),
+    version: () => { try { return 'Ladybird ' + execFileSync('git', ['-c', 'safe.directory=*', '-C', `${DIR}/ladybird`, 'rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { return null; } },
     // Manual headless mode: no window, and the page runs until the runner
-    // stops it. The profile follows HOME and the XDG variables.
-    args: (url) => ['--headless=manual', '--window-width=1280', '--window-height=800', url],
+    // stops it. A self-contained profile, kept across the restart.
+    args: (url, profile) => ['--headless=manual', '--window-width=1280', '--window-height=800',
+      `--profile-path=${profile}/ladybird`, ...(process.env.WORS_ENGINES_NO_SANDBOX ? ['--disable-sandbox'] : []), url],
   },
 };
 
@@ -90,15 +92,19 @@ const BOOT_STAGES = [
   ['readback', 'read back after reload'], ['restart-readback', 'read back after restart'],
 ];
 
-/** Processes, threads and resident memory of an engine's process group (Linux /proc). */
-function sample(pgid) {
+/**
+ * Processes, threads and resident memory of an engine (Linux /proc). Engines
+ * start in a session of their own (spawn's detached), and some (Ladybird)
+ * give each helper its own process group, so count the session.
+ */
+function sample(sid) {
   let processes = 0, threads = 0, rss = 0;
   const names = new Set();
   for (const pid of readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (Number(fields[2]) !== pgid) continue; // field 5, pgrp
+      if (Number(fields[3]) !== sid) continue; // field 6, session
       processes++;
       threads += Number(fields[17]); // field 20, num_threads
       rss += Number(fields[21]) * 4096; // field 24, rss in pages
@@ -125,11 +131,23 @@ function launch(bin, args, env) {
   child.on('error', (e) => log.push('spawn error: ' + e.message));
   return { child, log };
 }
+function sessionPids(sid) {
+  const pids = [];
+  for (const pid of readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      if (Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[3]) === sid) pids.push(Number(pid));
+    } catch { /* gone */ }
+  }
+  return pids;
+}
 async function stop(child) {
-  const kill = (sig) => { try { process.kill(-child.pid, sig); } catch { /* gone */ } };
+  const kill = (sig) => { for (const pid of sessionPids(child.pid)) try { process.kill(pid, sig); } catch { /* gone */ } };
   kill('SIGTERM');
   const done = await Promise.race([child.exited, new Promise((r) => setTimeout(() => r(null), 4000))]);
   if (!done) { kill('SIGKILL'); await child.exited; }
+  await new Promise((r) => setTimeout(r, 500));
+  kill('SIGKILL'); // helpers that outlived the main process
 }
 
 /** Run one launch until one of `until` steps arrives, the page goes quiet, or time runs out. */
@@ -184,7 +202,7 @@ async function runEngine(name, index) {
     if (why === 'await-restart') {
       // Engines write storage to disk lazily: give them a few seconds, as
       // a person shutting down would, before the kill.
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, Number(process.env.WORS_ENGINES_SETTLE || 3000)));
       console.log('    (restarting the engine on the same profile)');
       launched = launch(bin, spec.args(`${origin}/`, profile), { ...profileEnv(profile), ...(spec.env ? spec.env() : {}) });
       why = await waitForSteps(run, launched, ['done']);
