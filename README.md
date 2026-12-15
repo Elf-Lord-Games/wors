@@ -350,6 +350,8 @@ zig cc -target arm-linux-musleabi -mcpu=arm7tdmi -mfloat-abi=soft -marm -nostdli
 
 ## Honest limitations
 
+The full list, and the plan for taking over each piece from Linux until WOrS runs on bare metal by itself, is in [docs/roadmap.md](docs/roadmap.md).
+
 WOrS can't fake everything a browser won't allow: there's no hardware drivers of its own (the bootable image borrows Linux's), and process isolation is only as strong as an iframe. Everything else is real: the files persist, the processes are separate documents, the status codes are genuine HTTP responses, and the CSS does schedule your processes.
 
 The QuickJS API bridge deliberately grants browser access; it is an execution
