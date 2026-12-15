@@ -256,17 +256,30 @@ pub const Volume = struct {
         var cluster = entry.cluster;
         var written: usize = 0;
         var links: FatLinks = .{};
-        while (true) {
+        while (written < output.len) {
             const start = try self.firstSector(cluster);
-            for (0..self.sectors_per_cluster) |offset| {
-                try disk.transfer(.read, start + offset);
-                const bytes = disk.buffer();
-                const count = @min(output.len - written, bytes.len);
-                @memcpy(output[written..][0..count], bytes[0..count]);
-                written += count;
-                if (written == output.len) return;
+            const remaining_sectors = (output.len - written + 511) / 512;
+            var sectors = @min(self.sectors_per_cluster, remaining_sectors);
+            var next_cluster: ?u32 = null;
+
+            // Extend the request only across clusters the FAT links directly
+            // to the cluster physically following the current one.
+            while (sectors < remaining_sectors and sectors + self.sectors_per_cluster <= block.max_read_sectors) {
+                const following = try links.next(self, disk, cluster) orelse return error.TruncatedFatFile;
+                if (following != cluster + 1) {
+                    next_cluster = following;
+                    break;
+                }
+                cluster = following;
+                sectors += @min(self.sectors_per_cluster, remaining_sectors - sectors);
             }
-            cluster = try links.next(self, disk, cluster) orelse return error.TruncatedFatFile;
+            const bytes = try disk.readSectors(start, @intCast(sectors));
+            const count = @min(output.len - written, bytes.len);
+            @memcpy(output[written..][0..count], bytes[0..count]);
+            written += count;
+            if (written < output.len) {
+                cluster = next_cluster orelse ((try links.next(self, disk, cluster)) orelse return error.TruncatedFatFile);
+            }
         }
     }
 };

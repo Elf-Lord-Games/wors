@@ -196,6 +196,39 @@ def smoke_test(args, work, scratch=None, reboot=False):
                 process.kill()
 
 
+def fragment_asset(image, path):
+    """Move the second cluster of the scratch asset away from its neighbors."""
+    layout = subprocess.check_output(["mshowfat", "-i", image, path], text=True)
+    first, _ = layout.rsplit("<", 1)[1].strip().removesuffix(">").split("-")
+    head = int(first)
+    old, new = head + 1, head + 1024
+    with image.open("r+b") as disk:
+        boot = disk.read(512)
+        cluster_size = boot[13] * 512
+        reserved = int.from_bytes(boot[14:16], "little") * 512
+        copies = boot[16]
+        fat_size = int.from_bytes(boot[36:40], "little") * 512
+        data = reserved + copies * fat_size
+
+        def read_at(offset, length):
+            disk.seek(offset)
+            return disk.read(length)
+
+        def write_at(offset, contents):
+            disk.seek(offset)
+            disk.write(contents)
+
+        original = read_at(data + (old - 2) * cluster_size, cluster_size)
+        write_at(data + (new - 2) * cluster_size, original)
+        for copy in range(copies):
+            fat = reserved + copy * fat_size
+            if read_at(fat + head * 4, 4) != old.to_bytes(4, "little") or read_at(fat + new * 4, 4) != bytes(4):
+                raise RuntimeError("Unexpected cluster allocation in the FAT32 scratch disk")
+            write_at(fat + new * 4, read_at(fat + old * 4, 4))
+            write_at(fat + head * 4, new.to_bytes(4, "little"))
+            write_at(fat + old * 4, bytes(4))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
@@ -239,7 +272,11 @@ def main():
         # the end of a directory sector and its short alias in the next one.
         for index in range(12):
             subprocess.run(["mcopy", "-i", scratch, empty, f"::/runtime/dist/FILL{index:02}.TXT"], check=True)
-        subprocess.run(["mcopy", "-i", scratch, asset, "::/runtime/dist/Standalone Test Asset.html"], check=True)
+        asset_path = "::/runtime/dist/Standalone Test Asset.html"
+        subprocess.run(["mcopy", "-i", scratch, asset, asset_path], check=True)
+        fragment_asset(scratch, asset_path)
+        if subprocess.check_output(["mtype", "-i", scratch, asset_path]) != asset.read_bytes():
+            raise RuntimeError("Fragmented FAT32 scratch file does not match its original contents")
         reboot = work / "reboot"
         reboot.mkdir()
         try:

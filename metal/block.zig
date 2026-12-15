@@ -11,6 +11,8 @@ const flush_feature = 1 << 9;
 const read_only_feature = 1 << 5;
 const next = 1;
 const device_writes = 2;
+const sector_size = 512;
+pub const max_read_sectors = 128;
 
 const Descriptor = extern struct {
     address: u64,
@@ -24,7 +26,7 @@ const Header = extern struct { op: Op, reserved: u32 = 0, sector: u64 };
 
 var header: Header = undefined;
 var reply: u8 = undefined;
-var sector_buffer: [512]u8 = undefined;
+var sector_buffer: [max_read_sectors * sector_size]u8 align(16) = undefined;
 
 fn selectConfig(slot: u32, function: u32, offset: u32) void {
     io.write32(config_address, 0x8000_0000 | (slot << 11) | (function << 8) | offset);
@@ -114,12 +116,22 @@ pub const Device = struct {
     }
 
     pub fn buffer(_: *Device) *[512]u8 {
-        return &sector_buffer;
+        return sector_buffer[0..sector_size];
     }
 
     pub fn transfer(self: *Device, op: Op, sector: u64) !void {
+        try self.transferSectors(op, sector, 1);
+    }
+
+    pub fn readSectors(self: *Device, sector: u64, count: usize) ![]const u8 {
+        if (count == 0 or count > max_read_sectors) return error.InvalidBlockReadLength;
+        try self.transferSectors(.read, sector, count);
+        return sector_buffer[0 .. count * sector_size];
+    }
+
+    fn transferSectors(self: *Device, op: Op, sector: u64, count: usize) !void {
         if (self.failed) return error.BlockQueueFailed;
-        if (op != .flush and sector >= self.sectors) return error.SectorOutOfRange;
+        if (op != .flush and (sector >= self.sectors or count > self.sectors - sector)) return error.SectorOutOfRange;
         if (op != .read and !self.writable) return error.BlockWriteUnavailable;
 
         header = .{ .op = op, .sector = sector };
@@ -133,7 +145,7 @@ pub const Device = struct {
         };
         descriptors[1] = .{
             .address = @intFromPtr(&sector_buffer),
-            .length = sector_buffer.len,
+            .length = @intCast(count * sector_size),
             .flags = next | (if (op == .read) device_writes else @as(u16, 0)),
             .next_index = 2,
         };

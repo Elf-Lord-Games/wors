@@ -24,10 +24,10 @@ heap, and timer. It sends Space events and checks the framebuffer colors. It
 also attaches a temporary FAT32 disk via VirtIO. The kernel updates and flushes
 a preallocated test file, reads it again after a fresh QEMU boot, and the host
 checks its final contents. The guest also lists a nested directory and reads a
-long-named asset across multiple clusters, including a name whose directory
-records cross a sector boundary. Logs and screenshots are saved in the output
-directory. Use `--ovmf-code` and `--ovmf-vars` for firmware outside the default
-Ubuntu paths.
+fragmented, long-named asset whose directory records cross a sector boundary.
+FAT32 reads group adjacent clusters into a single device request. The test
+saves logs and screenshots in the output directory. Use `--ovmf-code` and
+`--ovmf-vars` for firmware outside the default Ubuntu paths.
 
 The QuickJS-NG host test exercises evaluation, relative ES module imports,
 promise jobs, exceptions, and cleanup using the kernel heap. A second image
