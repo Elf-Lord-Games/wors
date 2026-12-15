@@ -1735,7 +1735,10 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $("textSize").append(o);
 }
-var saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$("textSize").value, contrast: $("contrast").checked, motion: $("motion").checked }));
+var saveA11y = () => {
+  const a11y = { scale: +$("textSize").value, contrast: $("contrast").checked, motion: $("motion").checked };
+  return editUserCss((css) => setA11y(css, a11y));
+};
 $("textSize").onchange = saveA11y;
 $("contrast").onchange = saveA11y;
 $("motion").onchange = saveA11y;

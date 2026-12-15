@@ -292,7 +292,12 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $('textSize').append(o);
 }
-const saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$('textSize').value, contrast: $('contrast').checked, motion: $('motion').checked }));
+// Read the controls now, not when the queued write runs: by then a reload after the
+// previous write (loadLook on fs-change) may have reset them to the old values.
+const saveA11y = () => {
+  const a11y = { scale: +$('textSize').value, contrast: $('contrast').checked, motion: $('motion').checked };
+  return editUserCss((css) => setA11y(css, a11y));
+};
 $('textSize').onchange = saveA11y;
 $('contrast').onchange = saveA11y;
 $('motion').onchange = saveA11y;
