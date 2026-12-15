@@ -236,6 +236,95 @@ export async function handlersForPreferred(p) {
   return preferHandler(handlersFor(p), await defaults.get(), p);
 }
 
+/* ---------------------------------------------------------------- themes */
+
+/**
+ * What an fs-change means for how things look: 'theme' (user.css or a theme
+ * file changed: reload user.css, which @imports the theme), 'snippets'
+ * (something in /etc/user.d), or ''.
+ */
+export function lookChange(m) {
+  const paths = [m.path, m.to].filter(Boolean);
+  if (paths.some((p) => p === '/etc/user.css' || p === THEMES_DIR || p.startsWith(THEMES_DIR + '/'))) return 'theme';
+  if (paths.some((p) => p === SNIPPETS_DIR || p.startsWith(SNIPPETS_DIR + '/'))) return 'snippets';
+  return '';
+}
+
+/** Puts one <link> per CSS snippet that is on (/etc/user.d/*.css) after user.css, in name order. */
+let snippetLoads = 0;
+export async function loadSnippets(doc = document) {
+  const mine = ++snippetLoads;
+  // /etc is listed first, so a machine with no snippets doesn't log a 404 in every window.
+  const has = (await fs.list('/etc').catch(() => [])).some((e) => e.name === 'user.d');
+  const files = (has ? await fs.list(SNIPPETS_DIR).catch(() => []) : []).filter((e) => e.type !== 'dir' && /\.css$/.test(e.name)).map((e) => e.name).sort();
+  if (mine !== snippetLoads) return;
+  const old = [...doc.querySelectorAll('link.wors-snippet')];
+  const t = Date.now();
+  let after = doc.getElementById('wors-user-css');
+  for (const name of files) {
+    const link = doc.createElement('link');
+    link.rel = 'stylesheet';
+    link.className = 'wors-snippet';
+    link.dataset.snippet = name;
+    link.href = fs.url(`${SNIPPETS_DIR}/${name}`) + '?t=' + t;
+    if (after) after.after(link); else doc.head.append(link);
+    after = link;
+  }
+  // The old links go once the new ones are in, so nothing flashes unstyled.
+  setTimeout(() => old.forEach((l) => l.remove()), 300);
+}
+
+/**
+ * Saved themes, /etc/themes/<slug>.css. The active one is @imported by
+ * /etc/user.css. Everything here is a file operation; switching themes is
+ * one PUT of /etc/user.css.
+ */
+export const themes = {
+  dir: THEMES_DIR,
+  path: themePath,
+  async list() {
+    const out = [];
+    for (const e of await fs.list(THEMES_DIR).catch(() => [])) {
+      if (e.type === 'dir' || !e.name.endsWith('.css')) continue;
+      const slug = e.name.slice(0, -4);
+      out.push({ slug, path: themePath(slug), ...themeMeta(await fs.read(themePath(slug)).catch(() => ''), slug) });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  },
+  async active() { return activeTheme(await fs.read('/etc/user.css').catch(() => '')); },
+  /** The file the mode and accent live in: the active theme's, or user.css when no theme is active. */
+  async lookFile() { const a = await themes.active(); return a && (await fs.exists(themePath(a))) ? themePath(a) : '/etc/user.css'; },
+  /** A slug for `name` that isn't taken yet. */
+  async freeSlug(name) {
+    const base = themeSlug(name);
+    let slug = base;
+    for (let i = 2; await fs.exists(themePath(slug)); i++) slug = `${base}-${i}`;
+    return slug;
+  },
+  /**
+   * Make `slug` the active theme ('' for none). The first switch moves what
+   * user.css had before themes (a preset, your own rules, the mode) into a
+   * theme called "My look", so nothing is lost. Returns the previous user.css,
+   * for Undo.
+   */
+  async switch(slug) {
+    const before = await fs.read('/etc/user.css').catch(() => '');
+    if (slug && !(await fs.exists(themePath(slug)))) throw new SysError({ status: 404, statusText: 'Not Found' }, `no theme ${themePath(slug)}`);
+    let css = before;
+    if (!activeTheme(before)) {
+      const legacy = splitLegacy(before);
+      if (legacy.css || legacy.mode !== 'dark' || legacy.accent) {
+        const mine = await themes.freeSlug('My look');
+        await fs.write(themePath(mine), makeTheme('My look', legacy.css, legacy), { parents: true });
+      }
+      css = legacy.user;
+    }
+    const next = setActiveTheme(css, slug);
+    if (next !== before) await fs.write('/etc/user.css', next);
+    return before;
+  },
+};
+
 /** Open a path or URL with whatever makes sense. */
 const shellPath = path => path.replace(/([\s\\'"|>])/g, '\\$1');
 export async function open(target) {
@@ -355,7 +444,13 @@ export function applyTheme(appName) {
   }
   const reload = () => { link.href = fs.url('/etc/user.css') + '?t=' + Date.now(); };
   reload();
-  on((m) => { if (m.type === 'fs-change' && m.machine === machine && m.path === '/etc/user.css') reload(); });
+  loadSnippets(document);
+  on((m) => {
+    if (m.type !== 'fs-change' || m.machine !== machine) return;
+    const kind = lookChange(m);
+    if (kind === 'theme') reload();
+    if (kind === 'snippets') loadSnippets(document);
+  });
   on((m) => {
     if (m.type === 'signal' && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent('wors-signal', { detail: m.signal }));
   });
@@ -471,7 +566,21 @@ export async function zip(files) {
 /* -------------------------------------------------------------- hotkeys */
 
 /** Global shortcuts. Apps forward these to the window manager. */
-export function hotkeyName(e) {
+// /etc/shortcuts.json, kept fresh: your shortcuts first, then the built-in ones.
+let userKeys = {};
+const loadKeys = () => fs.list('/etc').then((l) => (l.some((e) => e.name === 'shortcuts.json') ? fs.read(SHORTCUTS_FILE) : '{}'))
+  .then((t) => { userKeys = parseShortcuts(t); }, () => { userKeys = {}; });
+loadKeys();
+on((m) => { if (m.type === 'fs-change' && m.machine === machine && [m.path, m.to].includes(SHORTCUTS_FILE)) loadKeys(); });
+
+/** The action for a key press: from /etc/shortcuts.json, else built in; null if none. "none" turns a built-in one off. */
+export function hotkeyName(e) { return keyAction(comboName(e), builtinHotkey(e)); }
+/** What a combo does: the user's action, or `builtin`. Apps ask the window manager, which always has the file loaded. */
+export function keyAction(combo, builtin) {
+  if (combo && userKeys[combo]) return userKeys[combo] === 'none' ? null : userKeys[combo];
+  return builtin || null;
+}
+function builtinHotkey(e) {
   if (e.ctrlKey && e.code === 'Space') return 'launcher';
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
   if (e.code === 'Backquote') return e.shiftKey ? 'cycle-back' : 'cycle';
@@ -481,7 +590,8 @@ export function hotkeyName(e) {
 function forwardHotkeys() {
   if (window.parent === window) return;
   document.addEventListener('keydown', (e) => {
-    const name = hotkeyName(e);
+    let name;
+    try { name = window.parent.wors && window.parent.wors.keyAction ? window.parent.wors.keyAction(comboName(e), builtinHotkey(e)) : hotkeyName(e); } catch { name = hotkeyName(e); }
     if (!name) return;
     try {
       if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) { e.preventDefault(); e.stopPropagation(); }
@@ -748,13 +858,16 @@ function ensureDialogStyle() {
 // npm install, into /node_modules. See os/npm.js and docs/npm.md.
 export { npm } from './npm.js';
 import { npm } from './npm.js';
-import { extOf, preferHandler, formatDate, formatTime } from './prefs.js';
+import {
+  extOf, preferHandler, formatDate, formatTime, THEMES_DIR, SNIPPETS_DIR, SHORTCUTS_FILE, themePath, themeSlug, themeMeta,
+  activeTheme, setActiveTheme, splitLegacy, makeTheme, comboName, parseShortcuts,
+} from './prefs.js';
 
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
   walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, DOC_EXT, SHEET_EXT, SLIDE_EXT, update, ask, npm,
-  defaults, handlersForPreferred, toast, properties, kindOf, confirm: confirmDialog,
+  defaults, handlersForPreferred, toast, properties, kindOf, confirm: confirmDialog, themes, loadSnippets, lookChange, keyAction,
 };
 globalThis.WOrS = WOrS;
 export default WOrS;

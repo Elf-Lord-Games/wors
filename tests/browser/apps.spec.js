@@ -84,6 +84,7 @@ test('Calendar and Contacts keep events and people as .ics and .vcf files', asyn
   await cal.locator('input[name="location"]').fill('The kernel, room 404');
   await cal.getByRole('button', { name: 'Add' }).click();
   await expect(cal.locator('.side .ev .title').filter({ hasText: 'Demo day' })).toBeVisible();
+  await expect.poll(() => read(page, 'fs/home/user/Calendar/calendar.ics')).toContain('SUMMARY:Demo day'); // saving is a PUT, after the click
   const ics = await read(page, 'fs/home/user/Calendar/calendar.ics');
   expect(ics).toContain('BEGIN:VCALENDAR');
   expect(ics).toContain('SUMMARY:Demo day');

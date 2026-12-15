@@ -15,10 +15,23 @@ export const USER_GUIDES = '/home/user/.config/assistant/guides';
 
 export const GUIDES = {
   theming: {
-    when: 'before changing how WOrS looks: colors, fonts, themes, /etc/user.css',
+    when: 'before changing how WOrS looks: colors, fonts, themes, layout, icons, sounds, /etc/themes, /etc/user.css',
     text: `# Theming WOrS
 
-/etc/user.css is loaded into every part of WOrS (boot screen, login, desktop, every window and app, the panic screen) after the base theme, and restyles it live when saved. Writing it needs sudo.
+Themes are files: /etc/themes/<name>.css, where <name> is lowercase letters, digits and dashes. The active theme is an @import between markers at the very top of /etc/user.css:
+
+/* wors:active-theme */
+@import url("themes/cyberpunk.css");
+/* /wors:active-theme */
+
+/etc/user.css (the user's own rules, the a11y, shell and wallpaper blocks) loads after the theme, into every part of WOrS (boot screen, login, desktop, every window and app, the panic screen), and everything restyles live when either file is saved. No sudo needed.
+
+When the user asks for a theme ("make me a cyberpunk theme"), don't overwrite another one: write a new /etc/themes/<name>.css (list_directory /etc/themes first; pick a free name), then call switch_theme with its name. To change "this theme", edit the active one (switch_theme's file, or the @import in /etc/user.css). Both can be undone, so just do it. A theme file starts with its details on the first line, then its CSS:
+
+/* wors-theme {"name": "Cyberpunk", "author": "Assistant"} */
+:root { ... }
+
+Settings > Appearance writes Dark/Light/Automatic mode and the accent colour between /* wors:theme */ markers in the active theme's file (in user.css when there is no theme). Dark means "the theme's own colours"; Light and Automatic swap in WOrS's light colours on top. So a new theme of any colour should have no wors:theme block, or mode "dark", and set color-scheme itself.
 
 The base theme (os/theme.css) only reads these custom properties. Set them in :root. Generic names like --accent, --primary or --background do nothing in WOrS.
 
@@ -36,6 +49,18 @@ Colors:
 - Desktop icon labels: --wors-icon-label-fg, --wors-icon-label-shadow.
 
 Shape and type: --wors-font, --wors-mono, --wors-radius, --wors-shadow, --wors-taskbar-height, --wors-statusbar-height, --wors-navbar-height, --wors-safe-top/right/bottom/left.
+
+Layout (the window manager reads these; a theme can set them, and Settings > Desktop & taskbar writes the user's choices into a /* wors:shell */ block in /etc/user.css, which wins):
+- --wors-taskbar-position: bottom | top. --wors-taskbar-height: e.g. 36px.
+- --wors-start-style: list | grid (the start menu's apps).
+- --wors-window-radius (window corners, defaults to --wors-radius), --wors-window-shadow (none, or a box-shadow).
+- --wors-title-buttons: the title-bar buttons in order, from minimize, maximize, close (e.g. close minimize maximize; leave one out to hide it). --wors-title-buttons-side: right | left.
+- --wors-desktop-icons: show | hide.
+
+Icons and sounds, also custom properties, so a theme can bundle them:
+- --wors-icon-<app>: "🐚" (any text, usually an emoji) or "/etc/themes/<name>/terminal.png" (an image file). <app> is the app's name in lowercase with dashes: terminal, files, settings, calculator.
+- --wors-sound-<name>: "/etc/themes/<name>/ping.wav", or none for silence. Names: notify, error, startup, lock, unlock, tap.
+Paths in these are absolute WOrS paths. A theme's own files go in /etc/themes/<name>/; Settings exports and imports the theme and that folder together as a zip.
 Motion: --wors-ease (a timing function), --wors-speed (a duration). --wors-text-scale is set by Settings > Accessibility; don't set it by hand.
 
 The default theme is dark (color-scheme: dark). For a light theme, set color-scheme: light in :root too. Settings > Appearance writes Dark/Light/Automatic mode and the accent colour between /* wors:theme */ markers, and Settings > Accessibility writes text size, high contrast and motion between /* wors:a11y */ markers: leave those blocks alone unless asked, and don't put rules after them that undo them.
@@ -44,7 +69,29 @@ A theme the user can see changes several properties together. "Make it green" me
 
 Classes can be restyled too: .wors-window, .wors-panic, and body[data-app="<app>"] for one app (e.g. body[data-app="terminal"]). The Terminal also reads --term-bg, --term-fg, --term-prompt and --term-path.
 
-Read /etc/user.css first and keep what is already there (the wors:theme, wors:a11y and wallpaper blocks from Settings, the user's own rules) unless asked to replace it. Settings > Appearance has presets that write this file too.`,
+Read /etc/user.css before writing it and keep what is already there (the active-theme, wors:a11y, wors:shell and wallpaper blocks, the user's own rules) unless asked to replace it. For a quick change to everything whatever the theme ("make the title bars taller"), a CSS snippet in /etc/user.d is tidier: see the customizing guide.`,
+  },
+
+  customizing: {
+    when: 'before changing shortcuts, startup apps, default apps, desktop icons, wallpaper, snippets in /etc/user.d, or what the Assistant asks before',
+    text: `# Customizing WOrS
+
+Everything here is a file. WOrS picks up changes as soon as they are saved.
+
+Keyboard shortcuts: /etc/shortcuts.json, an object of key combos to actions:
+{"Alt+B": "run browser", "Alt+K": "open /home/user/todo.txt", "Ctrl+Alt+W": "open https://example.com", "Alt+T": "none"}
+Combos are modifiers (Ctrl, Alt, Shift, Meta) plus a key (a letter, digit, F1-F12, Space, Enter, Esc, Up, Down, Left, Right, /, \`). Actions: "run <app>", "open <path or URL>", "none" (turns a built-in shortcut off), or a built-in action: launcher, close, minimize, maximize, snap-left, snap-right, terminal, files, assistant, cycle, cycle-back, shortcuts, notifications, lock. The user's shortcuts win over the built-in ones (Alt+/ lists those).
+
+Startup apps: /etc/startup.json, a list of app names, files or URLs opened at sign-in: ["clock", "/home/user/todo.txt"].
+
+Default apps: /etc/defaults.json maps a file extension to an app: {"md": "Writer", "png": "Photos"}.
+
+Desktop icons are the files in /home/user/Desktop plus the installed apps; --wors-desktop-icons: hide (theming guide) hides them all. Wallpaper: Settings writes a /* wors:wallpaper */ block in /etc/user.css setting --wors-bg to a picture's URL; to set one, write that block with url("<the file's fs URL>").
+
+Snippets: /etc/user.d/*.css are small stylesheets loaded after /etc/user.css everywhere. A snippet is on as name.css and off as name.css.off: rename it to switch it.
+/etc/user.d/*.js are JavaScript snippets. They are code, run in the WOrS shell with full access, and are off until the user turns them on in Settings > Desktop & taskbar, which asks them and records the file's SHA-256 in /etc/user.d/scripts.json. You may write a .js snippet if asked, but say it is code and that they turn it on in Settings; writing scripts.json yourself always asks them first. A snippet that changes after it was approved stops running.
+
+What the Assistant asks before: --assistant-ask in /etc/kernel.css: everything | destructive (default) | nothing. Settings > Assistant sets it. Only change it if the user asks.`,
   },
 
   syscalls: {
@@ -78,8 +125,32 @@ Prefer the file tools (read_file, write_file, list_directory) over cat and echo:
 
 /** Writes that need a guide first: which guide, and how to spot the write. */
 export const REQUIRES = [
-  { guide: 'theming', path: /^\/etc\/user\.css$/ },
+  { guide: 'theming', path: /^\/etc\/(user\.css$|themes\/)/ },
+  { guide: 'customizing', path: /^\/etc\/(shortcuts\.json|startup\.json|defaults\.json|user\.d\/)/ },
 ];
+
+/**
+ * How a tool call is asked about (the Assistant's Settings decide whether to):
+ * 'none' (only looks, or just opens something), 'reversible' (Undo can put it
+ * back), 'destructive' (it can't), or 'code' (turns on a JS snippet: always asks).
+ */
+export function askFor(name, input, wpath, { safeCommand = () => false, exists = false } = {}) {
+  if (writtenPaths(name, input, wpath).some((p) => p === '/etc/user.d/scripts.json')) return 'code';
+  switch (name) {
+    case 'list_directory': case 'read_file': case 'list_processes': case 'read_guide': case 'open': case 'launch_app': return 'none';
+    case 'write_file': case 'make_directory': case 'switch_theme': return 'reversible';
+    case 'move': return exists ? 'destructive' : 'reversible';
+    case 'run_command': return safeCommand(input.command) ? 'none' : 'destructive';
+    case 'syscall': {
+      const path = String(input.path).replace(/^\/+/, '');
+      if (input.sudo) return 'destructive';
+      if (['GET', 'HEAD'].includes(input.method) || (input.method === 'POST' && path === 'sys/notify')) return 'none';
+      if (input.method === 'PUT' && path.startsWith('fs/')) return 'reversible';
+      return 'destructive';
+    }
+    default: return 'destructive'; // delete, kill_process, power, and anything new
+  }
+}
 
 /** The paths a tool call would write, as far as we can tell from its input. */
 export function writtenPaths(name, input, wpath) {

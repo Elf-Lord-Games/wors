@@ -14,7 +14,8 @@
 import W, { fs, proc, req, norm, esc, TEXT_EXT, SysError } from '../../os/sdk.js';
 import { PROVIDERS, provider, needsKey, call, listModels, HttpError, STATUS_TEXT } from './providers.js';
 import { eliza } from './eliza.js';
-import { GUIDES, USER_GUIDES, REQUIRES, writtenPaths, guidesRead, guideIndex } from './guides.js';
+import { GUIDES, USER_GUIDES, REQUIRES, writtenPaths, guidesRead, guideIndex, askFor } from './guides.js';
+import { readAsk } from '../../os/prefs.js';
 
 W.applyTheme('assistant');
 
@@ -72,7 +73,7 @@ const APPS = ['terminal', 'files', 'notepad', 'code', 'browser', 'taskmgr', 'set
 const TOOLS = [
   { name: 'list_directory', description: 'List a directory (GET fs/<path>). Returns one line per entry: type, size, name.', input_schema: object({ path: PATH }) },
   { name: 'read_file', description: 'Read a text file (GET fs/<path>). Large files are cut off at 100,000 characters.', input_schema: object({ path: PATH }) },
-  { name: 'write_file', description: 'Create or replace a text file (PUT fs/<path>), creating parent directories. Replacing an existing file asks the user first.', input_schema: object({ path: PATH, content: str('The complete new contents of the file.') }) },
+  { name: 'write_file', description: 'Create or replace a text file (PUT fs/<path>), creating parent directories. The user can undo it.', input_schema: object({ path: PATH, content: str('The complete new contents of the file.') }) },
   { name: 'make_directory', description: 'Create a directory and its parents (MKCOL fs/<path>).', input_schema: object({ path: PATH }) },
   { name: 'move', description: 'Move or rename a file or directory (MOVE fs/<from>). Asks first if the destination exists.', input_schema: object({ from: PATH, to: PATH }) },
   { name: 'delete', description: 'Delete a file or directory. By default it goes to the Trash (MOVE to ~/.Trash); permanent: true sends a real DELETE. Always asks the user first.', input_schema: object({ path: PATH, permanent: { type: 'boolean', description: 'Skip the Trash. Default false.' } }, ['path']) },
@@ -83,6 +84,7 @@ const TOOLS = [
   { name: 'run_command', description: 'Run a wsh command line in a new Terminal window and return what it printed. Pipes, > and >> work. Commands that only look at things run at once; anything else asks the user first. Interactive commands time out after 90 s.', input_schema: object({ command: str('One wsh command line, e.g. "ls -l ~ | grep txt".'), cwd: str('Working directory. Default /home/user.') }, ['command']) },
   { name: 'syscall', description: 'Make any WOrS syscall: an HTTP request to a path relative to the OS, like "sys/uname" or "fs/etc/motd". GET and HEAD run at once; other methods and sudo ask the user first. Returns the status line and body.', input_schema: object({ method: { type: 'string', enum: ['GET', 'HEAD', 'PUT', 'POST', 'PATCH', 'DELETE', 'MKCOL', 'MOVE', 'COPY'] }, path: str('Syscall path, e.g. "sys/proc" or "fs/home/user/notes.txt".'), body: str('Optional request body. JSON is sent as application/json.'), headers: { type: 'object', description: 'Optional extra request headers, e.g. {"Destination": "..."}.' }, sudo: { type: 'boolean', description: 'Add X-WOrS-Sudo: please. Needed for /etc, /boot, sys/update and sys/reset.' } }, ['method', 'path']) },
   { name: 'power', description: 'Shut down or reboot WOrS. Always asks the user first.', input_schema: object({ action: { type: 'string', enum: ['shutdown', 'reboot'] } }) },
+  { name: 'switch_theme', description: 'Switch WOrS to a saved theme (/etc/themes/<theme>.css) by rewriting the @import at the top of /etc/user.css. "" switches the theme off. Can be undone.', input_schema: object({ theme: str('The theme\'s file name without .css, e.g. "cyberpunk", or "" for none.') }) },
   { name: 'read_guide', description: 'Load one of the guides listed in the system prompt: reference text for a kind of task, kept out of the prompt until needed. Read it before the task it names; once per chat is enough.', input_schema: object({ topic: str('A guide name from the list, e.g. "theming".') }) },
 ];
 for (const tool of TOOLS) tool.eager_input_streaming = true;
@@ -121,18 +123,43 @@ function commandIsSafe(command) {
 
 const trashName = (p) => p.split('/').pop();
 
-/** What the user is asked before a tool runs, or null if it can just run. */
+/**
+ * What the user is asked before a tool runs, or null if it can just run.
+ * Settings > Assistant > Ask before (--assistant-ask in /etc/kernel.css)
+ * decides: changes that can be undone just happen, with an Undo button,
+ * unless it is "everything"; destructive ones ask unless it is "nothing";
+ * turning on code (a JS snippet) always asks. guides.js askFor() sorts them.
+ */
 async function confirmation(name, input) {
+  const level = readAsk(await fs.read('/etc/kernel.css').catch(() => ''));
+  const kind = askFor(name, input, wpath, { safeCommand: commandIsSafe, exists: await existing(name, input) });
+  if (kind === 'none') return null;
+  if (kind === 'code') return codeConfirmation(name, input);
+  if (kind === 'reversible' && level !== 'everything') return null;
+  if (kind === 'destructive' && level === 'nothing') return null;
+  return describeConfirmation(name, input);
+}
+/** Which of the paths a tool would overwrite already exist: move over a file vs over nothing. */
+async function existing(name, input) {
+  if (name === 'move') return fs.exists(wpath(input.to));
+  return false;
+}
+function codeConfirmation(name, input) {
+  return { title: 'Turn on JavaScript? It is code, and it will run in the WOrS shell with full access.', requests: [`${name} ${describe(name, input)}`, input.content ? input.content.slice(0, 400) : ''].filter(Boolean) };
+}
+async function describeConfirmation(name, input) {
   switch (name) {
+    case 'switch_theme': return { title: input.theme ? `Switch to the ${input.theme} theme?` : 'Switch the theme off?', requests: ['PUT fs/etc/user.css', `@import url("themes/${input.theme}.css")`] };
+    case 'make_directory': return { title: `Create ${wpath(input.path)}?`, requests: [`MKCOL fs${wpath(input.path)}`] };
     case 'write_file': {
       const p = wpath(input.path);
-      if (!(await fs.exists(p))) return null;
-      return { title: `Replace ${p}?`, requests: [`PUT fs${p}`, `(${input.content.length} characters, replacing what's there now)`] };
+      const there = await fs.exists(p);
+      return { title: there ? `Replace ${p}?` : `Create ${p}?`, requests: [`PUT fs${p}`, `(${input.content.length} characters${there ? ", replacing what's there now" : ''})`] };
     }
     case 'move': {
       const to = wpath(input.to);
-      if (!(await fs.exists(to))) return null;
-      return { title: `Move ${wpath(input.from)} over ${to}, which already exists?`, requests: [`MOVE fs${wpath(input.from)}`, `Destination: fs${to}`] };
+      const over = await fs.exists(to);
+      return { title: over ? `Move ${wpath(input.from)} over ${to}, which already exists?` : `Move ${wpath(input.from)} to ${to}?`, requests: [`MOVE fs${wpath(input.from)}`, `Destination: fs${to}`] };
     }
     case 'delete': {
       const p = wpath(input.path);
@@ -141,11 +168,9 @@ async function confirmation(name, input) {
         : { title: `Move ${p} to the Trash?`, requests: [`MOVE fs${p}`, `Destination: fs${W.TRASH}/${trashName(p)}`] };
     }
     case 'kill_process': return { title: `Kill process ${input.pid}?`, requests: [`DELETE sys/proc/${input.pid}?signal=TERM`, ...(input.pid === 1 ? ['(pid 1 is init. The kernel will panic.)'] : [])] };
-    case 'run_command': return commandIsSafe(input.command) ? null : { title: 'Run this in Terminal?', requests: [`$ ${input.command}`] };
+    case 'run_command': return { title: 'Run this in Terminal?', requests: [`$ ${input.command}`] };
     case 'syscall': {
       const path = String(input.path).replace(/^\/+/, '');
-      const reads = ['GET', 'HEAD'].includes(input.method) || (input.method === 'POST' && path === 'sys/notify');
-      if (reads && !input.sudo) return null;
       const lines = [`${input.method} ${path}`];
       for (const [k, v] of Object.entries(input.headers || {})) lines.push(`${k}: ${v}`);
       if (input.sudo) lines.push('X-WOrS-Sudo: please');
@@ -261,6 +286,15 @@ const IMPLEMENTATIONS = {
       : /^(text\/|application\/(json|javascript|xml))/.test(type) || !type ? await r.text() : `(${type}, ${r.blob.size} bytes)`;
     return { status: r.status, statusText: r.statusText, text: clip(text), error: !r.ok };
   },
+  async switch_theme({ theme }) {
+    const slug = String(theme || '').trim().replace(/\.css$/, '').replace(/^.*\//, '');
+    if (slug && !(await fs.exists(W.themes.path(slug)))) {
+      const have = (await W.themes.list()).map((t) => t.slug).join(', ');
+      throw new HttpError(404, `there is no ${W.themes.path(slug)}. Themes: ${have || 'none yet'}. Write the file first.`);
+    }
+    await W.themes.switch(slug);
+    return { status: 200, statusText: 'OK', text: slug ? `Switched to ${W.themes.path(slug)}. /etc/user.css now imports it; every window restyles live.` : 'Switched the theme off. /etc/user.css no longer imports one.' };
+  },
   async read_guide({ topic }) {
     const t = String(topic).trim().toLowerCase();
     if (GUIDES[t]) return { status: 200, statusText: 'OK', text: GUIDES[t].text };
@@ -290,8 +324,71 @@ function describe(name, input) {
     case 'syscall': return `${input.method} ${String(input.path).replace(/^\/+/, '')}${input.sudo ? ' (sudo)' : ''}`;
     case 'power': return input.action;
     case 'read_guide': return input.topic;
+    case 'switch_theme': return input.theme || '(none)';
     default: return '';
   }
+}
+
+/* ------------------------------------------------------------------ undo */
+
+/*
+ * Changes that can be undone just happen. Before one runs, this keeps what it
+ * changes (the file as it was, or where a thing was moved from), and the
+ * reply ends with an Undo button for all of that turn's changes.
+ */
+let turnUndo = [];
+let undoneNotes = []; // told to the model with the next message
+
+async function snapshot(p) {
+  const st = await fs.stat(p).catch(() => null);
+  if (!st) return { label: p, run: () => fs.rm(p, { recursive: true }).catch(() => {}) };
+  if (st.type === 'dir') return null; // replacing a directory is not something Undo can promise
+  const blob = await fs.readBlob(p);
+  return { label: p, run: () => fs.write(p, blob, { parents: true }) };
+}
+async function undoFor(name, input) {
+  switch (name) {
+    case 'write_file': return snapshot(wpath(input.path));
+    case 'switch_theme': return snapshot('/etc/user.css');
+    case 'make_directory': {
+      const p = wpath(input.path);
+      if (await fs.exists(p)) return null;
+      return { label: p, run: async () => { if (!(await fs.list(p).catch(() => [1])).length) await fs.rm(p).catch(() => {}); } };
+    }
+    case 'move': {
+      const a = wpath(input.from), b = wpath(input.to);
+      if (await fs.exists(b)) return null; // moving over something is destructive, and asked about
+      return { label: `${b} → ${a}`, run: () => fs.move(b, a) };
+    }
+    case 'syscall': {
+      const m = String(input.path).replace(/^\/+/, '').match(/^fs(\/.*)$/);
+      if (m && input.method === 'PUT') return snapshot(wpath(decodeURIComponent(m[1])));
+      return null;
+    }
+    default: return null;
+  }
+}
+function offerUndo() {
+  const steps = turnUndo.reverse();
+  turnUndo = [];
+  if (!steps.length) return;
+  const bar = document.createElement('div');
+  bar.className = 'assistant-undo';
+  const text = document.createElement('span');
+  const files = [...new Set(steps.map((x) => x.label))];
+  text.textContent = `Changed ${files.length === 1 ? files[0] : `${files.length} things`}.`;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = 'Undo';
+  b.onclick = async () => {
+    b.disabled = true;
+    for (const st of steps) await st.run().catch(() => {});
+    text.textContent = `Undone: ${files.join(', ')}.`;
+    b.remove();
+    undoneNotes.push(`(The user pressed Undo on your changes to ${files.join(', ')}. They are back as they were.)`);
+  };
+  bar.append(text, b);
+  add(bar);
 }
 
 /** Runs one tool_use block and returns its tool_result. Never throws. */
@@ -316,7 +413,9 @@ async function runTool(block, { truncated = false } = {}) {
       return result(403, 'The user declined. Nothing ran. Ask them what they want instead of trying again.', true);
     }
     if (controller.signal.aborted) return result(499, 'The user stopped the Assistant. Nothing ran.', true);
+    const undo = await undoFor(block.name, block.input);
     const out = await IMPLEMENTATIONS[block.name](block.input, controller.signal);
+    if (undo && out.status < 400) turnUndo.push(undo);
     return result(out.status, out.text, out.error || out.status >= 400, out.statusText);
   } catch (e) {
     const h = toHttpError(e);
@@ -330,16 +429,16 @@ const PROMPT = `You are the Assistant, the AI agent built into WOrS, the Web Ope
 
 The filesystem:
 - /home/user (also ~) is the user's home: Desktop, Documents, Downloads, Pictures, Music, Videos, .Trash. Files on ~/Desktop show up on the desktop.
-- /etc/user.css restyles everything (boot screen, windows, taskbar, every app) live when saved. /etc/kernel.css holds kernel settings as CSS custom properties, each explained by a comment in the file. /etc/motd, /etc/hostname.
+- How WOrS looks is files: saved themes in /etc/themes/<name>.css, the active one @imported at the top of /etc/user.css (the user's own rules), CSS snippets in /etc/user.d. The shell's layout, icons and sounds are CSS custom properties too. Shortcuts, startup apps and default apps are JSON files in /etc. /etc/kernel.css holds kernel settings as CSS custom properties, each explained by a comment in the file. /etc/motd, /etc/hostname.
 - /apps/*.wapp are installed apps (JSON: name, icon, entry). /boot/kernel.js is the kernel's source. Never delete it.
-- Writing under /etc or /boot needs sudo: use the syscall tool with sudo: true, or "sudo" in run_command.
+- Writing under /boot needs sudo: use the syscall tool with sudo: true, or "sudo" in run_command. /etc does not.
 
 System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts, writer, sheets, slides. Notepad, code, writer (.docx), sheets (.xlsx, .csv) and slides (.pptx) take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: Unix-like, with pipes, > and >>.
 
 Guides: reference text you load with read_guide when a task needs it, instead of guessing. Load the one that fits before you start; you don't need to say so. Some writes answer 428 Precondition Required until you have read their guide.
 {{guides}}
 
-Some tools ask the user before they run: deleting, killing processes, replacing files, moving over files, sudo, syscalls other than GET and HEAD, Terminal commands that change things, and power. You don't need to ask in chat first; the confirmation card does that. If a result is 403 Forbidden because the user declined, don't try the same thing another way. Ask what they want instead.
+Changes that can be undone (writing files, switching themes, moving to a free name) just happen, and the user gets an Undo button for each reply's changes, so don't ask in chat before making them: do what was asked. Destructive things (deleting, killing processes, moving over files, sudo, other syscalls, Terminal commands that change things, power) may show the user a confirmation card first, depending on their Settings; turning on a JS snippet always does. You don't need to ask in chat first; the card does that. If a result is 403 Forbidden because the user declined, don't try the same thing another way. Ask what they want instead. If a message starts with a note that the user pressed Undo, take it as "not that": don't redo it unasked.
 
 Keep replies short: your window is small. Use plain text with the occasional \`code\` or **bold**. Match WOrS's tone: dry and a little jokey, but get the job done first. When you finish a task, say what you changed in one or two sentences.`;
 
@@ -437,7 +536,9 @@ async function turn(text) {
   setBusy(true);
   const p = current();
   const before = history.length;
-  history.push({ role: 'user', content: text });
+  history.push({ role: 'user', content: undoneNotes.length ? `${undoneNotes.join('\n')}\n\n${text}` : text });
+  undoneNotes = [];
+  turnUndo = [];
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
       setStatus(p.kind === 'eliza' ? 'ELIZA is pattern-matching...' : `POST ${p.url} (${modelFor(p)})...`);
@@ -470,6 +571,7 @@ async function turn(text) {
     }
     showError(new HttpError(508, `that took more than ${MAX_STEPS} round trips, so I stopped. Say "continue" if you want me to keep going.`));
   } finally {
+    offerUndo();
     busy = false;
     controller = null;
     setBusy(false);

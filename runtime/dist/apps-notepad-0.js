@@ -515,6 +515,60 @@ async function importMap() {
 var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 
 // os/prefs.js
+var blockRe = (tag) => new RegExp(`/\\* wors:${tag} \\*/[\\s\\S]*?/\\* /wors:${tag} \\*/\\n?`);
+function getBlock(css, tag) {
+  const m = String(css || "").match(blockRe(tag));
+  return m ? m[0] : null;
+}
+function setBlock(css, tag, body, { before = [] } = {}) {
+  let t = String(css || "");
+  const block = body ? `/* wors:${tag} */
+${body.replace(/\n?$/, "\n")}/* /wors:${tag} */
+` : "";
+  if (blockRe(tag).test(t)) return t.replace(blockRe(tag), block);
+  if (!block) return t;
+  for (const b of before) {
+    const m = t.match(blockRe(b));
+    if (m) return t.slice(0, m.index) + block + t.slice(m.index);
+  }
+  return t + (t && !t.endsWith("\n") ? "\n" : "") + block;
+}
+function blockSettings(css, tag) {
+  const b = getBlock(css, tag);
+  const m = b && b.match(/^\/\* wors:[a-z0-9-]+ \*\/\n\/\* (\{.*\}) \*\//);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1]);
+  } catch {
+    return null;
+  }
+}
+var LIGHT = `--wors-bg: radial-gradient(1200px 700px at 20% 10%, #c9cdfb 0%, transparent 60%), radial-gradient(900px 600px at 90% 90%, #f3c8e6 0%, transparent 60%), #eef0f8;
+  --wors-fg: #1b1d30; --wors-muted: #5b5e78; --wors-surface: #f7f8fc; --wors-surface-2: #eceef6; --wors-border: rgba(24, 26, 56, .14);
+  --wors-window-bg: #fcfcff; --wors-titlebar-bg: #e3e6f3; --wors-titlebar-fg: #1b1d30; --wors-titlebar-inactive-bg: #f0f1f8;
+  --wors-taskbar-bg: rgba(246, 247, 252, .86); --wors-statusbar-bg: rgba(246, 247, 252, .7); --wors-navbar-bg: rgba(246, 247, 252, .92);
+  --wors-hover: rgba(24, 26, 56, .06); --wors-pressed: rgba(24, 26, 56, .12); --wors-input-bg: #fff; --wors-scrim: rgba(30, 32, 60, .25);
+  --wors-shadow: 0 18px 50px rgba(30, 32, 70, .18), 0 2px 8px rgba(30, 32, 70, .12); --wors-ok: #1f9d55; --wors-danger: #d93a4a;
+  --wors-icon-label-fg: #1b1d30; --wors-icon-label-shadow: 0 1px 2px rgba(255, 255, 255, .8);
+  color-scheme: light;`;
+function themeCss({ mode = "dark", accent = "" } = {}) {
+  const lines = [`/* ${JSON.stringify({ mode, accent })} */`];
+  if (mode === "light") lines.push(`:root {
+  ${LIGHT}
+}`);
+  if (mode === "auto") lines.push(`@media (prefers-color-scheme: light) {
+  :root {
+  ${LIGHT}
+  }
+}`);
+  if (accent) lines.push(`:root { --wors-accent: ${accent}; }`);
+  return lines.join("\n");
+}
+function readTheme(css) {
+  const s = blockSettings(css, "theme") || {};
+  return { mode: ["light", "dark", "auto"].includes(s.mode) ? s.mode : "dark", accent: s.accent || "" };
+}
+var setTheme = (css, opts) => setBlock(css, "theme", themeCss(opts), { before: ["a11y", "wallpaper"] });
 var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 var pad = (n) => String(n).padStart(2, "0");
@@ -537,6 +591,87 @@ function preferHandler(handlers2, defaults2, p) {
   if (!want) return handlers2;
   const i = handlers2.findIndex(([n]) => n === want);
   return i <= 0 ? handlers2 : [handlers2[i], ...handlers2.slice(0, i), ...handlers2.slice(i + 1)];
+}
+var THEMES_DIR = "/etc/themes";
+var SNIPPETS_DIR = "/etc/user.d";
+var SHORTCUTS_FILE = "/etc/shortcuts.json";
+function themeSlug(name) {
+  return String(name || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "theme";
+}
+var themePath = (slug) => `${THEMES_DIR}/${slug}.css`;
+var activeRe = /\/\* wors:active-theme \*\/\n?@import url\("themes\/([a-z0-9-]+)\.css"\);\n?\/\* \/wors:active-theme \*\/\n?/;
+function activeTheme(userCss) {
+  const m = String(userCss || "").match(activeRe);
+  return m ? m[1] : "";
+}
+function setActiveTheme(userCss, slug) {
+  const t = String(userCss || "").replace(activeRe, "");
+  return slug ? `/* wors:active-theme */
+@import url("themes/${themeSlug(slug)}.css");
+/* /wors:active-theme */
+${t}` : t;
+}
+function themeMeta(css, slug = "") {
+  const m = String(css || "").match(/^\s*\/\* wors-theme (\{.*?\}) \*\//);
+  let meta = {};
+  if (m) {
+    try {
+      meta = JSON.parse(m[1]);
+    } catch {
+      meta = {};
+    }
+  }
+  return { ...meta, name: String(meta.name || slug || "Untitled") };
+}
+function setThemeMeta(css, meta) {
+  const body = String(css || "").replace(/^\s*\/\* wors-theme \{.*?\} \*\/\n?/, "");
+  return `/* wors-theme ${JSON.stringify(meta)} */
+${body}`;
+}
+function makeTheme(name, css = "", { mode = "dark", accent = "" } = {}) {
+  return setTheme(setThemeMeta(`${css}`.replace(/\n?$/, "\n"), { name }), { mode, accent });
+}
+function splitLegacy(userCss) {
+  let rest = String(userCss || "").replace(activeRe, "");
+  const theme = readTheme(rest);
+  const keep = ["a11y", "wallpaper", "shell"].map((t) => getBlock(rest, t)).filter(Boolean);
+  for (const t of ["theme", "a11y", "wallpaper", "shell"]) rest = setBlock(rest, t, "");
+  const own = rest.replace(/^\/\*[\s\S]*?\*\/\n*/, "").trim();
+  return { css: own, mode: theme.mode, accent: theme.accent, user: `/* /etc/user.css: your own rules. They load after the theme, everywhere. */
+${keep.length ? "\n" + keep.join("") : ""}` };
+}
+function comboName(e) {
+  const code = e.code || "";
+  let key = code.startsWith("Key") ? code.slice(3) : code.startsWith("Digit") ? code.slice(5) : { Space: "Space", Backquote: "`", Slash: "/", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Enter: "Enter", Escape: "Esc", Backspace: "Backspace", Delete: "Delete", Tab: "Tab" }[code] || (/^F\d+$/.test(code) ? code : "");
+  if (!key) return "";
+  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta"].filter(Boolean);
+  return [...mods, key].join("+");
+}
+function normalizeCombo(s) {
+  const parts = String(s).split("+").map((p) => p.trim()).filter(Boolean);
+  const order = ["Ctrl", "Alt", "Shift", "Meta"];
+  const mods = [];
+  let key = "";
+  for (const p of parts) {
+    const c = p[0].toUpperCase() + p.slice(1).toLowerCase();
+    const m = { Control: "Ctrl", Option: "Alt", Cmd: "Meta", Win: "Meta", Super: "Meta" }[c] || c;
+    if (order.includes(m)) mods.push(m);
+    else key = p.length === 1 ? p.toUpperCase() : { up: "Up", down: "Down", left: "Left", right: "Right", escape: "Esc", esc: "Esc", space: "Space" }[p.toLowerCase()] || c;
+  }
+  return [...order.filter((m) => mods.includes(m)), key].join("+");
+}
+function parseShortcuts(text) {
+  let j = {};
+  try {
+    j = JSON.parse(text || "{}");
+  } catch {
+    return {};
+  }
+  const out = {};
+  if (j && typeof j === "object" && !Array.isArray(j)) {
+    for (const [k, v] of Object.entries(j)) if (typeof v === "string") out[normalizeCombo(k)] = v.trim();
+  }
+  return out;
 }
 
 // os/sdk.js
@@ -782,6 +917,83 @@ var defaults = {
 async function handlersForPreferred(p) {
   return preferHandler(handlersFor(p), await defaults.get(), p);
 }
+function lookChange(m) {
+  const paths = [m.path, m.to].filter(Boolean);
+  if (paths.some((p) => p === "/etc/user.css" || p === THEMES_DIR || p.startsWith(THEMES_DIR + "/"))) return "theme";
+  if (paths.some((p) => p === SNIPPETS_DIR || p.startsWith(SNIPPETS_DIR + "/"))) return "snippets";
+  return "";
+}
+var snippetLoads = 0;
+async function loadSnippets(doc = document) {
+  const mine = ++snippetLoads;
+  const has = (await fs.list("/etc").catch(() => [])).some((e) => e.name === "user.d");
+  const files2 = (has ? await fs.list(SNIPPETS_DIR).catch(() => []) : []).filter((e) => e.type !== "dir" && /\.css$/.test(e.name)).map((e) => e.name).sort();
+  if (mine !== snippetLoads) return;
+  const old = [...doc.querySelectorAll("link.wors-snippet")];
+  const t = Date.now();
+  let after = doc.getElementById("wors-user-css");
+  for (const name of files2) {
+    const link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.className = "wors-snippet";
+    link.dataset.snippet = name;
+    link.href = fs.url(`${SNIPPETS_DIR}/${name}`) + "?t=" + t;
+    if (after) after.after(link);
+    else doc.head.append(link);
+    after = link;
+  }
+  setTimeout(() => old.forEach((l) => l.remove()), 300);
+}
+var themes = {
+  dir: THEMES_DIR,
+  path: themePath,
+  async list() {
+    const out = [];
+    for (const e of await fs.list(THEMES_DIR).catch(() => [])) {
+      if (e.type === "dir" || !e.name.endsWith(".css")) continue;
+      const slug = e.name.slice(0, -4);
+      out.push({ slug, path: themePath(slug), ...themeMeta(await fs.read(themePath(slug)).catch(() => ""), slug) });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  },
+  async active() {
+    return activeTheme(await fs.read("/etc/user.css").catch(() => ""));
+  },
+  /** The file the mode and accent live in: the active theme's, or user.css when no theme is active. */
+  async lookFile() {
+    const a = await themes.active();
+    return a && await fs.exists(themePath(a)) ? themePath(a) : "/etc/user.css";
+  },
+  /** A slug for `name` that isn't taken yet. */
+  async freeSlug(name) {
+    const base2 = themeSlug(name);
+    let slug = base2;
+    for (let i = 2; await fs.exists(themePath(slug)); i++) slug = `${base2}-${i}`;
+    return slug;
+  },
+  /**
+   * Make `slug` the active theme ('' for none). The first switch moves what
+   * user.css had before themes (a preset, your own rules, the mode) into a
+   * theme called "My look", so nothing is lost. Returns the previous user.css,
+   * for Undo.
+   */
+  async switch(slug) {
+    const before = await fs.read("/etc/user.css").catch(() => "");
+    if (slug && !await fs.exists(themePath(slug))) throw new SysError({ status: 404, statusText: "Not Found" }, `no theme ${themePath(slug)}`);
+    let css = before;
+    if (!activeTheme(before)) {
+      const legacy = splitLegacy(before);
+      if (legacy.css || legacy.mode !== "dark" || legacy.accent) {
+        const mine = await themes.freeSlug("My look");
+        await fs.write(themePath(mine), makeTheme("My look", legacy.css, legacy), { parents: true });
+      }
+      css = legacy.user;
+    }
+    const next = setActiveTheme(css, slug);
+    if (next !== before) await fs.write("/etc/user.css", next);
+    return before;
+  }
+};
 var shellPath = (path2) => path2.replace(/([\s\\'"|>])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
@@ -891,8 +1103,12 @@ function applyTheme(appName) {
     link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
   };
   reload();
+  loadSnippets(document);
   on((m) => {
-    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+    if (m.type !== "fs-change" || m.machine !== machine) return;
+    const kind = lookChange(m);
+    if (kind === "theme") reload();
+    if (kind === "snippets") loadSnippets(document);
   });
   on((m) => {
     if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
@@ -1022,7 +1238,24 @@ async function zip(files2) {
   end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
 }
+var userKeys = {};
+var loadKeys = () => fs.list("/etc").then((l) => l.some((e) => e.name === "shortcuts.json") ? fs.read(SHORTCUTS_FILE) : "{}").then((t) => {
+  userKeys = parseShortcuts(t);
+}, () => {
+  userKeys = {};
+});
+loadKeys();
+on((m) => {
+  if (m.type === "fs-change" && m.machine === machine && [m.path, m.to].includes(SHORTCUTS_FILE)) loadKeys();
+});
 function hotkeyName(e) {
+  return keyAction(comboName(e), builtinHotkey(e));
+}
+function keyAction(combo, builtin) {
+  if (combo && userKeys[combo]) return userKeys[combo] === "none" ? null : userKeys[combo];
+  return builtin || null;
+}
+function builtinHotkey(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
   if (e.code === "Backquote") return e.shiftKey ? "cycle-back" : "cycle";
@@ -1031,7 +1264,12 @@ function hotkeyName(e) {
 function forwardHotkeys() {
   if (window.parent === window) return;
   document.addEventListener("keydown", (e) => {
-    const name = hotkeyName(e);
+    let name;
+    try {
+      name = window.parent.wors && window.parent.wors.keyAction ? window.parent.wors.keyAction(comboName(e), builtinHotkey(e)) : hotkeyName(e);
+    } catch {
+      name = hotkeyName(e);
+    }
     if (!name) return;
     try {
       if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
@@ -1339,7 +1577,11 @@ var WOrS = {
   toast,
   properties,
   kindOf,
-  confirm: confirmDialog
+  confirm: confirmDialog,
+  themes,
+  loadSnippets,
+  lookChange,
+  keyAction
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;

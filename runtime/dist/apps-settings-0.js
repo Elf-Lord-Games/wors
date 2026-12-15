@@ -630,9 +630,6 @@ function readA11y(css) {
   return { scale: Number(s.scale) || 1, contrast: !!s.contrast, motion: s.motion !== false };
 }
 var setA11y = (css, opts) => setBlock(css, "a11y", a11yCss(opts), { before: ["wallpaper"] });
-function generatedBlocks(css) {
-  return ["theme", "a11y", "wallpaper"].map((t) => getBlock(css, t)).filter(Boolean).join("");
-}
 var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 var pad = (n) => String(n).padStart(2, "0");
@@ -656,6 +653,136 @@ function preferHandler(handlers2, defaults2, p) {
   const i = handlers2.findIndex(([n]) => n === want);
   return i <= 0 ? handlers2 : [handlers2[i], ...handlers2.slice(0, i), ...handlers2.slice(i + 1)];
 }
+var THEMES_DIR = "/etc/themes";
+var SNIPPETS_DIR = "/etc/user.d";
+var SCRIPTS_FILE = "/etc/user.d/scripts.json";
+var SHORTCUTS_FILE = "/etc/shortcuts.json";
+var STARTUP_FILE = "/etc/startup.json";
+function themeSlug(name) {
+  return String(name || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "theme";
+}
+var themePath = (slug) => `${THEMES_DIR}/${slug}.css`;
+var activeRe = /\/\* wors:active-theme \*\/\n?@import url\("themes\/([a-z0-9-]+)\.css"\);\n?\/\* \/wors:active-theme \*\/\n?/;
+function activeTheme(userCss) {
+  const m = String(userCss || "").match(activeRe);
+  return m ? m[1] : "";
+}
+function setActiveTheme(userCss, slug) {
+  const t = String(userCss || "").replace(activeRe, "");
+  return slug ? `/* wors:active-theme */
+@import url("themes/${themeSlug(slug)}.css");
+/* /wors:active-theme */
+${t}` : t;
+}
+function themeMeta(css, slug = "") {
+  const m = String(css || "").match(/^\s*\/\* wors-theme (\{.*?\}) \*\//);
+  let meta = {};
+  if (m) {
+    try {
+      meta = JSON.parse(m[1]);
+    } catch {
+      meta = {};
+    }
+  }
+  return { ...meta, name: String(meta.name || slug || "Untitled") };
+}
+function setThemeMeta(css, meta) {
+  const body = String(css || "").replace(/^\s*\/\* wors-theme \{.*?\} \*\/\n?/, "");
+  return `/* wors-theme ${JSON.stringify(meta)} */
+${body}`;
+}
+function makeTheme(name, css = "", { mode = "dark", accent = "" } = {}) {
+  return setTheme(setThemeMeta(`${css}`.replace(/\n?$/, "\n"), { name }), { mode, accent });
+}
+function splitLegacy(userCss) {
+  let rest = String(userCss || "").replace(activeRe, "");
+  const theme = readTheme(rest);
+  const keep = ["a11y", "wallpaper", "shell"].map((t) => getBlock(rest, t)).filter(Boolean);
+  for (const t of ["theme", "a11y", "wallpaper", "shell"]) rest = setBlock(rest, t, "");
+  const own = rest.replace(/^\/\*[\s\S]*?\*\/\n*/, "").trim();
+  return { css: own, mode: theme.mode, accent: theme.accent, user: `/* /etc/user.css: your own rules. They load after the theme, everywhere. */
+${keep.length ? "\n" + keep.join("") : ""}` };
+}
+var SHELL_VARS = {
+  "taskbar-position": { values: ["bottom", "top"], label: "Taskbar position" },
+  "taskbar-height": { values: ["36px", "46px", "56px"], label: "Taskbar size" },
+  "start-style": { values: ["list", "grid"], label: "Start menu style" },
+  "window-radius": { values: ["0px", "6px", "10px", "16px"], label: "Window corners" },
+  "window-shadow": { values: ["none", "0 18px 50px rgba(0, 0, 0, .45), 0 2px 8px rgba(0, 0, 0, .3)"], label: "Window shadows" },
+  "title-buttons": { values: ["minimize maximize close", "close minimize maximize", "close"], label: "Title bar buttons" },
+  "title-buttons-side": { values: ["right", "left"], label: "Title bar buttons side" },
+  "desktop-icons": { values: ["show", "hide"], label: "Desktop icons" }
+};
+function readShell(css) {
+  const b = getBlock(css, "shell") || "";
+  const out = {};
+  for (const k of Object.keys(SHELL_VARS)) {
+    const v = getCssVar(b, `wors-${k}`);
+    if (v) out[k] = v;
+  }
+  return out;
+}
+function setShell(css, settings) {
+  const lines = Object.entries(settings).filter(([k, v]) => SHELL_VARS[k] && v).map(([k, v]) => `  --wors-${k}: ${v};`);
+  return setBlock(css, "shell", lines.length ? `:root {
+${lines.join("\n")}
+}` : "", { before: ["a11y", "wallpaper"] });
+}
+function comboName(e) {
+  const code = e.code || "";
+  let key = code.startsWith("Key") ? code.slice(3) : code.startsWith("Digit") ? code.slice(5) : { Space: "Space", Backquote: "`", Slash: "/", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Enter: "Enter", Escape: "Esc", Backspace: "Backspace", Delete: "Delete", Tab: "Tab" }[code] || (/^F\d+$/.test(code) ? code : "");
+  if (!key) return "";
+  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta"].filter(Boolean);
+  return [...mods, key].join("+");
+}
+function normalizeCombo(s) {
+  const parts = String(s).split("+").map((p) => p.trim()).filter(Boolean);
+  const order = ["Ctrl", "Alt", "Shift", "Meta"];
+  const mods = [];
+  let key = "";
+  for (const p of parts) {
+    const c = p[0].toUpperCase() + p.slice(1).toLowerCase();
+    const m = { Control: "Ctrl", Option: "Alt", Cmd: "Meta", Win: "Meta", Super: "Meta" }[c] || c;
+    if (order.includes(m)) mods.push(m);
+    else key = p.length === 1 ? p.toUpperCase() : { up: "Up", down: "Down", left: "Left", right: "Right", escape: "Esc", esc: "Esc", space: "Space" }[p.toLowerCase()] || c;
+  }
+  return [...order.filter((m) => mods.includes(m)), key].join("+");
+}
+function parseShortcuts(text) {
+  let j = {};
+  try {
+    j = JSON.parse(text || "{}");
+  } catch {
+    return {};
+  }
+  const out = {};
+  if (j && typeof j === "object" && !Array.isArray(j)) {
+    for (const [k, v] of Object.entries(j)) if (typeof v === "string") out[normalizeCombo(k)] = v.trim();
+  }
+  return out;
+}
+function parseStartup(text) {
+  try {
+    const j = JSON.parse(text || "[]");
+    return Array.isArray(j) ? j.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()).slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+function snippetInfo(file) {
+  const m = String(file).match(/^(.+)\.(css|js)(\.off)?$/);
+  if (!m) return null;
+  return { name: m[1], kind: m[2], on: m[2] === "css" ? !m[3] : null, file };
+}
+async function sha256(text, subtle = globalThis.crypto && globalThis.crypto.subtle) {
+  const buf = await subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+var ASK_LEVELS = ["everything", "destructive", "nothing"];
+var readAsk = (kernelCss) => {
+  const v = getCssVar(kernelCss, "assistant-ask", "destructive");
+  return ASK_LEVELS.includes(v) ? v : "destructive";
+};
 
 // os/sdk.js
 var VERSION = "0.5.0";
@@ -900,6 +1027,83 @@ var defaults = {
 async function handlersForPreferred(p) {
   return preferHandler(handlersFor(p), await defaults.get(), p);
 }
+function lookChange(m) {
+  const paths = [m.path, m.to].filter(Boolean);
+  if (paths.some((p) => p === "/etc/user.css" || p === THEMES_DIR || p.startsWith(THEMES_DIR + "/"))) return "theme";
+  if (paths.some((p) => p === SNIPPETS_DIR || p.startsWith(SNIPPETS_DIR + "/"))) return "snippets";
+  return "";
+}
+var snippetLoads = 0;
+async function loadSnippets(doc = document) {
+  const mine = ++snippetLoads;
+  const has = (await fs.list("/etc").catch(() => [])).some((e) => e.name === "user.d");
+  const files2 = (has ? await fs.list(SNIPPETS_DIR).catch(() => []) : []).filter((e) => e.type !== "dir" && /\.css$/.test(e.name)).map((e) => e.name).sort();
+  if (mine !== snippetLoads) return;
+  const old = [...doc.querySelectorAll("link.wors-snippet")];
+  const t = Date.now();
+  let after = doc.getElementById("wors-user-css");
+  for (const name of files2) {
+    const link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.className = "wors-snippet";
+    link.dataset.snippet = name;
+    link.href = fs.url(`${SNIPPETS_DIR}/${name}`) + "?t=" + t;
+    if (after) after.after(link);
+    else doc.head.append(link);
+    after = link;
+  }
+  setTimeout(() => old.forEach((l) => l.remove()), 300);
+}
+var themes = {
+  dir: THEMES_DIR,
+  path: themePath,
+  async list() {
+    const out = [];
+    for (const e of await fs.list(THEMES_DIR).catch(() => [])) {
+      if (e.type === "dir" || !e.name.endsWith(".css")) continue;
+      const slug = e.name.slice(0, -4);
+      out.push({ slug, path: themePath(slug), ...themeMeta(await fs.read(themePath(slug)).catch(() => ""), slug) });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  },
+  async active() {
+    return activeTheme(await fs.read("/etc/user.css").catch(() => ""));
+  },
+  /** The file the mode and accent live in: the active theme's, or user.css when no theme is active. */
+  async lookFile() {
+    const a = await themes.active();
+    return a && await fs.exists(themePath(a)) ? themePath(a) : "/etc/user.css";
+  },
+  /** A slug for `name` that isn't taken yet. */
+  async freeSlug(name) {
+    const base2 = themeSlug(name);
+    let slug = base2;
+    for (let i = 2; await fs.exists(themePath(slug)); i++) slug = `${base2}-${i}`;
+    return slug;
+  },
+  /**
+   * Make `slug` the active theme ('' for none). The first switch moves what
+   * user.css had before themes (a preset, your own rules, the mode) into a
+   * theme called "My look", so nothing is lost. Returns the previous user.css,
+   * for Undo.
+   */
+  async switch(slug) {
+    const before = await fs.read("/etc/user.css").catch(() => "");
+    if (slug && !await fs.exists(themePath(slug))) throw new SysError({ status: 404, statusText: "Not Found" }, `no theme ${themePath(slug)}`);
+    let css = before;
+    if (!activeTheme(before)) {
+      const legacy = splitLegacy(before);
+      if (legacy.css || legacy.mode !== "dark" || legacy.accent) {
+        const mine = await themes.freeSlug("My look");
+        await fs.write(themePath(mine), makeTheme("My look", legacy.css, legacy), { parents: true });
+      }
+      css = legacy.user;
+    }
+    const next = setActiveTheme(css, slug);
+    if (next !== before) await fs.write("/etc/user.css", next);
+    return before;
+  }
+};
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
@@ -1009,8 +1213,12 @@ function applyTheme(appName) {
     link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
   };
   reload();
+  loadSnippets(document);
   on((m) => {
-    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+    if (m.type !== "fs-change" || m.machine !== machine) return;
+    const kind = lookChange(m);
+    if (kind === "theme") reload();
+    if (kind === "snippets") loadSnippets(document);
   });
   on((m) => {
     if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
@@ -1140,7 +1348,24 @@ async function zip(files2) {
   end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
 }
+var userKeys = {};
+var loadKeys = () => fs.list("/etc").then((l) => l.some((e) => e.name === "shortcuts.json") ? fs.read(SHORTCUTS_FILE) : "{}").then((t) => {
+  userKeys = parseShortcuts(t);
+}, () => {
+  userKeys = {};
+});
+loadKeys();
+on((m) => {
+  if (m.type === "fs-change" && m.machine === machine && [m.path, m.to].includes(SHORTCUTS_FILE)) loadKeys();
+});
 function hotkeyName(e) {
+  return keyAction(comboName(e), builtinHotkey(e));
+}
+function keyAction(combo, builtin) {
+  if (combo && userKeys[combo]) return userKeys[combo] === "none" ? null : userKeys[combo];
+  return builtin || null;
+}
+function builtinHotkey(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
   if (e.code === "Backquote") return e.shiftKey ? "cycle-back" : "cycle";
@@ -1149,7 +1374,12 @@ function hotkeyName(e) {
 function forwardHotkeys() {
   if (window.parent === window) return;
   document.addEventListener("keydown", (e) => {
-    const name = hotkeyName(e);
+    let name;
+    try {
+      name = window.parent.wors && window.parent.wors.keyAction ? window.parent.wors.keyAction(comboName(e), builtinHotkey(e)) : hotkeyName(e);
+    } catch {
+      name = hotkeyName(e);
+    }
     if (!name) return;
     try {
       if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
@@ -1457,7 +1687,11 @@ var WOrS = {
   toast,
   properties,
   kindOf,
-  confirm: confirmDialog
+  confirm: confirmDialog,
+  themes,
+  loadSnippets,
+  lookChange,
+  keyAction
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -1478,7 +1712,14 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
   if (loaders[b.dataset.tab]) loaders[b.dataset.tab]();
 }));
 var queue = Promise.resolve();
-var serial = (fn) => queue = queue.then(fn, fn);
+var pending = 0;
+var serial = (fn) => {
+  pending++;
+  const run2 = () => Promise.resolve().then(fn).finally(() => {
+    pending--;
+  });
+  return queue = queue.then(run2, run2);
+};
 function liveEditor(textarea, path, savedEl, after) {
   let timer = null;
   textarea.addEventListener("input", () => {
@@ -1531,7 +1772,6 @@ document.querySelectorAll("input[name=mode]").forEach((r) => r.addEventListener(
   --wapp-mode: ${r.value};`));
   $("kernelSaved").textContent = r.value === "shared" ? "Shared mode on. New app windows will share this kernel. Your apps are now 2.4 GB lighter and slightly sadder." : "Bundled mode on. Every app gets its own WOrS again, as nature intended.";
 }));
-var HEADER = "/* /etc/user.css: loaded into every part of WOrS. Edit freely. */\n";
 var PRESETS = {
   "Default": "",
   "WOrS 95": `:root {
@@ -1593,20 +1833,371 @@ body[data-app="terminal"] { --term-bg: #fffaf0; --term-fg: #3b1f5e; --term-promp
 .wors-window { backdrop-filter: blur(24px) saturate(1.4); }
 `
 };
-for (const [name, css] of Object.entries(PRESETS)) {
-  const b = document.createElement("button");
-  b.textContent = name;
-  b.addEventListener("click", async () => {
-    await editUserCss((now) => {
-      const kept = generatedBlocks(now);
-      return HEADER + (css ? `
-/* Preset: ${name} */
-${css}` : "") + (kept ? "\n" + kept : "");
-    });
-    $("userSaved").textContent = `Applied "${name}". Everything you can see just got restyled by one PUT request.`;
-  });
-  $("presets").append(b);
+async function seedThemes() {
+  if (await fs.exists(THEMES_DIR)) return;
+  await fs.mkdir(THEMES_DIR, { parents: true });
+  for (const [name, css] of Object.entries(PRESETS)) await fs.write(sdk_default.themes.path(slugOf2(name)), makeTheme(name, css));
 }
+var slugOf2 = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "snippet";
+var editing = null;
+var previewFrom = null;
+var say = (t) => {
+  $("themeSaved").textContent = t;
+};
+var undoToast = (msg, undo) => sdk_default.toast(msg, { title: "Settings", actions: [{ label: "Undo", action: undo }] });
+async function useTheme(slug, name) {
+  const before = await sdk_default.themes.switch(slug);
+  say(slug ? `Using "${name}". One PUT /fs/etc/user.css.` : "No theme: just /etc/user.css.");
+  undoToast(slug ? `Switched to the ${name} theme.` : "Switched off the theme.", () => fs.write("/etc/user.css", before));
+  loadThemes();
+}
+function themeRow({ slug, name, path, active, author }) {
+  const row = document.createElement("div");
+  row.className = "theme";
+  row.setAttribute("role", "listitem");
+  row.dataset.theme = slug;
+  row.setAttribute("aria-current", String(!!active));
+  const label = document.createElement("span");
+  label.className = "theme-name";
+  label.textContent = name;
+  if (active || author) {
+    const sm = document.createElement("small");
+    sm.textContent = [active && "in use", author && `by ${author}`].filter(Boolean).join(" \xB7 ");
+    label.append(sm);
+  }
+  row.append(label);
+  const btn = (text, fn) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.setAttribute("aria-label", `${text} ${name}`);
+    b.onclick = () => Promise.resolve(fn()).catch((e) => say(`${e.status || ""} ${e.message}`));
+    row.append(b);
+  };
+  if (!path) {
+    if (!active) btn("Use", () => useTheme("", name));
+    return row;
+  }
+  if (!active) btn("Use", () => useTheme(slug, name));
+  if (!active) btn("Preview", async () => {
+    if (previewFrom === null) previewFrom = await fs.read("/etc/user.css").catch(() => "");
+    await sdk_default.themes.switch(slug);
+    $("previewBar").hidden = false;
+    $("previewText").textContent = `Previewing ${name}. Everything you see is using it.`;
+    loadThemes();
+  });
+  btn("Edit", () => editTheme(slug, name));
+  btn("Duplicate", async () => {
+    const copy = `${name} copy`;
+    const to = await sdk_default.themes.freeSlug(copy);
+    const css = await fs.read(path);
+    await fs.write(sdk_default.themes.path(to), setThemeMeta(css, { ...themeMeta(css, slug), name: copy }));
+    say(`Made "${copy}".`);
+    await loadThemes();
+    editTheme(to, copy);
+  });
+  btn("Rename", async () => {
+    const next = await sdk_default.ask("New name for this theme:", name);
+    if (!next || next === name) return;
+    const to = await sdk_default.themes.freeSlug(next);
+    const css = await fs.read(path);
+    await fs.write(sdk_default.themes.path(to), setThemeMeta(css, { ...themeMeta(css, slug), name: next }));
+    if (active) await editUserCss((u) => setActiveTheme(u, to));
+    await fs.rm(path);
+    if (editing === path) editing = sdk_default.themes.path(to);
+    say(`Renamed to "${next}" (${sdk_default.themes.path(to)}).`);
+    loadThemes();
+  });
+  btn("Export", async () => {
+    const css = await fs.read(path);
+    const assets = `${THEMES_DIR}/${slug}`;
+    if (await fs.exists(assets)) {
+      const entries = [{ name: `${slug}.css`, blob: new Blob([css], { type: "text/css" }) }];
+      for (const f of await sdk_default.walk(assets)) entries.push({ name: f.path.slice(THEMES_DIR.length + 1), blob: await fs.readBlob(f.path) });
+      sdk_default.download(await sdk_default.zip(entries), `${slug}.zip`);
+    } else sdk_default.download(new Blob([css], { type: "text/css" }), `${slug}.css`);
+    say(`Exported ${name}.`);
+  });
+  btn("Delete", async () => {
+    const before = await fs.read("/etc/user.css").catch(() => "");
+    if (active) await sdk_default.themes.switch("");
+    const trashed = await sdk_default.trash(path);
+    if (editing === path) {
+      editing = null;
+      $("themeCss").value = "";
+    }
+    undoToast(`Moved the ${name} theme to the Trash.`, async () => {
+      await sdk_default.restoreFromTrash(trashed);
+      await fs.write("/etc/user.css", before);
+    });
+    say(`Moved ${path} to the Trash.`);
+    loadThemes();
+  });
+  return row;
+}
+async function loadThemes() {
+  await seedThemes();
+  const list = await sdk_default.themes.list();
+  const active = await sdk_default.themes.active();
+  const rows = [themeRow({ slug: "", name: "No theme (just /etc/user.css)", active: !active })];
+  for (const t of list) rows.push(themeRow({ ...t, active: t.slug === active }));
+  $("themeList").replaceChildren(...rows);
+  if (!editing && active) editTheme(active, (list.find((t) => t.slug === active) || {}).name || active);
+}
+async function editTheme(slug, name) {
+  editing = sdk_default.themes.path(slug);
+  $("themeEditTitle").textContent = `Edit ${name} (${editing})`;
+  $("themeCss").value = await fs.read(editing).catch(() => "");
+}
+var themeTimer = null;
+$("themeCss").addEventListener("input", () => {
+  clearTimeout(themeTimer);
+  const path = editing;
+  if (!path) return;
+  themeTimer = setTimeout(() => serial(async () => {
+    themeTimer = null;
+    await fs.write(path, $("themeCss").value);
+    say(`Saved: PUT /fs${path} at ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`);
+  }), 350);
+});
+$("keepPreview").onclick = () => {
+  previewFrom = null;
+  $("previewBar").hidden = true;
+  say("Kept.");
+  loadThemes();
+};
+$("endPreview").onclick = async () => {
+  if (previewFrom !== null) await fs.write("/etc/user.css", previewFrom);
+  previewFrom = null;
+  $("previewBar").hidden = true;
+  loadThemes();
+};
+$("newTheme").onclick = async () => {
+  const name = await sdk_default.ask("Name your theme:", "My theme");
+  if (!name) return;
+  const slug = await sdk_default.themes.freeSlug(name);
+  await fs.write(sdk_default.themes.path(slug), makeTheme(name, `/* ${name}: change anything. The Assistant's theming guide lists every --wors-* property. */
+:root {
+  --wors-accent: #ff4fb8;
+}
+`), { parents: true });
+  await loadThemes();
+  editTheme(slug, name);
+  say(`Made ${sdk_default.themes.path(slug)}. Press Use to switch to it.`);
+};
+$("importTheme").onclick = () => $("importInput").click();
+$("importInput").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  try {
+    let css;
+    let assets = [];
+    if (/\.zip$/i.test(f.name)) {
+      const entries = await sdk_default.unzip(f);
+      const main = entries.find((x) => /^[^/]+\.css$/.test(x.name));
+      if (!main) throw new Error("that zip has no theme .css at its top level");
+      css = await main.blob.text();
+      assets = entries.filter((x) => x !== main && x.name.includes("/") && !x.name.endsWith("/"));
+    } else css = await f.text();
+    const name = themeMeta(css, f.name.replace(/\.(css|zip)$/i, "")).name;
+    const slug = await sdk_default.themes.freeSlug(name);
+    const old = assets.length ? assets[0].name.split("/")[0] : "";
+    if (old && old !== slug) css = css.split(`${old}/`).join(`${slug}/`);
+    await fs.write(sdk_default.themes.path(slug), setThemeMeta(css, themeMeta(css, name)), { parents: true });
+    for (const a of assets) await fs.write(`${THEMES_DIR}/${slug}/${a.name.split("/").slice(1).join("/")}`, a.blob, { parents: true });
+    say(`Imported "${name}" as ${sdk_default.themes.path(slug)}${assets.length ? ` with ${assets.length} files` : ""}. Press Use to switch to it.`);
+    loadThemes();
+  } catch (err) {
+    say(`Import failed: ${err.message}`);
+  }
+};
+$("toThemes").onclick = (e) => {
+  e.preventDefault();
+  document.querySelector('nav button[data-tab="themes"]').click();
+};
+var SHELL_LABELS = {
+  bottom: "Bottom",
+  top: "Top",
+  "36px": "Small",
+  "46px": "Medium",
+  "56px": "Large",
+  list: "List",
+  grid: "Grid of icons",
+  "0px": "Square",
+  "6px": "Slightly rounded",
+  "10px": "Rounded",
+  "16px": "Very rounded",
+  none: "None",
+  right: "Right",
+  left: "Left",
+  "minimize maximize close": "Minimize, maximize, close",
+  "close minimize maximize": "Close, minimize, maximize",
+  close: "Close only",
+  show: "Show",
+  hide: "Hide"
+};
+for (const [key, { values, label }] of Object.entries(SHELL_VARS)) {
+  const row = document.createElement("div");
+  row.className = "setting";
+  row.innerHTML = "<span><b></b><small></small></span><select></select>";
+  row.querySelector("b").textContent = label;
+  row.querySelector("small").textContent = `--wors-${key}`;
+  const sel = row.querySelector("select");
+  sel.id = `shell-${key}`;
+  sel.setAttribute("aria-label", label);
+  for (const v of ["", ...values]) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = v ? SHELL_LABELS[v] || "Soft" : "Theme's choice";
+    sel.append(o);
+  }
+  sel.onchange = async () => {
+    const value = sel.value;
+    await editUserCss((css) => setShell(css, { ...readShell(css), [key]: value }));
+    $("shellSaved").textContent = `${label}: ${sel.value ? sel.selectedOptions[0].textContent : "the theme's choice"}. Saved in /etc/user.css.`;
+  };
+  $("shellCard").append(row);
+}
+function jsonEditor(textarea, path, parse2, format) {
+  let timer = null;
+  textarea.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => serial(async () => {
+      timer = null;
+      let text;
+      try {
+        text = format(textarea.value);
+      } catch (e) {
+        $("shellSaved").textContent = `Not saved yet: ${e.message}`;
+        return;
+      }
+      await fs.write(path, text, { parents: true });
+      $("shellSaved").textContent = `Saved: PUT /fs${path}`;
+    }), 500);
+  });
+  return async () => {
+    if (!timer) textarea.value = parse2(await fs.read(path).catch(() => ""));
+  };
+}
+var loadStartup = jsonEditor(
+  $("startup"),
+  STARTUP_FILE,
+  (t) => parseStartup(t).join("\n"),
+  (v) => JSON.stringify(v.split("\n").map((x) => x.trim()).filter(Boolean), null, 2) + "\n"
+);
+var loadShortcuts = jsonEditor($("shortcuts"), SHORTCUTS_FILE, (t) => t || "{\n}\n", (v) => {
+  JSON.parse(v || "{}");
+  return v;
+});
+var readScripts = async () => {
+  try {
+    return await fs.readJson(SCRIPTS_FILE) || {};
+  } catch {
+    return {};
+  }
+};
+async function loadSnippetList() {
+  const files2 = (await fs.list(SNIPPETS_DIR).catch(() => [])).filter((e) => e.type !== "dir").map((e) => snippetInfo(e.name)).filter(Boolean);
+  const approved = await readScripts();
+  const rows = [];
+  for (const sn of files2.sort((a, b) => a.name.localeCompare(b.name))) {
+    const path = `${SNIPPETS_DIR}/${sn.file}`;
+    const title = sn.kind === "css" ? `${sn.name}.css` : sn.file;
+    const row = document.createElement("div");
+    row.className = "snippet";
+    row.setAttribute("role", "listitem");
+    const label = document.createElement("span");
+    label.className = "theme-name";
+    label.textContent = title;
+    row.append(label);
+    let on2 = sn.on;
+    if (sn.kind === "js") {
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = "code";
+      row.append(tag);
+      on2 = !!approved[sn.file];
+      if (on2 && approved[sn.file] !== await sha256(await fs.read(path).catch(() => ""))) {
+        on2 = false;
+        label.textContent += " (changed since you turned it on, so it is off)";
+      }
+    }
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.textContent = "Edit";
+    edit.setAttribute("aria-label", `Edit ${title}`);
+    edit.onclick = () => sdk_default.run("notepad", { path });
+    const sw = document.createElement("input");
+    sw.type = "checkbox";
+    sw.className = "switch";
+    sw.checked = !!on2;
+    sw.setAttribute("aria-label", `${title} on`);
+    sw.onchange = () => serial(async () => {
+      if (sn.kind === "css") {
+        await fs.move(path, `${SNIPPETS_DIR}/${sn.name}.css${sw.checked ? "" : ".off"}`);
+      } else if (sw.checked) {
+        const text = await fs.read(path);
+        const ok = await sdk_default.confirm(`${sn.file} is JavaScript. Turned on, it runs in the WOrS shell now and every time you sign in, with full access to your files and apps. Only turn on code you wrote or trust.
+
+${text.length > 600 ? text.slice(0, 600) + "\u2026" : text}`, { title: "Run this code?", ok: "Turn on and run", danger: true });
+        if (!ok) {
+          sw.checked = false;
+          return;
+        }
+        const a = await readScripts();
+        a[sn.file] = await sha256(text);
+        await fs.write(SCRIPTS_FILE, JSON.stringify(a, null, 2) + "\n", { parents: true });
+      } else {
+        const a = await readScripts();
+        delete a[sn.file];
+        await fs.write(SCRIPTS_FILE, JSON.stringify(a, null, 2) + "\n", { parents: true });
+        $("shellSaved").textContent = `${sn.file} is off. Whatever it already did lasts until you sign in again.`;
+      }
+      loadSnippetList();
+    });
+    row.append(edit, sw);
+    rows.push(row);
+  }
+  if (!rows.length) {
+    const p = document.createElement("p");
+    p.textContent = "No snippets yet.";
+    rows.push(p);
+  }
+  $("snippetList").replaceChildren(...rows);
+}
+async function newSnippet(kind) {
+  const name = await sdk_default.ask(`Name the ${kind.toUpperCase()} snippet:`, kind === "css" ? "bigger-titles" : "hello");
+  if (!name) return;
+  const file = `${slugOf2(name)}.${kind}`;
+  const path = `${SNIPPETS_DIR}/${file}`;
+  if (!await fs.exists(path) && !await fs.exists(`${path}.off`)) {
+    await fs.write(path, kind === "css" ? "/* A CSS snippet: loads after /etc/user.css, everywhere. */\n.wors-titlebar { height: 40px; }\n" : `// A JS snippet. It runs in the WOrS shell when you sign in, once you turn it on in Settings.
+// \`document\` is the desktop and \`wors\` the window manager.
+wors.toast('Hello from ${path}');
+`, { parents: true });
+  }
+  await loadSnippetList();
+  sdk_default.run("notepad", { path });
+}
+$("newCssSnippet").onclick = () => newSnippet("css");
+$("newJsSnippet").onclick = () => newSnippet("js");
+async function loadShellTab() {
+  const mine = readShell(await fs.read("/etc/user.css").catch(() => ""));
+  for (const key of Object.keys(SHELL_VARS)) $(`shell-${key}`).value = mine[key] || "";
+  await Promise.all([loadStartup(), loadShortcuts(), loadSnippetList()]);
+}
+async function loadAsk() {
+  const level = readAsk(await fs.read("/etc/kernel.css").catch(() => ""));
+  document.querySelectorAll("input[name=ask]").forEach((r) => {
+    r.checked = r.value === level;
+  });
+}
+document.querySelectorAll("input[name=ask]").forEach((r) => r.addEventListener("change", async () => {
+  if (!ASK_LEVELS.includes(r.value)) return;
+  await setKernel("assistant-ask", r.value, "What the Assistant asks about before doing it: everything | destructive | nothing");
+  $("askSaved").textContent = { everything: "The Assistant will ask before every change.", destructive: "The Assistant will ask only before things that can't be undone.", nothing: "The Assistant will just do it. (JS snippets still ask.)" }[r.value];
+}));
 var WP_RE = /\/\* wors:wallpaper \*\/[\s\S]*?\/\* \/wors:wallpaper \*\/\n?/;
 $("wallpaper").onclick = () => $("wallpaperInput").click();
 $("wallpaperInput").onchange = async (e) => {
@@ -1709,6 +2300,16 @@ function editKernelCss(fn) {
   });
 }
 var setKernel = (name, value, comment) => editKernelCss((css) => setCssVar(css, name, value, comment));
+function editLook(fn) {
+  return serial(async () => {
+    const file = await sdk_default.themes.lookFile();
+    const css = await fs.read(file).catch(() => "");
+    const next = fn(css);
+    if (next !== css) await fs.write(file, next);
+    if (file === editing) $("themeCss").value = next;
+    return next;
+  });
+}
 var pressed = (group, attr, value) => group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset[attr] === value)));
 for (const [name, color] of ACCENTS) {
   const b = document.createElement("button");
@@ -1720,13 +2321,13 @@ for (const [name, color] of ACCENTS) {
   b.style.background = color;
   b.addEventListener("click", async () => {
     const accent = color === ACCENTS[0][1] ? "" : color;
-    await editUserCss((css) => setTheme(css, { ...readTheme(css), accent }));
+    await editLook((css) => setTheme(css, { ...readTheme(css), accent }));
     loadLook();
   });
   $("accents").append(b);
 }
 $("modeSeg").querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
-  await editUserCss((css) => setTheme(css, { ...readTheme(css), mode: b.dataset.mode }));
+  await editLook((css) => setTheme(css, { ...readTheme(css), mode: b.dataset.mode }));
   loadLook();
 }));
 for (const [v, label] of TEXT_SIZES) {
@@ -1735,13 +2336,14 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $("textSize").append(o);
 }
-var saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$("textSize").value, contrast: $("contrast").checked, motion: $("motion").checked }));
-$("textSize").onchange = saveA11y;
-$("contrast").onchange = saveA11y;
-$("motion").onchange = saveA11y;
+var saveA11y = (change) => editUserCss((css) => setA11y(css, { ...readA11y(css), ...change }));
+$("textSize").onchange = () => saveA11y({ scale: +$("textSize").value });
+$("contrast").onchange = () => saveA11y({ contrast: $("contrast").checked });
+$("motion").onchange = () => saveA11y({ motion: $("motion").checked });
 async function loadLook() {
   const css = await fs.read("/etc/user.css").catch(() => "");
-  const t = readTheme(css);
+  const t = readTheme(await fs.read(await sdk_default.themes.lookFile()).catch(() => ""));
+  $("modeNote").hidden = !activeTheme(css);
   pressed($("modeSeg"), "mode", t.mode);
   const accent = t.accent || ACCENTS[0][1];
   $("accents").querySelectorAll(".swatch").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.color.toLowerCase() === accent.toLowerCase())));
@@ -1839,17 +2441,24 @@ async function loadAbout() {
     dl.append(dt, dd);
   }
 }
-var loaders = { appearance: loadLook, accessibility: loadLook, datetime: loadTime, sound: loadSound, defaults: loadDefaults, about: loadAbout };
+var loaders = { themes: loadThemes, shell: loadShellTab, assistantPrefs: loadAsk, appearance: loadLook, accessibility: loadLook, datetime: loadTime, sound: loadSound, defaults: loadDefaults, about: loadAbout };
 loadUser();
 loadKernel().then(() => syncMode($("kernelCss").value));
 var startTab = document.querySelector(`nav button[data-tab="${sdk_default.args.tab}"]`) || document.querySelector('nav button[data-tab="appearance"]');
 startTab.click();
 sdk_default.on((m) => {
   if (m.type !== "fs-change" || m.machine !== sdk_default.machine) return;
+  if (pending) return;
   const paths = [m.path, m.to];
   if (paths.includes("/etc/user.css")) loadUser();
   if (paths.includes("/etc/kernel.css")) loadKernel().then(() => syncMode($("kernelCss").value));
-  if (paths.includes("/etc/user.css") || paths.includes("/etc/kernel.css")) {
+  const themesChanged = paths.some((p) => p && (p === THEMES_DIR || p.startsWith(THEMES_DIR + "/")));
+  if (themesChanged && editing && paths.includes(editing) && !themeTimer) fs.read(editing).then((t) => {
+    if ($("themeCss").value !== t) $("themeCss").value = t;
+  }, () => {
+  });
+  const shellChanged = paths.some((p) => p && (p.startsWith(SNIPPETS_DIR) || p === STARTUP_FILE || p === SHORTCUTS_FILE));
+  if (paths.includes("/etc/user.css") || paths.includes("/etc/kernel.css") || themesChanged || shellChanged) {
     const a = document.querySelector("nav button.active");
     if (a && loaders[a.dataset.tab]) loaders[a.dataset.tab]();
   }

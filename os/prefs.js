@@ -278,3 +278,189 @@ export function preferHandler(handlers, defaults, p) {
   const i = handlers.findIndex(([n]) => n === want);
   return i <= 0 ? handlers : [handlers[i], ...handlers.slice(0, i), ...handlers.slice(i + 1)];
 }
+
+/* ----------------------------------------------------------------- themes */
+
+/*
+ * Saved themes are files: /etc/themes/<slug>.css. The active one is an
+ * @import at the very top of /etc/user.css, between markers, so user.css
+ * (your own rules, accessibility, wallpaper) still loads after it and wins:
+ *
+ *   /* wors:active-theme *\/
+ *   @import url("themes/cyberpunk.css");
+ *   /* /wors:active-theme *\/
+ *
+ * A theme file starts with a comment naming it, and may hold its own
+ * wors:theme block (mode and accent), layout variables, icons and sounds.
+ */
+export const THEMES_DIR = '/etc/themes';
+export const SNIPPETS_DIR = '/etc/user.d';
+export const SCRIPTS_FILE = '/etc/user.d/scripts.json';
+export const SHORTCUTS_FILE = '/etc/shortcuts.json';
+export const STARTUP_FILE = '/etc/startup.json';
+
+/** "My Cyberpunk Theme!" -> "my-cyberpunk-theme". */
+export function themeSlug(name) {
+  return String(name || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'theme';
+}
+export const themePath = (slug) => `${THEMES_DIR}/${slug}.css`;
+
+const activeRe = /\/\* wors:active-theme \*\/\n?@import url\("themes\/([a-z0-9-]+)\.css"\);\n?\/\* \/wors:active-theme \*\/\n?/;
+
+/** The slug of the active theme in user.css, or '' for none. */
+export function activeTheme(userCss) {
+  const m = String(userCss || '').match(activeRe);
+  return m ? m[1] : '';
+}
+
+/** user.css with `slug` active (first thing in the file, as @import must be), or with no theme for ''. */
+export function setActiveTheme(userCss, slug) {
+  const t = String(userCss || '').replace(activeRe, '');
+  return slug ? `/* wors:active-theme */\n@import url("themes/${themeSlug(slug)}.css");\n/* /wors:active-theme */\n${t}` : t;
+}
+
+/** The name and other details from a theme's first comment: /* wors-theme {"name": "Cyberpunk"} *\/ */
+export function themeMeta(css, slug = '') {
+  const m = String(css || '').match(/^\s*\/\* wors-theme (\{.*?\}) \*\//);
+  let meta = {};
+  if (m) { try { meta = JSON.parse(m[1]); } catch { meta = {}; } }
+  return { ...meta, name: String(meta.name || slug || 'Untitled') };
+}
+
+/** A theme file's text with its details replaced (name, author, ...). */
+export function setThemeMeta(css, meta) {
+  const body = String(css || '').replace(/^\s*\/\* wors-theme \{.*?\} \*\/\n?/, '');
+  return `/* wors-theme ${JSON.stringify(meta)} */\n${body}`;
+}
+
+/** A new theme file: details, the CSS, then its mode and accent. */
+export function makeTheme(name, css = '', { mode = 'dark', accent = '' } = {}) {
+  return setTheme(setThemeMeta(`${css}`.replace(/\n?$/, '\n'), { name }), { mode, accent });
+}
+
+/**
+ * user.css before themes existed: its hand-written part (a preset, your own
+ * rules) and its mode, split out so they can become a theme. Leaves the
+ * accessibility and wallpaper blocks where they are.
+ */
+export function splitLegacy(userCss) {
+  let rest = String(userCss || '').replace(activeRe, '');
+  const theme = readTheme(rest);
+  const keep = ['a11y', 'wallpaper', 'shell'].map((t) => getBlock(rest, t)).filter(Boolean);
+  for (const t of ['theme', 'a11y', 'wallpaper', 'shell']) rest = setBlock(rest, t, '');
+  const own = rest.replace(/^\/\*[\s\S]*?\*\/\n*/, '').trim(); // the header comment isn't anybody's theme
+  return { css: own, mode: theme.mode, accent: theme.accent, user: `/* /etc/user.css: your own rules. They load after the theme, everywhere. */\n${keep.length ? '\n' + keep.join('') : ''}` };
+}
+
+/* --------------------------------------------------------- shell layout */
+
+/*
+ * The shell's layout is CSS too: custom properties that a theme or user.css
+ * sets and the window manager reads. Settings writes yours into a wors:shell
+ * block in user.css, so they win over the theme's.
+ */
+export const SHELL_VARS = {
+  'taskbar-position': { values: ['bottom', 'top'], label: 'Taskbar position' },
+  'taskbar-height': { values: ['36px', '46px', '56px'], label: 'Taskbar size' },
+  'start-style': { values: ['list', 'grid'], label: 'Start menu style' },
+  'window-radius': { values: ['0px', '6px', '10px', '16px'], label: 'Window corners' },
+  'window-shadow': { values: ['none', '0 18px 50px rgba(0, 0, 0, .45), 0 2px 8px rgba(0, 0, 0, .3)'], label: 'Window shadows' },
+  'title-buttons': { values: ['minimize maximize close', 'close minimize maximize', 'close'], label: 'Title bar buttons' },
+  'title-buttons-side': { values: ['right', 'left'], label: 'Title bar buttons side' },
+  'desktop-icons': { values: ['show', 'hide'], label: 'Desktop icons' },
+};
+
+export function readShell(css) {
+  const b = getBlock(css, 'shell') || '';
+  const out = {};
+  for (const k of Object.keys(SHELL_VARS)) { const v = getCssVar(b, `wors-${k}`); if (v) out[k] = v; }
+  return out;
+}
+/** user.css with these layout settings (missing or '' ones follow the theme). */
+export function setShell(css, settings) {
+  const lines = Object.entries(settings).filter(([k, v]) => SHELL_VARS[k] && v).map(([k, v]) => `  --wors-${k}: ${v};`);
+  return setBlock(css, 'shell', lines.length ? `:root {\n${lines.join('\n')}\n}` : '', { before: ['a11y', 'wallpaper'] });
+}
+
+/** Title-bar buttons in order, from "--wors-title-buttons": known names only, each once. */
+export function titleButtons(value) {
+  const known = ['minimize', 'maximize', 'close'];
+  const list = String(value || '').replace(/["']/g, '').split(/[\s,]+/).filter((b) => known.includes(b));
+  const out = [...new Set(list)];
+  return out.length ? out : ['minimize', 'maximize', 'close'];
+}
+
+/** An icon or sound from a custom property: a WOrS path ("/home/user/x.png"), "none", or text (an emoji). */
+export function assetValue(value) {
+  const v = String(value || '').trim().replace(/^["']|["']$/g, '');
+  if (!v) return null;
+  if (v === 'none') return { none: true };
+  if (v.startsWith('/')) return { path: v };
+  return { text: v };
+}
+
+/* ------------------------------------------------------------- shortcuts */
+
+/** "Alt+T", "Ctrl+Alt+K", "Ctrl+Space" for a keydown event (code-based, so layouts agree). */
+export function comboName(e) {
+  const code = e.code || '';
+  let key = code.startsWith('Key') ? code.slice(3) : code.startsWith('Digit') ? code.slice(5)
+    : { Space: 'Space', Backquote: '`', Slash: '/', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Enter: 'Enter', Escape: 'Esc', Backspace: 'Backspace', Delete: 'Delete', Tab: 'Tab' }[code]
+    || (/^F\d+$/.test(code) ? code : '');
+  if (!key) return '';
+  const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta'].filter(Boolean);
+  return [...mods, key].join('+');
+}
+
+/** "alt + t" -> "Alt+T", so /etc/shortcuts.json is forgiving about how keys are written. */
+export function normalizeCombo(s) {
+  const parts = String(s).split('+').map((p) => p.trim()).filter(Boolean);
+  const order = ['Ctrl', 'Alt', 'Shift', 'Meta'];
+  const mods = [];
+  let key = '';
+  for (const p of parts) {
+    const c = p[0].toUpperCase() + p.slice(1).toLowerCase();
+    const m = { Control: 'Ctrl', Option: 'Alt', Cmd: 'Meta', Win: 'Meta', Super: 'Meta' }[c] || c;
+    if (order.includes(m)) mods.push(m);
+    else key = p.length === 1 ? p.toUpperCase() : ({ up: 'Up', down: 'Down', left: 'Left', right: 'Right', escape: 'Esc', esc: 'Esc', space: 'Space' }[p.toLowerCase()] || c);
+  }
+  return [...order.filter((m) => mods.includes(m)), key].join('+');
+}
+
+/**
+ * /etc/shortcuts.json, parsed: { "Alt+B": "run browser", "Alt+T": "none" }.
+ * Actions: a built-in name (terminal, files, lock, ...), "run <app>",
+ * "open <path or URL>", or "none" to turn a built-in shortcut off.
+ */
+export function parseShortcuts(text) {
+  let j = {};
+  try { j = JSON.parse(text || '{}'); } catch { return {}; }
+  const out = {};
+  if (j && typeof j === 'object' && !Array.isArray(j)) for (const [k, v] of Object.entries(j)) if (typeof v === 'string') out[normalizeCombo(k)] = v.trim();
+  return out;
+}
+
+/** /etc/startup.json: ["clock", "/home/user/todo.txt"]: apps by name, or files and URLs to open. */
+export function parseStartup(text) {
+  try { const j = JSON.parse(text || '[]'); return Array.isArray(j) ? j.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 12) : []; } catch { return []; }
+}
+
+/* ------------------------------------------------------- user.d snippets */
+
+/** A file in /etc/user.d: { name, kind: 'css' | 'js', on }. CSS is on as *.css, off as *.css.off. */
+export function snippetInfo(file) {
+  const m = String(file).match(/^(.+)\.(css|js)(\.off)?$/);
+  if (!m) return null;
+  return { name: m[1], kind: m[2], on: m[2] === 'css' ? !m[3] : null, file };
+}
+
+/** SHA-256 of some text, hex. A JS snippet runs only while its hash matches the one you approved. */
+export async function sha256(text, subtle = globalThis.crypto && globalThis.crypto.subtle) {
+  const buf = await subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/* ------------------------------------------------------------ the Assistant */
+
+export const ASK_LEVELS = ['everything', 'destructive', 'nothing'];
+export const readAsk = (kernelCss) => { const v = getCssVar(kernelCss, 'assistant-ask', 'destructive'); return ASK_LEVELS.includes(v) ? v : 'destructive'; };

@@ -43,7 +43,7 @@ QuickJS → WebAssembly → the browser.
 | Processes | **iframes.** Every process is also a DOM element (`div.process`). |
 | Scheduler | **CSS.** `.process[data-name="Calculator"] { display: none; }` in `/etc/kernel.css` really suspends Calculator, and `z-index` is process priority. |
 | Kernel config | **CSS custom properties** in `/etc/kernel.css`: `--scheduler-quantum`, `--clock-poll-interval`, `--max-processes`, `--wapp-mode`. |
-| Theming | **Everything** is a DOM element with a class, from the boot screen through the login, windows, taskbar and terminal to the kernel panic. `/etc/user.css` is injected into all of it, and changes apply live when you save. |
+| Theming | **Everything** is a DOM element with a class, from the boot screen through the login, windows, taskbar and terminal to the kernel panic. `/etc/user.css` is injected into all of it, and changes apply live when you save. Saved themes live in `/etc/themes/` (switch, duplicate, export and import them in Settings, or ask the Assistant for one), and the taskbar, title-bar buttons, icons, sounds, shortcuts and startup apps are files too. See [docs/customizing.md](docs/customizing.md). |
 | Login | **OAuth 2.0.** Logging into your own computer is "Sign in with WOrS", complete with a consent screen asking for access to your soul. |
 | The clock | Polls `GET /sys/time` every second. Time is an API now. |
 | Swap | 4 KB of cookies. |
@@ -152,7 +152,7 @@ Its tools are WOrS syscalls, and every result it gets back starts with the HTTP 
 | `syscall` | Any method, any path | Anything but `GET`/`HEAD`, and anything with `X-WOrS-Sudo` |
 | `power` | Shut down or reboot | Always |
 
-Confirmation cards show the exact requests that will be sent, with Deny focused. If you deny, the model gets `403 Forbidden`. Other errors are status codes too: a bad key is the API's `401`, a refusal is `451 Unavailable For Legal Reasons`, and an agent that goes round in circles stops with `508 Loop Detected`. Like everything else, it restyles from `/etc/user.css` (every class starts with `assistant-`). Conversations live only in the window; New chat forgets them.
+Changes it can undo (files, themes, settings) just happen, with an Undo button under the reply; Settings > Assistant decides what else it asks first (everything, destructive actions only, or nothing). Confirmation cards show the exact requests that will be sent, with Deny focused. If you deny, the model gets `403 Forbidden`. Other errors are status codes too: a bad key is the API's `401`, a refusal is `451 Unavailable For Legal Reasons`, and an agent that goes round in circles stops with `508 Loop Detected`. Like everything else, it restyles from `/etc/user.css` (every class starts with `assistant-`). Conversations live only in the window; New chat forgets them.
 
 ## WOrS, the desktop app
 
