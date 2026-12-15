@@ -6,7 +6,7 @@ This file is the contract between the network and the kernel. The kernel owns it
 
 ```sh
 zig test metal/net/device.zig     # the driver, against a fake card
-node --test metal/net/test/       # the stack, over a fake kernel loop
+node --test metal/net/test/net.test.mjs       # the stack, over a fake kernel loop
 ```
 
 ## The kernel's side

@@ -1,4 +1,4 @@
-// node --test metal/net/test/
+// node --test metal/net/test/net.test.mjs
 //
 // The stack's unit tests: real frames over a simulated link, with a fake
 // clock, so timeouts and retransmissions run in milliseconds.
