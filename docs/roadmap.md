@@ -32,8 +32,8 @@ An operating system does two jobs. It gives programs a platform (processes, file
 
 ### Bare metal (the product)
 
-- **Nothing persists.** The image is live-only: your files live in RAM and are gone at power-off. There's no install-to-disk. *In progress: persistence on the USB stick and an install option.*
-- **No way to get online without a cable.** NetworkManager and Wi-Fi firmware are in the image, but WOrS has no Wi-Fi settings. *In progress: Wi-Fi through the host API.*
+- **Files only persist if you ask.** The image is live: your files start out in RAM. Settings > Storage can keep them in the free space on the USB stick (live-boot persistence), or on another disk it erases. There's no install-to-disk yet.
+- **Wi-Fi is basic.** Settings > Network joins WPA-Personal and open networks through the host API (NetworkManager underneath). There's no enterprise Wi-Fi, hidden networks or VPN yet.
 - **No hardware settings.** No display resolution or scaling, no choice of sound device, no Bluetooth, no printers, no battery or brightness on laptops, no keyboard layout.
 - **Hardware support is whatever Debian's kernel and firmware packages cover.** It's tested in QEMU on every build, and on real hardware by hand.
 - **The host API is informal.** `wors-host.py` exposes a handful of `/_host` endpoints. They work, but there's no written contract a future host has to meet.
@@ -61,7 +61,7 @@ Still Debian underneath, but you could use it as your computer.
 
 - Persistence and install-to-disk.
 - Network, display, sound, power and keyboard settings inside WOrS.
-- Every one of these goes through `wors-host`'s `/_host` API, never through anything else. That API is written down as the contract between WOrS and whatever it runs on (`docs/host-api.md`), so later stages can replace the host without touching WOrS.
+- Every one of these goes through `wors-host`'s `/_host` API, never through anything else. That API is written down as the contract between WOrS and whatever it runs on ([`docs/host-api.md`](host-api.md)), so later stages can replace the host without touching WOrS.
 
 ### Stage 2: shrink Linux to a driver layer
 

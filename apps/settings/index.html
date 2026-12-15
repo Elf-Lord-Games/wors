@@ -43,6 +43,19 @@
     label.opt { display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid var(--wors-border); border-radius: 8px; cursor: pointer; flex: 1; min-width: 200px; }
     label.opt small { display: block; color: var(--wors-muted); }
     .saved { font-size: 12px; color: var(--wors-ok); }
+    /* Network and "This computer" storage: only on bare metal (host.js). */
+    .card { border: 1px solid var(--wors-border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .card[hidden] { display: none; }
+    .card h3, h3.grow { margin: 0; font-size: 14px; }
+    .grow { flex: 1; min-width: 180px; }
+    .nets { display: flex; flex-direction: column; gap: 4px; }
+    .net { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--wors-border); border-radius: 8px; }
+    .net.active { border-color: var(--wors-accent); }
+    .net-name { flex: 1; min-width: 120px; font-weight: 600; overflow-wrap: anywhere; }
+    .net small { color: var(--wors-muted); font-weight: 400; }
+    .net-join { display: flex; gap: 6px; flex-basis: 100%; }
+    .net-join input { flex: 1; min-width: 0; }
+    .error { color: var(--wors-danger, #e5484d); font-size: 13px; }
     /* Phone width: the sidebar becomes a row of tabs along the top. */
     @media (max-width: 600px) {
       .layout { flex-direction: column; }
@@ -62,6 +75,7 @@
       <button data-tab="sound">🔔 Sound &amp; notifications</button>
       <button data-tab="defaults">↪️ Default apps</button>
       <button data-tab="kernel">🧠 Kernel</button>
+      <button data-tab="network" hidden>📶 Network</button>
       <button data-tab="storage">💾 Storage</button>
       <button data-tab="updates">⬆️ Updates</button>
       <button data-tab="about">ℹ️ About this system</button>
@@ -150,8 +164,21 @@
       <div class="row"><span id="kernelSaved" class="saved"></span></div>
     </section>
 
+    <section id="network">
+      <h2>Network</h2>
+      <p>This computer's network, through <code>GET /_host/network</code>. Wi-Fi networks you join are saved, and come back after a reboot when your files do (Storage).</p>
+      <div id="netStatus" class="card" aria-live="polite">Checking…</div>
+      <div class="row">
+        <h3 class="grow">Wi-Fi networks</h3>
+        <button id="netRescan">Scan again</button>
+      </div>
+      <div id="netError" class="error" hidden></div>
+      <div id="netList" class="nets"></div>
+    </section>
+
     <section id="storage">
       <h2>Storage</h2>
+      <div id="hostStorage" class="card" hidden aria-live="polite"></div>
       <p>Your whole disk is one IndexedDB database. These numbers are real.</p>
       <div id="storageInfo" class="mono"></div>
       <div class="row">

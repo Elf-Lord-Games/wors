@@ -175,7 +175,7 @@ WOrS is served from `http://127.0.0.1:9677` (9677 is WORS on a phone keypad). Th
 
 ## Booting it for real
 
-WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), a couple of hundred lines of Python that serves WOrS on `127.0.0.1`, lets the Shut down and Reboot buttons actually power off the machine, and installs updates. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
+WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), a few hundred lines of Python that serves WOrS on `127.0.0.1`, lets the Shut down and Reboot buttons actually power off the machine, installs updates, joins Wi-Fi networks and sets up somewhere to keep your files. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
 
 Download `wors.iso` from the [releases](../../releases) or the latest [Bootable ISO](../../actions/workflows/iso.yml) run, then boot it in a VM, or write it to a USB stick (with Etcher, Rufus in DD mode, or `dd`). CI also boots every build in QEMU and uploads screenshots.
 
@@ -186,14 +186,24 @@ docker run --rm --privileged -v "$PWD:/src" -w /src debian:bookworm bash boot/bu
 # -> out/wors.iso
 ```
 
-It's a live image, so your WOrS filesystem lives in RAM and is gone when you power off. Use Settings > Storage > Back up to save a .zip to a USB stick first. (Ironically, the web-only version is the one that keeps your files.)
+It's a live image, so at first your WOrS filesystem lives in RAM and is gone when you power off. (Ironically, the web-only version is the one that keeps your files.) WOrS says so when it starts, with a **507 Insufficient Storage** notice. To keep your files:
+
+1. Write `wors.iso` to a USB stick bigger than the ISO, and boot from it.
+2. Open **Settings > Storage**. Under *This computer*, **Keep my files on this stick** uses the empty space after WOrS on the stick, and confirms first. Nothing already on the stick changes. (It can also erase another disk to keep files on, after you type that disk's name.)
+3. Reboot. From then on, your files, settings, installed WOrS updates and Wi-Fi networks survive reboots. Files from the RAM session aren't copied over, so back them up first (Settings > Storage > Back up).
+
+Under the hood that's Debian live-boot's `persistence`: a partition labelled `persistence` with a `persistence.conf`. [docs/host-api.md](docs/host-api.md) has the details.
+
+**Wi-Fi**: Settings > Network lists networks and joins them, and the tray (or the phone status bar) shows wired, Wi-Fi or offline. Click it for Settings > Network.
+
+Everything WOrS asks of the machine goes through `wors-host`'s small HTTP API, `_host/*`. [docs/host-api.md](docs/host-api.md) is the contract another host (one that isn't Linux, one day) would implement.
 
 ## Updates
 
 WOrS updates itself from [GitHub releases](../../releases). The kernel checks with `GET sys/update`, which answers **426 Upgrade Required** when there's a newer release and 200 when you're current. `POST sys/update` (with sudo) installs it:
 
 - **WOrS Lite** (in a browser) always runs whatever the website serves, so installing just asks the browser for the newest kernel. Reboot to use it.
-- **Bare metal**: `wors-host` downloads the release, unpacks it into `/var/lib/wors`, and serves it from there after a reboot. `POST _host/rollback` goes back to the version the image shipped with. On the live USB, `/var/lib` lives in RAM, so an update lasts until you power off.
+- **Bare metal**: `wors-host` downloads the release, unpacks it into `/var/lib/wors`, and serves it from there after a reboot. `POST _host/rollback` goes back to the version the image shipped with. On the live USB, `/var/lib` lives in RAM, so an update lasts until you power off, unless your files are kept (Settings > Storage), which keeps updates too.
 
 Use Settings > Updates or `update` / `update install` in the Terminal. Automatic updates are configured in CSS, obviously: `--auto-update: notify | install | off` in `/etc/kernel.css` (default `notify`).
 
