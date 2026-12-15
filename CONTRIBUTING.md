@@ -39,7 +39,7 @@ python -m http.server 8000
 
 Then open http://localhost:8000. To start from a clean machine, use Settings > Storage > Factory reset, or clear the site's data.
 
-For source changes, install Node.js 22+, run `npm ci`, and regenerate the bundles with `npm run build`. Commit the generated assets with the source. Run `npm test` and `npm run test:browser`; the README describes browser setup.
+For source changes, install Node.js 22+, run `npm ci`, and regenerate the bundles with `npm run build`. Commit the generated assets with the source. Run `npm test` and `npm run test:browser`; the README describes browser setup. On CI a failed browser test is retried once, and one that passes on the retry is reported as flaky: fix it rather than relying on the retry.
 
 The kernel source is `os/kernel.js`; `sw.js` is its generated service-worker host. If you change the kernel, bump `KERNEL_VERSION` and run `npm run build`. The build fingerprints the inner kernel in the host loader so existing installs pick up the change.
 
