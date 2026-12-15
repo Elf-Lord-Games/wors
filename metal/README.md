@@ -27,12 +27,13 @@ checks its final contents. Logs and screenshots are saved in the output
 directory. Use `--ovmf-code` and `--ovmf-vars` for firmware outside the default
 Ubuntu paths.
 
-The QuickJS-NG host test exercises evaluation, exceptions, and cleanup using
-the same heap code as the kernel. A second image embeds the statically linked
-engine and evaluates JavaScript in the guest, including a regular expression
-and a check against the kernel's UTC clock. The guest has no Linux syscall
-handler and runs a trusted bootstrap script. The WOrS JS host and browser
-engine are later milestones.
+The QuickJS-NG host test exercises evaluation, relative ES module imports,
+promise jobs, exceptions, and cleanup using the kernel heap. A second image
+embeds the statically linked engine. The guest imports a module with top-level
+`await`, checks a regular expression and the kernel's UTC clock, and verifies
+the module's result. The guest runs a trusted bootstrap script and has no Linux
+syscall handler. The persistent JavaScript host and browser engine are later
+milestones.
 
 ```sh
 git clone --depth 1 --branch v0.18.0 https://github.com/quickjs-ng/quickjs .cache/metal/quickjs-ng

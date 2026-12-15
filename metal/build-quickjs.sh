@@ -16,8 +16,10 @@ objects=()
 # Use a separate Zig cache so the only libc archives belong to this target.
 # The executable seeds the archives; neither it nor its startup code is shipped.
 (
-    export ZIG_GLOBAL_CACHE_DIR="$PWD/$out/zig-global"
-    export ZIG_LOCAL_CACHE_DIR="$PWD/$out/zig-local"
+    cache_key=$(zig env | sha256sum)
+    cache_key=${cache_key%% *}
+    export ZIG_GLOBAL_CACHE_DIR="$PWD/$out/zig-global-$cache_key"
+    export ZIG_LOCAL_CACHE_DIR="$PWD/$out/zig-local-$cache_key"
     printf '%s\n' 'int main(void) { return 0; }' |
         zig cc "${base_flags[@]}" -static -x c - -o "$out/seed"
 

@@ -15,7 +15,7 @@ const Hooks = extern struct {
     utc_millis: *const fn () callconv(javascript.sysv) u64,
     monotonic_millis: *const fn () callconv(javascript.sysv) u64,
 };
-const Entry = *const fn (*const Hooks, [*:0]const u8, usize, *i32, [*]u8, usize) callconv(javascript.sysv) c_int;
+const Entry = *const fn (*const Hooks, [*:0]const u8, usize, *const javascript.Modules, *i32, [*]u8, usize) callconv(javascript.sysv) c_int;
 var runtime_clock: clock.Clock = undefined;
 
 fn get(comptime T: type, bytes: []const u8, offset: usize) T {
@@ -86,7 +86,9 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
         .utc_millis = &utcMillis,
         .monotonic_millis = &monotonicMillis,
     };
-    const source = "Date.now() > 1700000000000 && /^wors$/.test('wors') ? [2,3,7].reduce((a,b) => a*b, 1) : -1";
+    const sources = [_]javascript.Module{javascript.Module.make("calculation.js", "export const result = await Promise.resolve([2,3,7].reduce((a,b) => a*b, 1));")};
+    const modules: javascript.Modules = .{ .entries = &sources, .count = sources.len };
+    const source = "import {result} from './calculation.js'; export default Date.now() > 1700000000000 && /^wors$/.test('wors') ? result : -1;";
     var result: i32 = 0;
     var diagnostic: [160]u8 = @splat(0);
 
@@ -101,7 +103,7 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
         \\andl $-2, %%eax
         \\wrmsr
         ::: .{ .rax = true, .rcx = true, .rdx = true, .memory = true });
-    const status = entry(&hooks, source, source.len, &result, &diagnostic, diagnostic.len);
+    const status = entry(&hooks, source, source.len, &modules, &result, &diagnostic, diagnostic.len);
     asm volatile ("sti" ::: .{ .memory = true });
     if (status != 0 or result != 42) {
         log("WORS_METAL: QuickJS diagnostic: ");
@@ -109,7 +111,7 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
         log("\r\n");
         return error.QuickJsBootstrapFailed;
     }
-    log("WORS_METAL: QuickJS evaluated JavaScript\r\n");
+    log("WORS_METAL: QuickJS evaluated ES modules and promise jobs\r\n");
 }
 
 pub fn main() void {

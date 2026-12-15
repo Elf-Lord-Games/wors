@@ -54,12 +54,24 @@ fn Callbacks(comptime abi: std.builtin.CallingConvention) type {
     };
 }
 
-extern fn wors_quickjs_eval(*const Native.Functions, *anyopaque, [*:0]const u8, usize, *i32, [*]u8, usize) c_int;
+pub const Module = extern struct {
+    name: [*:0]const u8,
+    source: [*:0]const u8,
+    length: usize,
 
-pub fn evaluate(heap: *Heap, script: [:0]const u8, diagnostic: []u8) error{ OutOfMemory, JavaScriptException, InvalidResult }!i32 {
+    pub fn make(name: [:0]const u8, source: [:0]const u8) Module {
+        return .{ .name = name.ptr, .source = source.ptr, .length = source.len };
+    }
+};
+
+pub const Modules = extern struct { entries: [*]const Module, count: usize };
+
+extern fn wors_quickjs_eval(*const Native.Functions, *anyopaque, [*:0]const u8, usize, ?*const Modules, *i32, [*]u8, usize) c_int;
+
+pub fn evaluate(heap: *Heap, script: [:0]const u8, modules: ?*const Modules, diagnostic: []u8) error{ OutOfMemory, JavaScriptException, InvalidResult }!i32 {
     var result: i32 = 0;
     if (diagnostic.len != 0) diagnostic[0] = 0;
-    return switch (wors_quickjs_eval(&Native.functions, heap, script.ptr, script.len, &result, diagnostic.ptr, diagnostic.len)) {
+    return switch (wors_quickjs_eval(&Native.functions, heap, script.ptr, script.len, modules, &result, diagnostic.ptr, diagnostic.len)) {
         0 => result,
         1 => error.OutOfMemory,
         2 => error.JavaScriptException,
@@ -72,12 +84,31 @@ test "QuickJS evaluates plain ES using the kernel heap and releases it after an 
     defer std.testing.allocator.free(backing);
     var heap = Heap.init(backing);
     var diagnostic: [128]u8 = undefined;
-    const result = evaluate(&heap, "[2, 3, 7].reduce((a, b) => a * b, 1)", &diagnostic) catch |err| {
+    const result = evaluate(&heap, "[2, 3, 7].reduce((a, b) => a * b, 1)", null, &diagnostic) catch |err| {
         std.debug.print("QuickJS: {s}\n", .{std.mem.sliceTo(&diagnostic, 0)});
         return err;
     };
     try std.testing.expectEqual(@as(i32, 42), result);
-    try std.testing.expectError(error.JavaScriptException, evaluate(&heap, "throw new Error('test')", &diagnostic));
+    try std.testing.expectError(error.JavaScriptException, evaluate(&heap, "throw new Error('test')", null, &diagnostic));
     try std.testing.expectEqualStrings("Error: test", std.mem.sliceTo(&diagnostic, 0));
+    try std.testing.expect(heap.allocate(backing.len - 16) != null);
+}
+
+test "QuickJS loads relative ES modules, drains jobs, and reports rejected or stalled bootstrap" {
+    const backing = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(16), 4 * 1024 * 1024);
+    defer std.testing.allocator.free(backing);
+    var heap = Heap.init(backing);
+    const sources = [_]Module{Module.make("math.js", "export const number = await Promise.resolve(42);")};
+    const modules: Modules = .{ .entries = &sources, .count = sources.len };
+    var diagnostic: [128]u8 = undefined;
+    const result = evaluate(&heap, "import {number} from './math.js'; export default number;", &modules, &diagnostic) catch |err| {
+        std.debug.print("QuickJS: {s}\n", .{std.mem.sliceTo(&diagnostic, 0)});
+        return err;
+    };
+    try std.testing.expectEqual(@as(i32, 42), result);
+    try std.testing.expectError(error.JavaScriptException, evaluate(&heap, "await Promise.reject(new Error('rejected'));", &modules, &diagnostic));
+    try std.testing.expectEqualStrings("Error: rejected", std.mem.sliceTo(&diagnostic, 0));
+    try std.testing.expectError(error.JavaScriptException, evaluate(&heap, "await new Promise(() => {});", &modules, &diagnostic));
+    try std.testing.expect(std.mem.indexOf(u8, std.mem.sliceTo(&diagnostic, 0), "waiting for a host event") != null);
     try std.testing.expect(heap.allocate(backing.len - 16) != null);
 }

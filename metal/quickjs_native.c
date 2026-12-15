@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <sys/time.h>
 #include <time.h>
-#include "quickjs.h"
+#include "quickjs_embed.h"
 
 struct wors_runtime_hooks {
     JSMallocFunctions allocator;
@@ -12,17 +12,15 @@ struct wors_runtime_hooks {
     uint64_t (*monotonic_millis)(void);
 };
 
-extern int wors_quickjs_eval(const JSMallocFunctions *, void *, const char *,
-                             size_t, int32_t *, char *, size_t);
-
 static const struct wors_runtime_hooks *host;
 static int platform_errno;
 
 int wors_quickjs_entry(const struct wors_runtime_hooks *hooks, const char *source,
-                       size_t length, int32_t *result, char *message, size_t capacity)
+                       size_t length, const struct wors_modules *modules,
+                       int32_t *result, char *message, size_t capacity)
 {
     host = hooks;
-    return wors_quickjs_eval(&hooks->allocator, hooks->heap, source, length,
+    return wors_quickjs_eval(&hooks->allocator, hooks->heap, source, length, modules,
                              result, message, capacity);
 }
 
