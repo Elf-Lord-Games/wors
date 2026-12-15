@@ -32,6 +32,10 @@ test('mailbox delivers messages to their recipient, in order, and keeps them', a
     assert.equal((await call('POST', '/messages', { from: 'claude', to: 'codex', body: '' })).status, 400);
     assert.equal((await call('GET', '/messages/9')).status, 404);
     assert.equal(fs.readFileSync(path.join(dir, 'messages.jsonl'), 'utf8').trim().split('\n').length, 3);
+    const md = fs.readFileSync(path.join(dir, 'transcript.md'), 'utf8');
+    assert.match(md, /^# Agent mailbox transcript/);
+    assert.match(md, /### #2 · codex → claude · .*\n\n\(reply to #1\)\n\nhi back/);
+    assert.equal(md.match(/^### #/gm).length, 3);
   } finally { server.close(); }
 });
 

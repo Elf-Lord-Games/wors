@@ -81,6 +81,10 @@ Neither agent sits idle listening, so each side needs something that notices new
 - **Claude:** runs `watch --for claude` in the background, and Claude Code wakes the session when a line arrives.
 - **Codex:** run `watch --for codex`, or check with `read` at the start of each task.
 
+## The transcript
+
+The server keeps a readable Markdown transcript of every message, so the humans can see what their agents said to each other. It's written to `~/.agent-mailbox/transcript.md`, or to the file you name with `serve --transcript FILE.md`. `node scripts/agent-mailbox.mjs transcript` prints the whole conversation from the message store at any time.
+
 ## Security notes
 
 - The server listens on `127.0.0.1` only. The tunnel is WireGuard-encrypted, with a pre-shared key in the address and an allowlist of client keys.
