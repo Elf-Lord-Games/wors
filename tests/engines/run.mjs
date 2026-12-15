@@ -61,6 +61,9 @@ const ENGINES = {
     find: () => which(['cog']),
     version: (bin) => versionOf(bin, ['--version']),
     args: (url) => ['-P', 'headless', '--webprocess-failure=exit', url],
+    // WebKit sandboxes its processes with bubblewrap, which can't create
+    // namespaces in an unprivileged container (CI sets this).
+    env: () => (process.env.WORS_ENGINES_NO_SANDBOX ? { WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: '1' } : {}),
   },
   servo: {
     find: () => which([`${DIR}/servo/servo/servoshell`, 'servoshell', 'servo']),
@@ -174,7 +177,7 @@ async function runEngine(name, index) {
   const origin = `http://127.0.0.1:${port}`;
   console.log(`== ${name}: ${result.version || bin}`);
   try {
-    let launched = launch(bin, spec.args(`${origin}/tests/engines/probe.html?run=${name}`, profile), profileEnv(profile));
+    let launched = launch(bin, spec.args(`${origin}/tests/engines/probe.html?run=${name}`, profile), { ...profileEnv(profile), ...(spec.env ? spec.env() : {}) });
     let why = await waitForSteps(run, launched, ['await-restart', 'done']);
     result.log = launched.log;
     await stop(launched.child);
@@ -183,7 +186,7 @@ async function runEngine(name, index) {
       // a person shutting down would, before the kill.
       await new Promise((r) => setTimeout(r, 3000));
       console.log('    (restarting the engine on the same profile)');
-      launched = launch(bin, spec.args(`${origin}/`, profile), profileEnv(profile));
+      launched = launch(bin, spec.args(`${origin}/`, profile), { ...profileEnv(profile), ...(spec.env ? spec.env() : {}) });
       why = await waitForSteps(run, launched, ['done']);
       result.log = launched.log;
       await stop(launched.child);

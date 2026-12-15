@@ -31,7 +31,7 @@ node tests/engines/run.mjs cog servo           # some of them
 node tests/engines/serve.mjs 8100              # by hand: open /tests/engines/probe.html
 ```
 
-**Where it runs.** The results below come from WSL 2 running Debian 13, on an x86-64 machine with 20 threads and 15 GB of RAM. The [Engine probe workflow](../.github/workflows/engines.yml) runs the same thing in a `debian:trixie` container. It is optional: it runs when `tests/engines/` changes or by hand, and it never blocks a merge. Chromium, WPE WebKit and Servo install in minutes, so CI always probes them. Ladybird has no binary releases. It builds from source, together with its own Qt and Rust toolchain, in two to three hours, so CI builds it only on request (Run workflow, then tick "ladybird").
+**Where it runs.** The results below come from WSL 2 running Debian 13, on an x86-64 machine with 20 threads and 15 GB of RAM. The [Engine probe workflow](../.github/workflows/engines.yml) runs the same thing in a `debian:trixie` container. It is optional: it runs when `tests/engines/` changes or by hand, and it never blocks a merge. It does fail, visibly, if Chromium (the baseline) fails, because then the probe itself is broken. The container can't create namespaces, so the engines run without their sandboxes there (`WORS_ENGINES_NO_SANDBOX=1`). Chromium, WPE WebKit and Servo install in minutes, so CI always probes them. Ladybird has no binary releases. It builds from source, together with its own Qt and Rust toolchain, in two to three hours, so CI builds it only on request (Run workflow, then tick "ladybird").
 
 **Versions.** `install.sh` pins every version; change it and this page together.
 
