@@ -296,8 +296,10 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $('textSize').append(o);
 }
-// Each control changes only its own setting, on top of what user.css says:
-// the other controls may not show the saved values yet while the page loads.
+// Each control saves only its own setting, with the value it had when it
+// changed (not when the queued write runs, when a reload may have reset it),
+// on top of what user.css says: the other controls may still show their
+// defaults while the page loads, or old values from a reload.
 const saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
 $('textSize').onchange = () => saveA11y('scale', +$('textSize').value);
 $('contrast').onchange = () => saveA11y('contrast', $('contrast').checked);
