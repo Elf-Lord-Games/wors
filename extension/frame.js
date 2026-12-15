@@ -24,7 +24,7 @@
     if (!WORS_ORIGIN.test(e.origin)) return;
     e.stopImmediatePropagation();
     if (m.worsUnchained === 'adopt' && typeof m.token === 'string') adopt(e.origin, m.token);
-    else if (parentOrigin === e.origin && m.token === token && m.worsUnchained === 'reload') location.reload();
+    else if (parentOrigin === e.origin && m.token === token) command(m);
   }, true);
 
   async function adopt(origin, t) {
@@ -51,7 +51,7 @@
     const key = JSON.stringify(page);
     if (key === last) return;
     last = key;
-    send({ worsUnchained: 'page', ...page });
+    send({ worsUnchained: 'page', ...page, caps: CAPS });
     if (page.url !== lastUrl) {
       lastUrl = page.url;
       chrome.runtime.sendMessage({ type: 'page', url: page.url }).catch(() => {});
@@ -67,7 +67,12 @@
     const link = (e) => e.target && e.target.closest && e.target.closest('a[href]');
     const onClick = (e) => {
       const a = link(e);
-      if (!a || a.hasAttribute('download') || !/^https?:/i.test(a.href)) return;
+      if (a && a.hasAttribute('download')) {
+        // The download is caught before the browser settles on a name, so remember the one the link asks for.
+        lastDownload = { url: a.href, name: a.getAttribute('download') || '', t: Date.now() };
+        return;
+      }
+      if (!a || !/^https?:/i.test(a.href)) return;
       const target = (a.getAttribute('target') || '').toLowerCase();
       const background = e.button === 1 || e.ctrlKey || e.metaKey;
       if (background || target === '_blank' || (target && !['_self', '_top', '_parent'].includes(target) && !findFrame(target))) {
@@ -83,16 +88,62 @@
     document.addEventListener('click', (e) => { if (e.button === 0) onClick(e); }, true);
     document.addEventListener('auxclick', (e) => { if (e.button === 1) onClick(e); }, true);
 
-    window.addEventListener('keydown', (e) => {
-      const wors = (e.altKey && !e.ctrlKey && !e.metaKey && /^(KeyQ|Backquote|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|KeyT|KeyE)$/.test(e.code))
-        || (e.ctrlKey && !e.altKey && e.code === 'Space')
-        || (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'KeyL')
-        || (e.key === 'F5' && !e.altKey);
-      if (!wors) return;
+    // Like a real browser: tab keys and WOrS hotkeys are never the page's;
+    // the rest (Ctrl+F, Ctrl+S, ...) are, if it handles them itself.
+    const pass = (e) => {
       e.preventDefault();
       e.stopPropagation();
       send({ worsUnchained: 'key', code: e.code, key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, metaKey: e.metaKey });
-    }, true);
+    };
+    window.addEventListener('keydown', (e) => { if (isReservedKey(e)) pass(e); }, true);
+    window.addEventListener('keydown', (e) => { if (!e.defaultPrevented && !isReservedKey(e) && isBrowserKey(e)) pass(e); });
+  }
+
+  /* What the Browser can ask this page to do, besides reload. It checks this
+     list, so an older copy of this script degrades to "not available". */
+  const CAPS = ['find', 'zoom', 'print'];
+  let lastDownload = null; // { url, name, t }: the last download link clicked
+
+  /** Keys that are always the WOrS Browser's or the window manager's: a page never gets them. */
+  function isReservedKey(e) {
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    return (e.altKey && !e.ctrlKey && !e.metaKey && /^(KeyQ|Backquote|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|KeyT|KeyE|KeyA)$/.test(e.code))
+      || (e.ctrlKey && !e.altKey && e.code === 'Space')
+      || (mod && !e.shiftKey && /^(KeyT|KeyW|KeyN|KeyL|Tab|PageUp|PageDown|Digit[1-9])$/.test(e.code))
+      || (mod && e.shiftKey && /^(KeyT|KeyN|Tab|PageUp|PageDown)$/.test(e.code));
+  }
+  /** Keys the Browser handles when the page doesn't. */
+  function isBrowserKey(e) {
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    return (e.altKey && !e.ctrlKey && !e.metaKey && /^(KeyD|Home)$/.test(e.code))
+      || (e.altKey && e.shiftKey && !e.ctrlKey && /^Arrow(Left|Right)$/.test(e.code))
+      || (mod && !e.shiftKey && /^(KeyF|KeyG|KeyD|KeyH|KeyJ|KeyR|KeyP|KeyS|Digit0|Equal|Minus|NumpadAdd|NumpadSubtract|Numpad0)$/.test(e.code))
+      || (mod && e.shiftKey && /^(KeyB|KeyO|KeyG|Equal|Delete)$/.test(e.code))
+      || (/^(F3|F5|F6|F11)$/.test(e.key) && !e.altKey && !e.ctrlKey);
+  }
+
+  /* Find in page: window.find() selects and scrolls to each match. */
+  let findAt = 0;
+  function find(q, backwards, fresh) {
+    const sel = window.getSelection();
+    if (!q) { if (sel) sel.removeAllRanges(); return { count: 0, index: 0 }; }
+    const text = String(document.body ? document.body.innerText : '').toLowerCase();
+    const needle = String(q).toLowerCase();
+    let count = 0;
+    for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) count++;
+    if (!count) { if (sel) sel.removeAllRanges(); findAt = 0; return { count: 0, index: 0 }; }
+    if (fresh) { if (sel) sel.removeAllRanges(); findAt = 0; }
+    window.find(String(q), false, !!backwards, true, false, false, false);
+    findAt = backwards ? (findAt <= 1 ? count : findAt - 1) : (findAt >= count ? 1 : findAt + 1);
+    return { count, index: findAt };
+  }
+
+  function command(m) {
+    if (m.worsUnchained === 'reload') location.reload();
+    else if (m.worsUnchained === 'find') send({ worsUnchained: 'find-result', ...find(m.q, m.backwards, m.fresh) });
+    else if (m.worsUnchained === 'zoom' && typeof m.zoom === 'number' && m.zoom > 0 && m.zoom <= 5) {
+      document.documentElement.style.zoom = m.zoom === 1 ? '' : String(m.zoom);
+    } else if (m.worsUnchained === 'print') window.print();
   }
 
   function findFrame(name) {
@@ -102,6 +153,9 @@
 
   chrome.runtime.onMessage.addListener((m) => {
     // The extension caught a download this page started.
-    if (m && m.type === 'download' && parentOrigin) send({ worsUnchained: 'download', jobId: m.jobId, url: m.url, filename: m.filename, mime: m.mime, size: m.size });
+    if (m && m.type === 'download' && parentOrigin) {
+      const asked = lastDownload && lastDownload.url === m.url && Date.now() - lastDownload.t < 15000 ? lastDownload.name : '';
+      send({ worsUnchained: 'download', jobId: m.jobId, url: m.url, filename: asked || m.filename, mime: m.mime, size: m.size });
+    }
   });
 })();
