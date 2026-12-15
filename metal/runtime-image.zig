@@ -19,11 +19,14 @@ const Hooks = extern struct {
 const Session = opaque {};
 const Api = extern struct {
     open: *const fn ([*:0]const u8, usize, *const javascript.Modules, *?*Session, [*]u8, usize) callconv(javascript.sysv) c_int,
-    call: *const fn (*Session, [*:0]const u8, i32, *i32, [*]u8, usize) callconv(javascript.sysv) c_int,
+    call: *const fn (*Session, [*:0]const u8, i64, *i32, [*]u8, usize) callconv(javascript.sysv) c_int,
     close: *const fn (*Session) callconv(javascript.sysv) void,
 };
 const Entry = *const fn (*const Hooks) callconv(javascript.sysv) *const Api;
-const sources = [_]javascript.Module{javascript.Module.make("calculation.js", "export const result = await Promise.resolve([2,3,7].reduce((a,b) => a*b, 1));")};
+const sources = [_]javascript.Module{
+    javascript.Module.make("calculation.js", "export const result = await Promise.resolve([2,3,7].reduce((a,b) => a*b, 1));"),
+    javascript.Module.make("runtime-timers.js", @embedFile("runtime-timers.js")),
+};
 const modules: javascript.Modules = .{ .entries = &sources, .count = sources.len };
 var runtime_clock: clock.Clock = undefined;
 var live: Live = undefined;
@@ -32,32 +35,34 @@ const Live = struct {
     api: *const Api,
     session: *Session,
     log: *const fn ([]const u8) void,
-    timer_calls: u8 = 0,
+    timers_fired: i32 = 0,
     input_calls: i32 = 0,
 
     fn dispatch(state: *anyopaque, event: events.Event) !void {
         const self: *Live = @ptrCast(@alignCast(state));
-        const export_name: [*:0]const u8, const value: i32, const expected: i32 = switch (event) {
-            .timer => blk: {
-                if (self.timer_calls == 2) return;
-                break :blk .{ "tick", 0, 42 + @as(i32, self.timer_calls) };
-            },
-            .space => |pressed| .{ "space", @intFromBool(pressed), 62 + self.input_calls + @intFromBool(pressed) },
+        const export_name: [*:0]const u8, const value: i64 = switch (event) {
+            .timer => |tick| .{ "tick", std.math.cast(i64, tick *| 10) orelse std.math.maxInt(i64) },
+            .space => |pressed| .{ "space", @intFromBool(pressed) },
         };
 
         var result: i32 = 0;
         var diagnostic: [160]u8 = @splat(0);
         asm volatile ("cli" ::: .{ .memory = true });
         const status = self.api.call(self.session, export_name, value, &result, &diagnostic, diagnostic.len);
-        const success = status == 0 and result == expected;
+        const matches = switch (event) {
+            .timer => result >= 42 + self.timers_fired and result <= @min(44, 43 + self.timers_fired),
+            .space => |pressed| result == 42 + 10 * self.timers_fired + self.input_calls + @as(i32, @intFromBool(pressed)),
+        };
+        const success = status == 0 and matches;
         if (!success) self.api.close(self.session);
         asm volatile ("sti" ::: .{ .memory = true });
         if (!success) return reportFailure(self.log, &diagnostic);
 
         switch (event) {
             .timer => {
-                self.timer_calls += 1;
-                if (self.timer_calls == 2) self.log("WORS_METAL: QuickJS retained ES module state across timer events\r\n");
+                const previous = self.timers_fired;
+                self.timers_fired = result - 42;
+                if (previous != 2 and self.timers_fired == 2) self.log("WORS_METAL: QuickJS timers survived separate kernel events\r\n");
             },
             .space => {
                 self.input_calls += 1;
@@ -144,15 +149,26 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
     };
     const source =
         \\import {result} from './calculation.js';
-        \\let calls = 0;
+        \\import {createTimers} from './runtime-timers.js';
+        \\let now = 0;
+        \\let fired = 0;
         \\let keyboardEvents = 0;
+        \\const timers = createTimers(() => now);
+        \\const canceled = timers.setTimeout(() => { fired = -100; }, 0);
+        \\timers.clearTimeout(canceled);
+        \\timers.setTimeout(() => {
+        \\    fired++;
+        \\    timers.setTimeout(() => { fired++; }, 10);
+        \\}, 10);
         \\export async function tick(value) {
+        \\    now = value;
+        \\    timers.runDue();
         \\    return Date.now() > 1700000000000 && /^wors$/.test('wors')
-        \\        ? await Promise.resolve(result + value + calls++)
+        \\        ? await Promise.resolve(result + fired)
         \\        : -1;
         \\}
         \\export async function space(pressed) {
-        \\    return await Promise.resolve(result + 10 * calls + keyboardEvents++ + pressed);
+        \\    return await Promise.resolve(result + 10 * fired + keyboardEvents++ + pressed);
         \\}
     ;
     var diagnostic: [160]u8 = @splat(0);

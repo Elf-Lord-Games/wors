@@ -54,6 +54,8 @@ jobs:
         run: python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
       - name: Check QuickJS embedding with the kernel heap
         run: bash metal/test-quickjs.sh .cache/metal/quickjs-ng
+      - name: Check JavaScript platform timers
+        run: node --test metal/test-timers.js
       - name: Check QuickJS inside the standalone guest
         run: |
           bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl

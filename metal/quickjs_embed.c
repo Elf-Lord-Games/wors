@@ -141,14 +141,14 @@ int wors_quickjs_open(const JSMallocFunctions *allocator, void *opaque,
 }
 
 int wors_quickjs_call(struct wors_session *session, const char *export_name,
-                      int32_t argument, int32_t *result, char *diagnostic,
+                      int64_t argument, int32_t *result, char *diagnostic,
                       size_t diagnostic_size)
 {
     JSContext *context = session->context;
     JSValue function = JS_GetPropertyStr(context, session->namespace, export_name);
     if (JS_IsException(function))
         return read_number(context, function, result, diagnostic, diagnostic_size);
-    JSValue arg = JS_NewInt32(context, argument);
+    JSValue arg = JS_NewInt64(context, argument);
     JSValue value = JS_Call(context, function, JS_UNDEFINED, 1, &arg);
     JS_FreeValue(context, arg);
     JS_FreeValue(context, function);

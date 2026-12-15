@@ -32,7 +32,8 @@ promise jobs, exceptions, and cleanup using the kernel heap. A second image
 embeds the statically linked engine. The guest imports a module with top-level
 `await`, checks a regular expression and the kernel's UTC clock, and retains
 the module while the kernel loop delivers timer and keyboard events through a
-bounded queue. The guest runs a trusted bootstrap script and has no Linux
+bounded queue. The guest checks JavaScript `setTimeout` and `clearTimeout`
+against the kernel's monotonic clock. It runs a trusted bootstrap script and has no Linux
 syscall handler. Wiring the WOrS host hooks and browser engine are later
 milestones.
 

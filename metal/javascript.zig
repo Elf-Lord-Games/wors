@@ -69,7 +69,7 @@ pub const Modules = extern struct { entries: [*]const Module, count: usize };
 extern fn wors_quickjs_eval(*const Native.Functions, *anyopaque, [*:0]const u8, usize, ?*const Modules, *i32, [*]u8, usize) c_int;
 const NativeSession = opaque {};
 extern fn wors_quickjs_open(*const Native.Functions, *anyopaque, [*:0]const u8, usize, *const Modules, *?*NativeSession, [*]u8, usize) c_int;
-extern fn wors_quickjs_call(*NativeSession, [*:0]const u8, i32, *i32, [*]u8, usize) c_int;
+extern fn wors_quickjs_call(*NativeSession, [*:0]const u8, i64, *i32, [*]u8, usize) c_int;
 extern fn wors_quickjs_close(*NativeSession) void;
 
 pub fn evaluate(heap: *Heap, script: [:0]const u8, modules: ?*const Modules, diagnostic: []u8) error{ OutOfMemory, JavaScriptException, InvalidResult }!i32 {
