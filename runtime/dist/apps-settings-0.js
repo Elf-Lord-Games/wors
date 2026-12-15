@@ -2168,7 +2168,7 @@ function themeRow({ slug, name, path, active, author }) {
     const to = await sdk_default.themes.freeSlug(next);
     const css = await fs.read(path);
     await fs.write(sdk_default.themes.path(to), setThemeMeta(css, { ...themeMeta(css, slug), name: next }));
-    if (active) await editUserCss((u) => setActiveTheme(u, to));
+    await editUserCss((u) => activeTheme(u) === slug ? setActiveTheme(u, to) : u);
     await fs.rm(path);
     if (editing === path) editing = sdk_default.themes.path(to);
     say(`Renamed to "${next}" (${sdk_default.themes.path(to)}).`);

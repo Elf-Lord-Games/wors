@@ -220,7 +220,8 @@ function themeRow({ slug, name, path, active, author }) {
     const to = await W.themes.freeSlug(next);
     const css = await fs.read(path);
     await fs.write(W.themes.path(to), setThemeMeta(css, { ...themeMeta(css, slug), name: next }));
-    if (active) await editUserCss((u) => setActiveTheme(u, to));
+    // Whether it's in use now, from the file: this row may have been drawn mid-preview.
+    await editUserCss((u) => (activeTheme(u) === slug ? setActiveTheme(u, to) : u));
     await fs.rm(path);
     if (editing === path) editing = W.themes.path(to);
     say(`Renamed to "${next}" (${W.themes.path(to)}).`);
