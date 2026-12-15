@@ -87,6 +87,26 @@ Linux is gone. WOrS boots on its own kernel.
 - **A full browser engine on a new kernel.** This is the single biggest piece of work on the page.
 - These are reasons to keep stages 1 and 2 good on their own: each one is a usable WOrS even if the next takes years.
 
+## WebAssembly: power when we need it
+
+**The rule: WOrS stays a web app.** The OS, its shell and its apps are HTML, CSS and JavaScript, their syscalls are HTTP requests, and every one of them is a web page you can inspect. WebAssembly doesn't replace any of that. It's a web standard every browser runs, and WOrS already depends on it: the kernel and the built-in apps run in QuickJS compiled to WebAssembly. We use it the way a web app would, for the parts where JavaScript is too slow or where good code already exists in another language. If a change would make WOrS stop being a web app, it's the wrong change.
+
+Where it helps:
+
+- **Programs that aren't web apps.** WASI, WebAssembly's standard system interface, could be WOrS's format for command-line programs, the way 32-bit ARM ELF is today but at near-native speed. WOrS would implement WASI's calls on top of its own HTTP syscalls and filesystem, so tools compiled for WASI (SQLite, CPython, coreutils, compilers) run in the Terminal. A `.wasm` program would run unchanged in WOrS Lite, the desktop app, today's bare metal and a future WOrS kernel, so it never needs porting.
+- **Building WOrS inside WOrS.** esbuild has an official WebAssembly build (`esbuild-wasm`), which would let `npm run build` run inside WOrS and close the biggest self-hosting gap.
+- **Hot spots.** Moving the ARM interpreter into WebAssembly (or translating ARM code to WebAssembly), and heavy work in apps such as image filters, office file conversion and compression, where a WebAssembly library is faster.
+- **A smaller stage 3.** If the WOrS kernel's core is a WebAssembly runtime (small ones exist, such as WAMR and wasm3), it mostly has to provide WASI and drivers rather than a whole POSIX layer. Porting a browser engine then becomes compiling it to WASI. Drivers could be WebAssembly modules too, sandboxed by the runtime and given only the hardware they're granted, so a broken driver can't take the kernel down.
+
+Limits to plan around:
+
+- **Threads** need `SharedArrayBuffer`, which browsers only allow on cross-origin-isolated pages (COOP and COEP headers). GitHub Pages can't send those, but WOrS's service-worker kernel can add them to what it serves.
+- **No hardware access of its own.** Drivers in WebAssembly still need a small native core underneath that hands them device memory and interrupts.
+- **Speed.** Roughly 1.2 to 2 times slower than native code. A browser engine compiled to WebAssembly would have to run JavaScript without a JIT, a trade WOrS already makes with QuickJS.
+- **Memory.** 32-bit WebAssembly can address 4 GB per program. 64-bit memory exists but not every runtime supports it.
+
+First steps: a WASI runner in the Terminal (`wasm ./program.wasm`, alongside the ARM runner) and `esbuild-wasm` for building WOrS inside WOrS.
+
 ## How we work through it
 
 The issues are fixed one at a time, each as its own pull request, and this page is updated as each one lands. Bare-metal work comes before Lite-only features. If you want to help, pick a line from the shortcomings above and open a pull request; see [CONTRIBUTING.md](../CONTRIBUTING.md).
