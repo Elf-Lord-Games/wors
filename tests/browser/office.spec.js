@@ -125,6 +125,9 @@ test('Slides exports a .pptx, imports it again, and presents', async ({ page }) 
   await page.keyboard.press('Escape');
   await expect(slides.locator('#show')).toBeHidden();
 
+  // Presenting made the Slides frame full screen; leaving it is asynchronous, and
+  // until it's done the frame covers the whole desktop, title bar included.
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false);
   // Close this window first: a second, maximized Slides window behind it can
   // leave the new window's title bar covered, which made this test flaky on CI.
   await page.locator('.wors-window[data-app="slides"] .wors-win-close').click();
