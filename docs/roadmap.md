@@ -78,7 +78,7 @@ Linux is gone. WOrS boots on its own kernel.
 
 - A small kernel that boots through UEFI and provides memory, threads, a framebuffer (UEFI GOP), input, storage, a network stack, and the host API. Following WOrS's style, keep the native core tiny and write the drivers in JavaScript where speed allows. The archived runtime.js project ran a JavaScript kernel on bare metal, so this has been done before.
 - **Start with QEMU's virtual hardware only** (virtio-gpu, virtio-blk, virtio-net, virtio-input). It's well documented and is what CI already boots. Then choose one real reference machine and support exactly that.
-- **The browser engine has to come along.** WOrS's own pages could run on a renderer we write, since they already run in QuickJS with the DOM supplied by a host adapter. But the Browser app and third-party web apps need a real engine. That means porting one (Ladybird is the most portable candidate) onto the WOrS kernel through a small POSIX-like layer. SerenityOS, its own kernel with its own browser, proves this is possible for a small team, and also shows how much work it is.
+- **The browser engine has to come along.** WOrS's own pages could run on a renderer we write, since they already run in QuickJS with the DOM supplied by a host adapter. But the Browser app and third-party web apps need a real engine. That means porting one (Ladybird is the most portable candidate) onto the WOrS kernel through a small POSIX-like layer. SerenityOS, its own kernel with its own browser, proves this is possible for a small team, and also shows how much work it is. [Browser engines](engines.md) measures the candidates: what each one needs from the OS, and how far each one gets running WOrS today.
 
 ### What will stay hard
 
