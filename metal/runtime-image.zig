@@ -227,6 +227,18 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\    }
         \\    return 1;
         \\}
+        \\export function checkDesktop() {
+        \\    const {files} = platform;
+        \\    const index = files.readFile('/wors/index.html');
+        \\    if (index === null) return 0;
+        \\    const title = String.fromCharCode(...index.subarray(0, 512));
+        \\    if (!title.includes('<title>WOrS</title>') ||
+        \\        files.stat('/wors/runtime/dist/browser.js')?.type !== 'file' ||
+        \\        !files.list('/wors')?.includes('sw.js')) {
+        \\        throw new Error('incomplete WOrS desktop files on boot disk');
+        \\    }
+        \\    return 1;
+        \\}
     ;
     var diagnostic: [160]u8 = @splat(0);
     var session_ptr: ?*Session = null;
@@ -250,6 +262,13 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
             return reportFailure(log, &diagnostic);
         }
         log("WORS_METAL: QuickJS read files through the platform hooks\r\n");
+    } else if (storage != null) {
+        var result: i32 = 0;
+        if (api.call(session, "checkDesktop", 0, &result, &diagnostic, diagnostic.len) != 0) {
+            api.close(session);
+            return reportFailure(log, &diagnostic);
+        }
+        if (result == 1) log("WORS_METAL: QuickJS read WOrS desktop files from the boot disk\r\n");
     }
     live = .{ .api = api, .session = session, .log = log };
     return .{ .state = &live, .dispatch = &Live.dispatch };

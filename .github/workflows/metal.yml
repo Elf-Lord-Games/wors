@@ -61,6 +61,10 @@ jobs:
           bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl
           bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-runtime.img
           python3 metal/test-boot.py .cache/metal/wors-runtime.img .cache/metal/runtime-smoke --quickjs
+      - name: Read the packaged WOrS desktop from the boot disk
+        run: |
+          bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-desktop.img .
+          python3 metal/test-boot.py .cache/metal/wors-desktop.img .cache/metal/desktop-smoke --packaged-assets
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -71,5 +75,7 @@ jobs:
             .cache/metal/smoke/
             .cache/metal/wors-runtime.img
             .cache/metal/runtime-smoke/
+            .cache/metal/wors-desktop.img
+            .cache/metal/desktop-smoke/
             .cache/metal/runtime-build/*-LICENSE.txt
             .cache/metal/runtime-build/*-COPYRIGHT.txt

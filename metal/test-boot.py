@@ -33,6 +33,7 @@ STORED = "WORS_METAL: storage write verified"
 PERSISTED = "WORS_METAL: storage survived reboot"
 ASSET = "WORS_METAL: FAT32 asset read verified"
 JS_ASSET = "WORS_METAL: QuickJS read files through the platform hooks"
+DESKTOP = "WORS_METAL: QuickJS read WOrS desktop files from the boot disk"
 READY = "WORS_METAL: keyboard ready"
 INVERTED = "WORS_METAL: colors inverted"
 RESTORED = "WORS_METAL: colors restored"
@@ -142,7 +143,7 @@ def check_display_and_keyboard(stream, process, work, quickjs):
         wait_for_marker(process, serial_path, JS_INPUT, count=4)
 
 
-def smoke_test(args, work, scratch, reboot=False):
+def smoke_test(args, work, scratch=None, reboot=False):
     vars_path = work / "vars.fd"
     shutil.copyfile(args.ovmf_vars, vars_path)
     qmp = work / "qmp.sock"
@@ -151,17 +152,28 @@ def smoke_test(args, work, scratch, reboot=False):
         "qemu-system-x86_64", "-machine", f"{args.machine},accel=tcg", "-m", "256",
         "-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf_code}",
         "-drive", f"if=pflash,format=raw,file={vars_path}",
-        "-drive", f"if=ide,format=raw,snapshot=on,file={args.image.resolve()}",
-        "-drive", f"if=none,format=raw,id=scratch,file={scratch}",
-        "-device", f"virtio-blk-pci,drive=scratch,disable-modern=on,queue-size={1024 if reboot else 256}",
         "-boot", "order=c", "-vga", "std", "-display", "none", "-monitor", "none",
         "-serial", f"file:{serial_path}", "-qmp", f"unix:{qmp},server=on,wait=off",
         "-nic", "none", "-no-reboot",
         "-rtc", f"base={RTC_START:%Y-%m-%dT%H:%M:%S},clock=vm",
     ]
+    if scratch is None:
+        command += [
+            "-drive", f"if=none,format=raw,snapshot=on,id=boot,file={args.image.resolve()}",
+            "-device", "virtio-blk-pci,drive=boot,disable-modern=on,bootindex=1",
+        ]
+    else:
+        command += [
+            "-drive", f"if=ide,format=raw,snapshot=on,file={args.image.resolve()}",
+            "-drive", f"if=none,format=raw,id=scratch,file={scratch}",
+            "-device", f"virtio-blk-pci,drive=scratch,disable-modern=on,queue-size={1024 if reboot else 256}",
+        ]
     with (work / "qemu.log").open("wb") as log, subprocess.Popen(command, stderr=log) as process:
         try:
             wait_for_marker(process, serial_path, JS if args.quickjs else READY, timeout=45)
+            if scratch is None:
+                wait_for_marker(process, serial_path, DESKTOP)
+                return
             check_boot(work, reboot, args.quickjs)
             if reboot:
                 return
@@ -187,8 +199,20 @@ def main():
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
+    parser.add_argument("--packaged-assets", action="store_true", help="boot only the VirtIO disk and check its desktop files")
     args = parser.parse_args()
     args.artifacts.mkdir(parents=True, exist_ok=True)
+    if args.packaged_assets:
+        args.quickjs = True
+        with tempfile.TemporaryDirectory(prefix="wors-metal-") as temp:
+            work = Path(temp)
+            try:
+                smoke_test(args, work)
+            finally:
+                for log in work.glob("*.log"):
+                    shutil.copyfile(log, args.artifacts / log.name)
+        print("QuickJS read the WOrS desktop files from the standalone VirtIO boot disk.")
+        return
     with tempfile.TemporaryDirectory(prefix="wors-metal-") as temp:
         work = Path(temp)
         scratch = work / "scratch.img"

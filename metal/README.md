@@ -50,7 +50,17 @@ bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-runtime.img
 python3 metal/test-boot.py .cache/metal/wors-runtime.img .cache/metal/runtime-smoke --quickjs
 ```
 
-The runtime build uses GNU binutils. Distribute `wors-runtime.img` with the
+To package the desktop and verify access from QuickJS, pass the Git checkout
+that contains the desktop assets. The builder copies the committed shell and
+app files from that checkout's `HEAD` into `/wors` on the EFI System Partition.
+The test boots this image as the only VirtIO disk.
+
+```sh
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-desktop.img .
+python3 metal/test-boot.py .cache/metal/wors-desktop.img .cache/metal/desktop-smoke --packaged-assets
+```
+
+The runtime build uses GNU binutils. Distribute runtime images with the
 QuickJS-NG and musl notices in `.cache/metal/runtime-build/`.
 
 ## What standalone means for WOrS

@@ -144,7 +144,29 @@ pub const Volume = struct {
     last_cluster: u32,
 
     pub fn open(disk: *block.Device) !Volume {
-        try disk.transfer(.read, 0);
+        return openAt(disk, 0, disk.sectors) catch |err| {
+            if (err != error.NotFat32) return err;
+            // The boot image has an MBR and one FAT32 EFI System Partition.
+            const mbr = disk.buffer().*;
+            if (get(u16, &mbr, 510) != 0xaa55) return error.NotFat32;
+            for (0..4) |i| {
+                const entry = mbr[446 + i * 16 ..][0..16];
+                if (entry[4] != 0xef) continue;
+                const start: u64 = get(u32, entry, 8);
+                const count: u64 = get(u32, entry, 12);
+                if (start == 0 or count == 0 or start + count > disk.sectors) continue;
+                const volume = openAt(disk, start, count) catch |partition_error| {
+                    if (partition_error != error.NotFat32) return partition_error;
+                    continue;
+                };
+                return volume;
+            }
+            return error.NotFat32;
+        };
+    }
+
+    fn openAt(disk: *block.Device, start: u64, limit: u64) !Volume {
+        try disk.transfer(.read, start);
         const boot = disk.buffer();
         const cluster_size = boot[13];
         const fats = boot[16];
@@ -158,7 +180,7 @@ pub const Volume = struct {
         if (get(u16, boot, 510) != 0xaa55 or get(u16, boot, 11) != 512 or
             get(u16, boot, 17) != 0 or get(u16, boot, 22) != 0 or
             !std.math.isPowerOfTwo(cluster_size) or reserved == 0 or fat_length == 0 or
-            active_fat >= fats or sectors <= data_sector or sectors > disk.sectors)
+            active_fat >= fats or sectors <= data_sector or sectors > limit)
         {
             return error.NotFat32;
         }
@@ -167,8 +189,8 @@ pub const Volume = struct {
             root < 2 or root > clusters + 1) return error.NotFat32;
         return .{
             .sectors_per_cluster = cluster_size,
-            .fat_sector = reserved + @as(u64, active_fat) * fat_length,
-            .data_sector = data_sector,
+            .fat_sector = start + reserved + @as(u64, active_fat) * fat_length,
+            .data_sector = start + data_sector,
             .root = root,
             .last_cluster = @intCast(clusters + 1),
         };
