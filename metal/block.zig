@@ -1,11 +1,14 @@
 const std = @import("std");
 const io = @import("io.zig");
+const memory = @import("memory.zig");
 const timer = @import("timer.zig");
 
 const config_address = 0xcf8;
 const config_data = 0xcfc;
-const page_size = 4096;
-const max_queue = 256;
+const page_size = memory.page_size;
+// A legacy driver cannot shrink the queue, so it takes the size the device
+// reports. The VirtIO specification caps a split queue at 32768 entries.
+const max_queue = 32768;
 const flush_feature = 1 << 9;
 const read_only_feature = 1 << 5;
 const next = 1;
@@ -21,8 +24,24 @@ const Used = extern struct { id: u32, length: u32 };
 const Op = enum(u32) { read = 0, write = 1, flush = 4 };
 const Header = extern struct { op: Op, reserved: u32 = 0, sector: u64 };
 
-// A legacy split queue with at most 256 entries takes three contiguous pages.
-var queue: [3 * page_size]u8 align(page_size) = @splat(0);
+/// Byte offsets of a legacy split queue: the descriptor table, the available
+/// ring, then the used ring on the next page boundary (VirtIO 1.x, 2.7.2).
+pub const Layout = struct {
+    available: usize,
+    used: usize,
+    size: usize,
+
+    pub fn of(count: u16) Layout {
+        const available = @sizeOf(Descriptor) * @as(usize, count);
+        const used = std.mem.alignForward(usize, available + 6 + 2 * @as(usize, count), page_size);
+        return .{
+            .available = available,
+            .used = used,
+            .size = std.mem.alignForward(usize, used + 6 + @sizeOf(Used) * @as(usize, count), page_size),
+        };
+    }
+};
+
 var header: Header = undefined;
 var reply: u8 = undefined;
 var sector_buffer: [512]u8 = undefined;
@@ -55,6 +74,7 @@ fn fence() void {
 
 pub const Device = struct {
     port: u16,
+    queue: []align(page_size) u8,
     count: u16,
     available_offset: usize,
     used_offset: usize,
@@ -63,7 +83,7 @@ pub const Device = struct {
     sectors: u64,
     writable: bool,
 
-    pub fn start(log: *const fn ([]const u8) void) !Device {
+    pub fn start(frames: *memory.Frames, log: *const fn ([]const u8) void) !Device {
         const port = try pciPort();
         io.writePort(port + 18, 0); // Reset any queue left by firmware.
         const reset_at = timer.ticks();
@@ -86,21 +106,25 @@ pub const Device = struct {
             }) catch unreachable);
             return error.InvalidBlockQueue;
         }
-        const available_offset = @sizeOf(Descriptor) * @as(usize, count);
-        const used_offset = std.mem.alignForward(usize, available_offset + 6 + 2 * @as(usize, count), page_size);
-        const available_flags: *u16 = @ptrCast(@alignCast(&queue[available_offset]));
+        const layout: Layout = .of(count);
+        // Frames are identity mapped, so the ring's address is also its
+        // physical address. The legacy 32-bit page number reaches 16 TiB.
+        const queue = try frames.allocator().alignedAlloc(u8, .fromByteUnits(page_size), layout.size);
+        @memset(queue, 0);
+        const available_flags: *u16 = @ptrCast(@alignCast(&queue[layout.available]));
         available_flags.* = 1; // Poll completions and suppress queue interrupts.
         fence();
-        io.write32(port + 8, @intCast(@intFromPtr(&queue) / page_size));
+        io.write32(port + 8, @intCast(@intFromPtr(queue.ptr) / page_size));
         io.writePort(port + 18, 7); // Driver OK.
 
         const low: u64 = io.read32(port + 20);
         const high: u64 = io.read32(port + 24);
         return .{
             .port = port,
+            .queue = queue,
             .count = count,
-            .available_offset = available_offset,
-            .used_offset = used_offset,
+            .available_offset = layout.available,
+            .used_offset = layout.used,
             .sectors = low | (high << 32),
             .writable = writable,
         };
@@ -116,7 +140,8 @@ pub const Device = struct {
 
         header = .{ .op = op, .sector = sector };
         reply = 0xff;
-        const descriptors: [*]Descriptor = @ptrCast(@alignCast(&queue));
+        const queue = self.queue;
+        const descriptors: [*]Descriptor = @ptrCast(@alignCast(queue.ptr));
         descriptors[0] = .{
             .address = @intFromPtr(&header),
             .length = @sizeOf(Header),
@@ -159,3 +184,17 @@ pub const Device = struct {
         if (@as(*volatile u8, &reply).* != 0) return error.BlockRequestFailed;
     }
 };
+
+test "queue layout fits each size QEMU and the specification allow" {
+    const small: Layout = .of(256);
+    try std.testing.expectEqual(@as(usize, 4096), small.available);
+    try std.testing.expectEqual(@as(usize, 2 * page_size), small.used);
+    try std.testing.expectEqual(@as(usize, 3 * page_size), small.size);
+    const large: Layout = .of(1024);
+    try std.testing.expectEqual(@as(usize, 16384), large.available);
+    try std.testing.expectEqual(@as(usize, 5 * page_size), large.used);
+    try std.testing.expectEqual(@as(usize, 8 * page_size), large.size);
+    const largest: Layout = .of(max_queue);
+    try std.testing.expectEqual(@as(usize, 512 * 1024 + 64 * 1024 + page_size), largest.used);
+    try std.testing.expectEqual(largest.used + 256 * 1024 + page_size, largest.size);
+}

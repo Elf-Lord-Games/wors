@@ -14,6 +14,7 @@ On Ubuntu, install Zig 0.16.0 and the `qemu-system-x86`, `ovmf`, `fdisk`, and
 ```sh
 mkdir -p .cache/metal
 zig test metal/memory.zig
+zig test metal/block.zig
 zig build-exe metal/boot.zig -target x86_64-uefi -O ReleaseSafe -femit-bin=.cache/metal/bootx64.efi
 bash metal/make-image.sh .cache/metal/bootx64.efi .cache/metal/wors-metal.img
 python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
@@ -23,7 +24,10 @@ The smoke test verifies the serial markers for the firmware handoff, memory,
 heap, and timer. It sends Space events and checks the framebuffer colors. It
 also attaches a temporary FAT32 disk via VirtIO. The kernel updates and flushes
 a preallocated test file, reads it again after a fresh QEMU boot, and the host
-checks its final contents. Logs and screenshots are saved in the output
+checks its final contents. The first boot asks QEMU for a 1024-entry VirtIO
+queue and the reboot for 256; the kernel sizes its ring from what the device
+reports, and the test checks that size against QEMU over QMP. Some QEMU builds
+(10.0.13 in Debian 13) report 1024 for both. Logs and screenshots are saved in the output
 directory. Use `--ovmf-code` and `--ovmf-vars` for firmware outside the default
 Ubuntu paths.
 

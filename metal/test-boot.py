@@ -26,6 +26,7 @@ HEAP = "WORS_METAL: kernel heap verified"
 PAINTED = "WORS_METAL: framebuffer painted"
 TIMER = "WORS_METAL: timer interrupts verified"
 CLOCK = "WORS_METAL: UTC milliseconds "
+QUEUE = "WORS_METAL: block queue size "
 JS = "WORS_METAL: QuickJS evaluated JavaScript"
 STORED = "WORS_METAL: storage write verified"
 PERSISTED = "WORS_METAL: storage survived reboot"
@@ -46,7 +47,7 @@ def qmp_command(stream, command, arguments=None):
     for line in stream:
         reply = json.loads(line)
         if "return" in reply:
-            return
+            return reply["return"]
         if "error" in reply:
             raise RuntimeError(f"{command}: {reply['error']}")
     raise RuntimeError(f"QEMU disconnected during {command}")
@@ -91,15 +92,29 @@ def check_boot(work, storage_marker, quickjs):
     boot_log = serial_path.read_text(errors="replace")
     markers = [line for line in boot_log.splitlines() if line.startswith("WORS_METAL:")]
     before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER]
-    after_clock = [JS, storage_marker, READY] if quickjs else [storage_marker, READY]
+    after_clock = [JS, QUEUE, storage_marker, READY] if quickjs else [QUEUE, storage_marker, READY]
     clock_index = len(before_clock)
+    queue_index = clock_index + 1 + after_clock.index(QUEUE)
     if (len(markers) != clock_index + 1 + len(after_clock) or markers[:clock_index] != before_clock or
-            not markers[clock_index].startswith(CLOCK) or markers[clock_index + 1:] != after_clock):
+            not markers[clock_index].startswith(CLOCK) or not markers[queue_index].startswith(QUEUE) or
+            [marker for index, marker in enumerate(markers[clock_index + 1:], clock_index + 1)
+             if index != queue_index] != [marker for marker in after_clock if marker != QUEUE]):
         raise RuntimeError(f"Unexpected boot marker sequence: {markers}")
     epoch_ms = int(markers[clock_index].removeprefix(CLOCK))
     expected_ms = int(RTC_START.timestamp()) * 1000
     if not expected_ms <= epoch_ms <= expected_ms + 45_000:
         raise RuntimeError(f"Guest RTC time {epoch_ms} did not match the configured QEMU UTC clock")
+    return int(markers[queue_index].removeprefix(QUEUE))
+
+
+def check_queue(stream, guest_size):
+    """The guest must drive the queue at the size QEMU itself reports."""
+    status = qmp_command(stream, "x-query-virtio-queue-status",
+                         {"path": "/machine/peripheral/scratch-disk/virtio-backend", "queue": 0})
+    if status["vring-num"] != guest_size:
+        raise RuntimeError(f"Guest used a {guest_size}-entry queue, QEMU has {status['vring-num']}")
+    if status["used-idx"] == 0:
+        raise RuntimeError("QEMU completed no block requests on the guest's queue")
 
 
 def check_display_and_keyboard(stream, process, work):
@@ -128,7 +143,7 @@ def check_display_and_keyboard(stream, process, work):
     wait_for_marker(process, serial_path, RELEASED, count=2)
 
 
-def smoke_test(args, work, scratch, reboot=False):
+def smoke_test(args, work, scratch, queue_size, reboot=False):
     vars_path = work / "vars.fd"
     shutil.copyfile(args.ovmf_vars, vars_path)
     qmp = work / "qmp.sock"
@@ -139,7 +154,8 @@ def smoke_test(args, work, scratch, reboot=False):
         "-drive", f"if=pflash,format=raw,file={vars_path}",
         "-drive", f"if=ide,format=raw,snapshot=on,file={args.image.resolve()}",
         "-drive", f"if=none,format=raw,id=scratch,file={scratch}",
-        "-device", "virtio-blk-pci,drive=scratch,disable-modern=on",
+        "-device", f"virtio-blk-pci,id=scratch-disk,drive=scratch,disable-modern=on,"
+        f"queue-size={queue_size}",
         "-boot", "order=c", "-vga", "std", "-display", "none", "-monitor", "none",
         "-serial", f"file:{serial_path}", "-qmp", f"unix:{qmp},server=on,wait=off",
         "-nic", "none", "-no-reboot",
@@ -148,9 +164,7 @@ def smoke_test(args, work, scratch, reboot=False):
     with (work / "qemu.log").open("wb") as log, subprocess.Popen(command, stderr=log) as process:
         try:
             wait_for_marker(process, serial_path, READY, timeout=45)
-            check_boot(work, PERSISTED if reboot else STORED, args.quickjs)
-            if reboot:
-                return
+            guest_size = check_boot(work, PERSISTED if reboot else STORED, args.quickjs)
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.settimeout(8)
                 sock.connect(str(qmp))
@@ -159,7 +173,10 @@ def smoke_test(args, work, scratch, reboot=False):
                     if "QMP" not in greeting:
                         raise RuntimeError("QEMU did not open a QMP session")
                     qmp_command(stream, "qmp_capabilities")
-                    check_display_and_keyboard(stream, process, work)
+                    check_queue(stream, guest_size)
+                    if not reboot:
+                        check_display_and_keyboard(stream, process, work)
+            return guest_size
         finally:
             if process.poll() is None:
                 process.kill()
@@ -173,6 +190,8 @@ def main():
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
+    parser.add_argument("--queue-sizes", default="1024,256",
+                        help="VirtIO block queue sizes for the first and the cold-reboot boot")
     args = parser.parse_args()
     args.artifacts.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="wors-metal-") as temp:
@@ -186,9 +205,10 @@ def main():
         subprocess.run(["mcopy", "-i", scratch, fixture, "::/STATE.BIN"], check=True)
         reboot = work / "reboot"
         reboot.mkdir()
+        requested = [int(size) for size in args.queue_sizes.split(",")]
         try:
-            smoke_test(args, work, scratch)
-            smoke_test(args, reboot, scratch, reboot=True)
+            first_size = smoke_test(args, work, scratch, requested[0])
+            reboot_size = smoke_test(args, reboot, scratch, requested[1], reboot=True)
             persisted = subprocess.check_output(["mtype", "-i", scratch, "::/STATE.BIN"])
             expected = STATE.replace(b"\x00", b"\x01", 1)
             if persisted != expected:
@@ -199,7 +219,9 @@ def main():
                     shutil.copyfile(source, args.artifacts / source.name)
             for source in reboot.glob("*.log"):
                 shutil.copyfile(source, args.artifacts / f"reboot-{source.name}")
-    print("WOrS handled timer and keyboard events, drew the framebuffer, and verified a FAT32 file update across two cold boots.")
+    print("WOrS handled timer and keyboard events, drew the framebuffer, and verified a FAT32 file update across two cold boots "
+          f"with VirtIO queues of {first_size} and {reboot_size} entries "
+          f"(requested {requested[0]} and {requested[1]}).")
 
 
 if __name__ == "__main__":
