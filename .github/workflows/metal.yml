@@ -56,6 +56,10 @@ jobs:
         run: bash metal/test-quickjs.sh .cache/metal/quickjs-ng
       - name: Check JavaScript platform timers
         run: node --test metal/test-timers.js
+      - name: Check the network driver and JavaScript stack
+        run: |
+          zig test metal/net/device.zig
+          node --test metal/net/test/net.test.mjs
       - name: Check QuickJS inside the standalone guest
         run: |
           bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl
