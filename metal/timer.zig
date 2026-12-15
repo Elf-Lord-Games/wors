@@ -6,6 +6,8 @@ const pic_data = 0x21;
 const secondary_command = 0xa0;
 const secondary_data = 0xa1;
 const timer_vector = 0x20;
+pub const user_exit_vector = 0x80;
+const page_fault_vector = 14;
 const pit_divisor: u16 = 11_932; // 1,193,182 Hz divided by roughly 100 Hz.
 
 const Gate = extern struct {
@@ -31,6 +33,27 @@ const Gate = extern struct {
 
 var idt: [256]Gate align(16) = undefined;
 export var wors_timer_ticks: u64 = 0;
+
+pub const UserProofGates = struct {
+    exit: Gate,
+    fault: Gate,
+
+    pub fn restore(self: UserProofGates) void {
+        idt[user_exit_vector] = self.exit;
+        idt[page_fault_vector] = self.fault;
+    }
+};
+
+pub fn installUserProofGates(
+    exit: *const fn () callconv(.naked) void,
+    fault: *const fn () callconv(.naked) void,
+) UserProofGates {
+    const gates: UserProofGates = .{ .exit = idt[user_exit_vector], .fault = idt[page_fault_vector] };
+    idt[user_exit_vector] = Gate.init(exit, gates.exit.selector);
+    idt[user_exit_vector].flags = 0xee; // Ring 3 may call this software interrupt.
+    idt[page_fault_vector] = Gate.init(fault, gates.fault.selector);
+    return gates;
+}
 
 fn unexpected() callconv(.naked) void {
     asm volatile (

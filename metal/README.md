@@ -24,8 +24,11 @@ python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
 ```
 
 The smoke test verifies the serial markers for the firmware handoff, memory,
-heap, and timer. It sends Space events and checks the framebuffer colors. It
-also attaches a temporary FAT32 disk via VirtIO. The kernel updates and flushes
+heap, and timer. The guest runs two built-in x86-64 user-mode probes. One
+returns a value to the kernel and the other verifies that the processor
+rejects a read through a supervisor-only page mapping. The test sends Space
+events, checks the framebuffer colors, and attaches a temporary FAT32 disk
+via VirtIO. The kernel updates and flushes
 a preallocated test file, reads it again after a fresh QEMU boot, and the host
 checks its final contents. The guest also lists a nested directory and reads a
 fragmented, long-named asset whose directory records cross a sector boundary.

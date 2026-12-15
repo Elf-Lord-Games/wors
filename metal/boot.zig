@@ -13,6 +13,7 @@ const heap = @import("heap.zig");
 const clock = @import("clock.zig");
 const events = @import("events.zig");
 const cursor_overlay = @import("cursor.zig");
+const usermode = @import("usermode.zig");
 
 const com1 = 0x3f8;
 var memory_map: [128 * 1024]u8 align(8) = undefined;
@@ -185,6 +186,8 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const initial_tick = timer.ticks();
     while (timer.ticks() -% initial_tick < 3) timer.idle();
     serial("WORS_METAL: timer interrupts verified\r\n");
+    try usermode.verify(&frames);
+    serial("WORS_METAL: user mode exit and supervisor page fault verified\r\n");
     const rtc = try clock.Clock.start();
     var line: [96]u8 = undefined;
     serial(try std.fmt.bufPrint(&line, "WORS_METAL: UTC milliseconds {d}\r\n", .{rtc.unixMillis()}));

@@ -6,9 +6,14 @@ const large_page_size = 2 * 1024 * 1024;
 const present_writable: u64 = 0x03;
 const large_page: u64 = 0x80;
 const uncached: u64 = 0x18;
+pub const user_data_selector = 0x2b;
+pub const user_code_selector = 0x33;
 
-// The two trailing entries hold the 64-bit task-state segment descriptor.
-var gdt: [5]u64 align(8) = .{ 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff, 0, 0 };
+// Slots 3 and 4 hold the task-state segment descriptor.
+var gdt: [7]u64 align(8) = .{
+    0,                     0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff, 0, 0,
+    0x00cf_f300_0000_ffff, 0x00af_fb00_0000_ffff,
+};
 var task_state: [104]u8 align(16) = @splat(0);
 var interrupt_stack: [4096]u8 align(16) = undefined;
 
