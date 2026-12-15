@@ -190,7 +190,8 @@ async function enable(box, o) {
   box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
   box.append(el('div', { class: 'muted' }, `Setting up ${o.device}… POST /_host/storage/enable. This can take a minute.`));
   try {
-    await hostCall('POST', 'storage/enable', { mode: o.mode, device: o.device, confirm: o.device });
+    // confirm_token says what the person agreed to; the host checks it still describes this disk.
+    await hostCall('POST', 'storage/enable', { mode: o.mode, device: o.device, confirm_token: o.confirm_token });
   } catch (e) {
     box.append(el('div', { class: 'error' }, `Couldn't set up ${o.device}: ${e.message}`));
     box.querySelectorAll('button').forEach((b) => { b.disabled = false; });

@@ -1343,7 +1343,7 @@ Type ${name} to erase it and keep your WOrS files there.`);
   });
   box.append(el("div", { class: "muted" }, `Setting up ${o.device}\u2026 POST /_host/storage/enable. This can take a minute.`));
   try {
-    await hostCall("POST", "storage/enable", { mode: o.mode, device: o.device, confirm: o.device });
+    await hostCall("POST", "storage/enable", { mode: o.mode, device: o.device, confirm_token: o.confirm_token });
   } catch (e) {
     box.append(el("div", { class: "error" }, `Couldn't set up ${o.device}: ${e.message}`));
     box.querySelectorAll("button").forEach((b) => {

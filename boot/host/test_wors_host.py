@@ -138,30 +138,60 @@ class NetworkTests(HostTestCase):
                          [["nmcli", "--wait", "45", "device", "wifi", "connect", "Neighbours", "password", "p@ss word; rm -rf ~"]])
         self.assertEqual(self.tools.ran("nmcli", "connection", "delete"), [])
 
-    def test_new_password_replaces_the_saved_one(self):
-        self.tools.on(["nmcli", "--wait"], "ok\n")
+    def trial_tools(self, up_result):
+        """nmcli for a saved network getting a new password: the trial copy's fate is up_result."""
+        saved = {"value": SAVED}
+        self.tools.on(["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"], lambda a, i: saved["value"])
+        self.tools.on(["nmcli", "connection", "clone"], "")
+        self.tools.on(["nmcli", "connection", "modify"], "")
         self.tools.on(["nmcli", "connection", "delete"], "")
+        self.tools.on(["nmcli", "--wait"], up_result)
+        return saved
+
+    def test_new_password_replaces_the_saved_one_once_it_works(self):
+        self.trial_tools("ok\n")
         host.wifi_connect("Office", "new-password")
-        self.assertEqual(self.tools.ran("nmcli", "connection", "delete"), [["nmcli", "connection", "delete", "uuid", "2222-bbbb"]])
+        clone = self.tools.ran("nmcli", "connection", "clone")[0]
+        trial = clone[-1]
+        self.assertEqual(clone, ["nmcli", "connection", "clone", "uuid", "2222-bbbb", trial])
+        self.assertEqual([a for a, _ in self.tools.calls if a[:2] == ["nmcli", "connection"] or a[:2] == ["nmcli", "--wait"]], [
+            clone,
+            ["nmcli", "connection", "modify", "id", trial, "wifi-sec.psk", "new-password"],
+            ["nmcli", "--wait", "45", "connection", "up", "id", trial],
+            ["nmcli", "connection", "delete", "uuid", "2222-bbbb"],
+            ["nmcli", "connection", "modify", "id", trial, "connection.id", "Office"],
+        ])
 
     def test_saved_network_without_password_reconnects(self):
         self.tools.on(["nmcli", "--wait"], "ok\n")
         host.wifi_connect("Office")
         self.assertEqual(self.tools.ran("nmcli", "--wait"), [["nmcli", "--wait", "45", "connection", "up", "id", "Office"]])
 
-    def test_wrong_password_is_401_and_not_kept(self):
+    def test_a_typo_keeps_the_saved_profile_exactly_as_it_was(self):
+        self.trial_tools((4, "", "Error: Connection activation failed: (7) Secrets were required, but not provided."))
+        with self.assertRaises(host.HostError) as e:
+            host.wifi_connect("Office", "wrong")
+        self.assertEqual((e.exception.status, e.exception.args[0]), (401, "wrong password"))
+        trial = self.tools.ran("nmcli", "connection", "clone")[0][-1]
+        # Only the trial copy is deleted; the saved profile is never modified or deleted.
+        self.assertEqual(self.tools.ran("nmcli", "connection", "delete"), [["nmcli", "connection", "delete", "id", trial]])
+        self.assertTrue(all(a[4] == trial for a in self.tools.ran("nmcli", "connection", "modify")))
+        self.assertFalse([a for a, _ in self.tools.calls if "2222-bbbb" in a and a[2] != "clone"])
+
+    def test_wrong_password_for_a_new_network_is_401_and_not_kept(self):
         self.tools.on(["nmcli", "--wait"], (4, "", "Error: Connection activation failed: (7) Secrets were required, but not provided."))
         saved = {"value": SAVED}
         self.tools.on(["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"], lambda a, i: saved["value"])
 
-        def delete(args, _):
-            saved["value"] = SAVED.replace("Office:2222-bbbb:802-11-wireless\n", "")
-            return ""
-        self.tools.on(["nmcli", "connection", "delete"], delete)
+        def made(args, _):  # nmcli saves the profile even though it failed
+            saved["value"] = SAVED + "Neighbours:4444-dddd:802-11-wireless\n"
+            return (4, "", "Error: Connection activation failed: (7) Secrets were required, but not provided.")
+        self.tools.on(["nmcli", "--wait"], made)
+        self.tools.on(["nmcli", "connection", "delete"], "")
         with self.assertRaises(host.HostError) as e:
-            host.wifi_connect("Office", "wrong")
-        self.assertEqual(e.exception.status, 401)
-        self.assertEqual(e.exception.args[0], "wrong password")
+            host.wifi_connect("Neighbours", "wrong")
+        self.assertEqual((e.exception.status, e.exception.args[0]), (401, "wrong password"))
+        self.assertEqual(self.tools.ran("nmcli", "connection", "delete"), [["nmcli", "connection", "delete", "uuid", "4444-dddd"]])
 
     def test_secured_network_without_password_is_401(self):
         self.tools.on(["nmcli", "--wait"], (4, "", "Error: Connection activation failed: (7) Secrets were required, but not provided."))
@@ -271,8 +301,11 @@ class StorageTests(HostTestCase):
         s = host.storage_status()
         self.assertEqual(s["pending"], {"device": "/dev/sdb3", "reboot": True})
         with self.assertRaises(host.HostError) as e:
-            host.enable_persistence("free-space", "/dev/sdb", "/dev/sdb")
+            host.enable_persistence("free-space", "/dev/sdb", "anything")
         self.assertEqual(e.exception.status, 409)
+
+    def token(self, mode, device):
+        return next(o["confirm_token"] for o in host.storage_status()["options"] if o["mode"] == mode and o["device"] == device)
 
     def fake_format(self):
         written = {}
@@ -287,6 +320,7 @@ class StorageTests(HostTestCase):
             return ""
         self.tools.on(["umount"], umount)
         self.tools.on(["sync"], "")
+        self.tools.on(["e2label"], "")
         return written
 
     def test_enable_in_free_space_appends_one_partition(self):
@@ -297,7 +331,7 @@ class StorageTests(HostTestCase):
             return ""
         self.tools.on(["sfdisk", "--append"], append)
         self.tools.on(["partx"], "")
-        self.assertEqual(host.enable_persistence("free-space", "/dev/sdb", "/dev/sdb"), "/dev/sdb3")
+        self.assertEqual(host.enable_persistence("free-space", "/dev/sdb", self.token("free-space", "/dev/sdb")), "/dev/sdb3")
         appends = [c for c in self.tools.calls if c[0][:2] == ["sfdisk", "--append"]]
         self.assertEqual(len(appends), 1)
         args, script = appends[0]
@@ -307,7 +341,11 @@ class StorageTests(HostTestCase):
         self.assertEqual(args[-1], "/dev/sdb")
         self.assertEqual(args[args.index("--wipe") + 1], "never")
         self.assertEqual(self.tools.ran("partx"), [["partx", "--add", "--nr", "3", "/dev/sdb"]])
-        self.assertEqual(self.tools.ran("mkfs.ext4"), [["mkfs.ext4", "-F", "-q", "-L", "persistence", "/dev/sdb3"]])
+        self.assertEqual(self.tools.ran("mkfs.ext4"), [["mkfs.ext4", "-F", "-q", "/dev/sdb3"]])
+        # Labelled last, after persistence.conf is safely written.
+        order = [a[0] for a, _ in self.tools.calls if a[0] in ("mkfs.ext4", "mount", "umount", "e2label")]
+        self.assertEqual(order, ["mkfs.ext4", "mount", "umount", "e2label"])
+        self.assertEqual(self.tools.ran("e2label"), [["e2label", "/dev/sdb3", "persistence"]])
         self.assertEqual(self.tools.ran("wipefs"), [])
         self.assertIn("/home union", written["conf"])
         self.assertIn("/etc/NetworkManager/system-connections union", written["conf"])
@@ -323,20 +361,23 @@ class StorageTests(HostTestCase):
         self.tools.on(["sfdisk", "--wipe", "always"], label)
         self.tools.on(["partx"], "")
         self.tools.on(["sfdisk", "--json", "/dev/sda"], lambda a, i: json.dumps(tables["/dev/sda"]))
-        self.assertEqual(host.enable_persistence("erase-disk", "/dev/sda", "/dev/sda"), "/dev/sda1")
+        self.assertEqual(host.enable_persistence("erase-disk", "/dev/sda", self.token("erase-disk", "/dev/sda")), "/dev/sda1")
         self.assertEqual(self.tools.ran("wipefs"), [["wipefs", "--all", "/dev/sda"]])
         self.assertEqual(self.tools.ran("mkfs.ext4")[0][-1], "/dev/sda1")
 
     def test_enable_refuses_what_it_did_not_offer(self):
+        stick, internal = self.token("free-space", "/dev/sdb"), self.token("erase-disk", "/dev/sda")
         cases = [
-            (("free-space", "/dev/sdb", "/dev/sda"), 400),   # confirmation doesn't match
             (("free-space", "/dev/sdb", None), 400),
-            (("format", "/dev/sdb", "/dev/sdb"), 400),
-            (("erase-disk", "/dev/sdb", "/dev/sdb"), 404),   # never erase the stick WOrS runs from
-            (("erase-disk", "/dev/sdc", "/dev/sdc"), 404),   # something on it is mounted
-            (("erase-disk", "/dev/sr0", "/dev/sr0"), 404),
-            (("free-space", "/dev/sda", "/dev/sda"), 404),
+            (("free-space", "/dev/sdb", ""), 400),
+            (("format", "/dev/sdb", stick), 400),
+            (("free-space", "/dev/sdb", internal), 409),     # agreed to something else
+            (("erase-disk", "/dev/sdb", stick), 404),        # never erase the stick WOrS runs from
+            (("erase-disk", "/dev/sdc", internal), 404),     # something on it is mounted
+            (("erase-disk", "/dev/sr0", internal), 404),
+            (("free-space", "/dev/sda", internal), 404),
         ]
+        self.tools.calls.clear()
         for args, status in cases:
             with self.assertRaises(host.HostError, msg=args) as e:
                 host.enable_persistence(*args)
@@ -384,14 +425,57 @@ class StorageTests(HostTestCase):
         root = {**part("vg-root", None, 100 * GiB, fstype="ext4", mountpoint="/"), "type": "lvm", "path": "/dev/mapper/vg-root"}
         self.devices = [STICK, disk("sda", 128 * GiB, [{**part("sda1", "sda", 100 * GiB), "children": [root]}])]
         with self.assertRaises(host.HostError) as e:
-            host.enable_persistence("erase-disk", "/dev/sda", "/dev/sda")
+            host.enable_persistence("erase-disk", "/dev/sda", "anything")
         self.assertEqual(e.exception.status, 404)
         self.assertEqual(self.tools.ran("wipefs"), [])
+
+    def test_a_swapped_disk_is_not_erased(self):
+        token = self.token("erase-disk", "/dev/sda")
+        # Someone pulls that disk out and plugs in another, which becomes /dev/sda too.
+        self.devices = [STICK, {**INTERNAL, "model": "Someone else's backup drive", "serial": "XYZ987"}, BUSY, CDROM]
+        self.fake_format()
+        self.tools.on(["wipefs"], "")
+        self.tools.on(["sfdisk", "--wipe", "always"], "")
+        with self.assertRaises(host.HostError) as e:
+            host.enable_persistence("erase-disk", "/dev/sda", token)
+        self.assertEqual(e.exception.status, 409)
+        self.assertEqual(self.tools.ran("wipefs") + self.tools.ran("mkfs.ext4"), [])
+
+    def test_tokens_follow_the_wwn_when_there_is_one(self):
+        a = {**INTERNAL, "wwn": "0x5002538e40a1b2c3", "serial": "S1"}
+        self.assertEqual(host.confirm_token("erase-disk", a), host.confirm_token("erase-disk", {**a, "serial": "S2"}))
+        self.assertNotEqual(host.confirm_token("erase-disk", a), host.confirm_token("erase-disk", {**a, "wwn": "0x5002538e40ffffff"}))
+        self.assertNotEqual(host.confirm_token("erase-disk", a), host.confirm_token("free-space", a))
+
+    def test_a_failed_setup_leaves_no_label_and_can_be_retried(self):
+        self.fake_format()
+        self.tools.on(["mount"], (32, "", "mount: wrong fs type"))
+
+        def append(args, script):
+            self.table["partitiontable"]["partitions"].append({"node": "/dev/sdb3", "start": ISO_SECTORS, "size": 3 * ISO_SECTORS, "type": "83"})
+            return ""
+
+        def delete(args, script):
+            self.table["partitiontable"]["partitions"].pop()
+            return ""
+        self.tools.on(["sfdisk", "--append"], append)
+        self.tools.on(["sfdisk", "--delete"], delete)
+        self.tools.on(["partx"], "")
+        with self.assertRaises(host.HostError) as e:
+            host.enable_persistence("free-space", "/dev/sdb", self.token("free-space", "/dev/sdb"))
+        self.assertEqual(e.exception.status, 500)
+        self.assertEqual(self.tools.ran("e2label"), [])
+        self.assertEqual(self.tools.ran("partx", "--delete"), [["partx", "--delete", "--nr", "3", "/dev/sdb"]])
+        self.assertIn(["sfdisk", "--delete", "--force", "--no-reread", "--no-tell-kernel", "/dev/sdb", "3"], self.tools.ran("sfdisk", "--delete"))
+        s = host.storage_status()
+        self.assertIsNone(s["pending"])
+        self.assertEqual([o["mode"] for o in s["options"]][:1], ["free-space"])
+        self.assertEqual(s["options"][0]["free"], 3 * GiB)
 
     def test_already_persistent_is_409(self):
         self.mounts.append(("/dev/sdb3", "/run/live/persistence/sdb3"))
         with self.assertRaises(host.HostError) as e:
-            host.enable_persistence("free-space", "/dev/sdb", "/dev/sdb")
+            host.enable_persistence("free-space", "/dev/sdb", "anything")
         self.assertEqual(e.exception.status, 409)
 
 

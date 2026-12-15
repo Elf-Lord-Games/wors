@@ -180,10 +180,11 @@ m.quit()
 
 stick = os.path.join(os.path.dirname(iso) or ".", "stick.img")  # not in outdir: that's uploaded
 shutil.copyfile(iso, stick)
-os.truncate(stick, 4 * 1024 ** 3)  # dd'd onto a 4 GB stick: the rest is empty space
+STICK_SIZE, STICK_SERIAL = 4 * 1024 ** 3, "WORSSTICK1"
+os.truncate(stick, STICK_SIZE)  # dd'd onto a 4 GB stick: the rest is empty space
 if shutil.which("sfdisk"):
     print(subprocess.run(["sfdisk", "--dump", stick], capture_output=True, text=True).stdout, flush=True)
-m = Machine("stick", ["-drive", f"file={stick},format=raw,if=virtio", "-boot", "c"])
+m = Machine("stick", ["-drive", f"file={stick},format=raw,if=virtio,serial={STICK_SERIAL}", "-boot", "c"])
 
 # Boot 1: everything is in RAM. Ask WOrS to keep files in the stick's free space.
 report = wait_for_boot(m, 1)
@@ -192,7 +193,12 @@ time.sleep(20 * slow)
 m.sign_in()
 m.settings("storage")
 m.shot("persist-1-live")
-m.terminal('curl -H X-WOrS-Host:1 -d \'{"mode":"free-space","device":"/dev/vda","confirm":"/dev/vda"}\' /_host/storage/enable', 60)
+# Settings sends the option's confirm_token back. The test can't read it off the
+# screen, but wors-diag printed GET /_host/storage to the serial port.
+storage = json.loads(re.search(r"^_host/storage: (\{.*\})\r?$", report, re.M).group(1))
+print("storage options:", storage["options"], flush=True)
+token = next(o["confirm_token"] for o in storage["options"] if o["mode"] == "free-space" and o["device"] == "/dev/vda")
+m.terminal(f'curl -H X-WOrS-Host:1 -d \'{{"mode":"free-space","device":"/dev/vda","confirm_token":"{token}"}}\' /_host/storage/enable', 60)
 m.shot("persist-1-enabled")
 m.settings("storage")
 m.shot("persist-1-pending")

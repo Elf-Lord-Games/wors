@@ -47,8 +47,8 @@ function fakeHost() {
       live: true, persistent: false, persistence: null, pending: null,
       medium: { device: 'sdb', model: 'Stick', size: 8 * GiB, removable: true, transport: 'usb' },
       options: [
-        { device: 'sdb', model: 'Stick', size: 8 * GiB, removable: true, transport: 'usb', mode: 'free-space', free: 6 * GiB, erases: false },
-        { device: 'sda', model: 'Internal SSD', size: 128 * GiB, removable: false, transport: 'sata', mode: 'erase-disk', erases: true },
+        { device: 'sdb', model: 'Stick', size: 8 * GiB, removable: true, transport: 'usb', mode: 'free-space', free: 6 * GiB, erases: false, confirm_token: 'tok-stick' },
+        { device: 'sda', model: 'Internal SSD', size: 128 * GiB, removable: false, transport: 'sata', mode: 'erase-disk', erases: true, confirm_token: 'tok-ssd' },
       ],
     },
   };
@@ -84,7 +84,9 @@ function fakeHost() {
     }
     if (path === 'storage') return reply(200, h.storage);
     if (path === 'storage/enable') {
-      if (body.confirm !== body.device) return reply(400, { error: 'confirm must repeat the device, to show a person agreed to this' });
+      const option = h.storage.options.find((o) => o.device === body.device && o.mode === body.mode);
+      if (!option) return reply(404, { error: `${body.device} isn't offered for ${body.mode}` });
+      if (body.confirm_token !== option.confirm_token) return reply(409, { error: `${body.device} isn't the disk you agreed to any more` });
       h.storage = { ...h.storage, options: [], pending: { device: `${body.device}3`, reboot: true } };
       return reply(202, { ok: true, device: `${body.device}3`, reboot: true });
     }
@@ -191,7 +193,7 @@ test('on a live USB, WOrS says files are in memory and keeps them only after you
   await expect(card).toHaveAttribute('data-state', 'pending');
   await expect(card).toContainText('Reboot to start keeping your files');
   await expect(card.getByRole('button', { name: 'Reboot now' })).toBeVisible();
-  expect(host.calls.filter((c) => c.path === 'storage/enable').map((c) => c.body)).toEqual([{ mode: 'free-space', device: 'sdb', confirm: 'sdb' }]);
+  expect(host.calls.filter((c) => c.path === 'storage/enable').map((c) => c.body)).toEqual([{ mode: 'free-space', device: 'sdb', confirm_token: 'tok-stick' }]);
   await page.screenshot({ path: `${shots}/host-storage.png` });
 
   // After the reboot it says so.

@@ -15,7 +15,7 @@ tiny, uses only the Python standard library, and listens on 127.0.0.1 only.
   POST /_host/rollback          go back to the WOrS this image shipped with
   GET  /_host/storage           are files kept across reboots, and where they could be
   POST /_host/storage/enable    keep files: {"mode": "free-space" | "erase-disk",
-                                "device": "/dev/sdb", "confirm": "/dev/sdb"}
+                                "device": "/dev/sdb", "confirm_token": "<from the option>"}
   GET  /_host/network           wired, Wi-Fi or offline
   GET  /_host/network/wifi      Wi-Fi networks in range (?rescan=1 to look again)
   POST /_host/network/connect   join a Wi-Fi network {"ssid": "...", "password": "..."}
@@ -43,6 +43,7 @@ by erasing another disk, and only after the user has confirmed it in WOrS.
 Network: Wi-Fi goes through NetworkManager's nmcli, run without a shell.
 """
 
+import hashlib
 import json
 import os
 import platform
@@ -236,7 +237,7 @@ def block_devices():
     RAID volume appears under every disk it spans, so it lists all of them.
     """
     out = run_ok(["lsblk", "-J", "-b", "-o",
-                  "NAME,PATH,PKNAME,TYPE,SIZE,RM,RO,MODEL,TRAN,LABEL,FSTYPE,MOUNTPOINT,MOUNTPOINTS,LOG-SEC"])
+                  "NAME,PATH,PKNAME,TYPE,SIZE,RM,RO,MODEL,SERIAL,WWN,TRAN,LABEL,FSTYPE,MOUNTPOINT,MOUNTPOINTS,LOG-SEC"])
     devices = {}
 
     def walk(nodes, top):
@@ -284,6 +285,19 @@ def describe(d):
         "removable": flag(d.get("rm")),
         "transport": d.get("tran"),
     }
+
+
+def confirm_token(mode, d):
+    """What a person agreed to: this mode, on this very disk.
+
+    The API treats it as opaque. Here it hashes the path with the disk's
+    identity (its WWN, else serial, model and size), so if the stick is
+    swapped for another between listing and confirming, the token no longer
+    matches and nothing is touched.
+    """
+    ident = d.get("wwn") or "|".join(str(d.get(k) or "").strip() for k in ("serial", "model"))
+    blob = json.dumps([mode, d["path"], ident, int(d.get("size") or 0)])
+    return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
 def free_space(disk):
@@ -335,7 +349,8 @@ def storage_status():
     if medium and medium.get("type") == "disk" and not flag(medium.get("ro")):
         fs_ = free_space(medium)
         if fs_ and fs_[2] >= MIN_FREE:
-            status["options"].append({**describe(medium), "mode": "free-space", "free": fs_[2], "erases": False})
+            status["options"].append({**describe(medium), "mode": "free-space", "free": fs_[2], "erases": False,
+                                      "confirm_token": confirm_token("free-space", medium)})
     medium_path = medium["path"] if medium else None
     swaps = active_swaps()
     for d in devices.values():
@@ -346,7 +361,8 @@ def storage_status():
         # Anything anywhere on it in use, at any depth, and it isn't offered.
         if any(busy(x, swaps) for x in devices.values() if d["path"] in x.get("_disks", ())):
             continue
-        status["options"].append({**describe(d), "mode": "erase-disk", "erases": True})
+        status["options"].append({**describe(d), "mode": "erase-disk", "erases": True,
+                                  "confirm_token": confirm_token("erase-disk", d)})
     return status
 
 
@@ -368,25 +384,39 @@ def wait_for(path, seconds=10):
 
 
 def make_persistence(part):
-    """Format a partition as WOrS's persistence and write persistence.conf."""
-    run_ok(["mkfs.ext4", "-F", "-q", "-L", PERSISTENCE_LABEL, part], timeout=600)
+    """Format a partition as WOrS's persistence and write persistence.conf.
+
+    The label goes on last: live-boot (and storage_status) only look for a
+    partition labelled "persistence", so a failure before that leaves an
+    unlabelled partition nobody uses, and the user can try again.
+    """
+    run_ok(["mkfs.ext4", "-F", "-q", part], timeout=600)
     mnt = tempfile.mkdtemp(prefix="wors-persistence-")
-    run_ok(["mount", part, mnt])
     try:
-        with open(os.path.join(mnt, "persistence.conf"), "w") as f:
-            f.write(PERSISTENCE_CONF)
+        run_ok(["mount", part, mnt])
+        try:
+            with open(os.path.join(mnt, "persistence.conf"), "w") as f:
+                f.write(PERSISTENCE_CONF)
+                f.flush()
+                os.fsync(f.fileno())
+        finally:
+            run(["umount", mnt])
     finally:
-        run(["umount", mnt])
-        os.rmdir(mnt)
+        try:
+            os.rmdir(mnt)
+        except OSError:
+            pass
+    run(["sync"])
+    run_ok(["e2label", part, PERSISTENCE_LABEL])
     run(["sync"])
 
 
-def enable_persistence(mode, device, confirm):
+def enable_persistence(mode, device, token):
     """Make the persistence partition the user picked in WOrS. Returns its device."""
     if mode not in ("free-space", "erase-disk"):
         raise HostError(400, 'mode must be "free-space" or "erase-disk"')
-    if not isinstance(device, str) or confirm != device:
-        raise HostError(400, "confirm must repeat the device, to show a person agreed to this")
+    if not isinstance(device, str) or not isinstance(token, str) or not token:
+        raise HostError(400, "send the option's confirm_token, to show a person agreed to this")
     if not storage_lock.acquire(blocking=False):
         raise HostError(409, "storage is already being set up")
     try:
@@ -396,6 +426,8 @@ def enable_persistence(mode, device, confirm):
         option = next((o for o in status["options"] if o["device"] == device and o["mode"] == mode), None)
         if not option:
             raise HostError(404, f"{device} isn't offered for {mode}")
+        if option["confirm_token"] != token:
+            raise HostError(409, f"{device} isn't the disk you agreed to any more (was it swapped?). Look again and confirm.")
         if mode == "free-space":
             disk = block_devices()[device]
             start, _, _ = free_space(disk)
@@ -404,14 +436,23 @@ def enable_persistence(mode, device, confirm):
             run_ok(["sfdisk", "--append", "--force", "--no-reread", "--no-tell-kernel",
                     "--wipe", "never", "--wipe-partitions", "never", device], input=f"start={start}, type=L\n")
             part = partition_node(device, start)
-            run_ok(["partx", "--add", "--nr", re.search(r"(\d+)$", part).group(1), device])
+            nr = re.search(r"(\d+)$", part).group(1)
+            try:
+                run_ok(["partx", "--add", "--nr", nr, device])
+                wait_for(part)
+                make_persistence(part)
+            except Exception:
+                # Give the space back, so trying again starts from where we were.
+                run(["partx", "--delete", "--nr", nr, device])
+                run(["sfdisk", "--delete", "--force", "--no-reread", "--no-tell-kernel", device, nr])
+                raise
         else:
             run(["wipefs", "--all", device])
             run_ok(["sfdisk", "--wipe", "always", device], input="label: dos\nstart=2048, type=L\n")
             run(["partx", "--update", device])
             part = partition_node(device, 2048)
-        wait_for(part)
-        make_persistence(part)
+            wait_for(part)
+            make_persistence(part)
         return part
     finally:
         storage_lock.release()
@@ -536,19 +577,38 @@ def wifi_connect(ssid, password=None):
         password = clean_text(password, "password", 64)
     else:
         password = None
-    saved = ssid in wifi_saved()
+    saved = wifi_saved().get(ssid, [])
     if saved and password is None:
         nmcli("--wait", "45", "connection", "up", "id", ssid, timeout=60)
         return
-    # A new password replaces whatever was saved for this network.
-    wifi_forget(ssid, missing_ok=True)
+    if saved:
+        # A new password for a saved network: try it on a copy, and only
+        # replace the saved profile once the copy has connected. A typo
+        # leaves the old one exactly as it was.
+        trial = "wors-trial-" + os.urandom(4).hex()
+        nmcli("connection", "clone", "uuid", saved[0], trial)
+        try:
+            nmcli("connection", "modify", "id", trial, "wifi-sec.psk", password)
+            nmcli("--wait", "45", "connection", "up", "id", trial, timeout=60)
+        except HostError as e:
+            try:
+                nmcli("connection", "delete", "id", trial)
+            except HostError:
+                pass
+            if e.status == 401:
+                raise HostError(401, "wrong password")
+            raise
+        for uuid in saved:
+            nmcli("connection", "delete", "uuid", uuid)
+        nmcli("connection", "modify", "id", trial, "connection.id", ssid)
+        return
     args = ["--wait", "45", "device", "wifi", "connect", ssid]
     if password is not None:
         args += ["password", password]
     try:
         nmcli(*args, timeout=60)
     except HostError as e:
-        # Don't keep a profile with a wrong password around: nmcli saves it anyway.
+        # Nothing was saved before, and a failed attempt isn't kept: nmcli saves it anyway.
         try:
             wifi_forget(ssid, missing_ok=True)
         except HostError:
@@ -681,7 +741,7 @@ class Handler(SimpleHTTPRequestHandler):
         if action == "/_host/storage/enable":
             def enable():
                 b = self._body()
-                part = enable_persistence(b.get("mode"), b.get("device"), b.get("confirm"))
+                part = enable_persistence(b.get("mode"), b.get("device"), b.get("confirm_token"))
                 return {"ok": True, "device": part, "reboot": True}
             return self._call(enable, 202)
         if action == "/_host/network/connect":
