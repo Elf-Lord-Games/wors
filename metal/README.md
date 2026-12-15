@@ -7,6 +7,8 @@ interrupts wake the kernel to poll QEMU's PS/2 keyboard and mouse. Press Space
 to invert the colors and press it again to restore them. Mouse motion moves
 the framebuffer cursor and the left button changes its fill. The kernel also
 reports relative mouse motion and buttons on the serial console.
+The kernel delivers raw set 2 keyboard press, repeat, and release events,
+including extended keys, through the runtime event queue.
 The image is intended for QEMU with OVMF and standard VGA. The Linux-based
 desktop ISO is built separately.
 

@@ -86,7 +86,7 @@ const Live = struct {
     session: *Session,
     log: *const fn ([]const u8) void,
     timers_fired: i32 = 0,
-    input_calls: i32 = 0,
+    space_transitions: i32 = 0,
     last_frame: ?u64 = null,
 
     fn poll(state: *anyopaque, pending: *events.Queue) !bool {
@@ -118,7 +118,7 @@ const Live = struct {
         }
         const export_name: [*:0]const u8, const arguments: [3]i64, const count: usize = switch (event) {
             .timer => .{ "tick", .{ 0, 0, 0 }, 0 },
-            .space => |pressed| .{ "space", .{ @intFromBool(pressed), 0, 0 }, 1 },
+            .key => |key| .{ "key", .{ key.code, @intFromBool(key.pressed), @intFromBool(key.repeat) }, 3 },
             .pointer => |motion| .{ "pointer", .{ motion.x, motion.y, motion.buttons }, 3 },
             .frame => unreachable,
         };
@@ -126,7 +126,10 @@ const Live = struct {
         const status = self.api.call(self.session, export_name, &arguments, count, &result, &diagnostic, diagnostic.len);
         const matches = switch (event) {
             .timer => result >= 42 + self.timers_fired and result <= @min(44, 43 + self.timers_fired),
-            .space => |pressed| result == 42 + 10 * self.timers_fired + self.input_calls + @as(i32, @intFromBool(pressed)),
+            .key => |key| result == if (key.isSpaceTransition())
+                42 + 10 * self.timers_fired + self.space_transitions + @as(i32, @intFromBool(key.pressed))
+            else
+                @as(i32, key.code) * 4 + @as(i32, @intFromBool(key.pressed)) * 2 + @as(i32, @intFromBool(key.repeat)),
             .pointer => |motion| result == pointerResult(motion),
             .frame => unreachable,
         };
@@ -140,9 +143,15 @@ const Live = struct {
                 self.timers_fired = result - 42;
                 if (previous != 2 and self.timers_fired == 2) self.log("WORS_METAL: QuickJS timers survived separate kernel events\r\n");
             },
-            .space => {
-                self.input_calls += 1;
-                self.log("WORS_METAL: QuickJS handled keyboard event\r\n");
+            .key => |key| {
+                if (key.isSpaceTransition()) {
+                    self.space_transitions += 1;
+                    self.log("WORS_METAL: QuickJS handled space transition\r\n");
+                } else if (key.code & 0x100 != 0) {
+                    self.log("WORS_METAL: QuickJS handled extended key event\r\n");
+                } else {
+                    self.log("WORS_METAL: QuickJS handled keyboard event\r\n");
+                }
             },
             .pointer => self.log("WORS_METAL: QuickJS handled pointer event\r\n"),
             .frame => unreachable,
@@ -297,7 +306,7 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\import {createTimers} from './runtime-timers.js';
         \\import {startNetwork} from './net/boot.js';
         \\let fired = 0;
-        \\let keyboardEvents = 0;
+        \\let spaceTransitions = 0;
         \\const timers = createTimers(platform.monotonicMillis);
         \\platform.setTimeout = timers.setTimeout;
         \\platform.clearTimeout = timers.clearTimeout;
@@ -322,8 +331,10 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\        ? await Promise.resolve(result + fired)
         \\        : -1;
         \\}
-        \\export async function space(pressed) {
-        \\    return await Promise.resolve(result + 10 * fired + keyboardEvents++ + pressed);
+        \\export async function key(code, pressed, repeat) {
+        \\    return await Promise.resolve(code === 0x29 && !repeat
+        \\        ? result + 10 * fired + spaceTransitions++ + pressed
+        \\        : code * 4 + pressed * 2 + repeat);
         \\}
         \\export async function pointer(x, y, buttons) {
         \\    return await Promise.resolve((buttons * 1024 + x) * 1024 + y);

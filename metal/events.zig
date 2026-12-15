@@ -1,4 +1,5 @@
 const std = @import("std");
+const Key = @import("scancodes.zig").Key;
 
 pub const PointerMotion = struct {
     x: i16,
@@ -8,7 +9,7 @@ pub const PointerMotion = struct {
 
 pub const Event = union(enum) {
     timer: u64,
-    space: bool,
+    key: Key,
     pointer: PointerMotion,
     frame: []const u8,
 };
@@ -39,10 +40,11 @@ pub const Queue = struct {
 test "kernel events retain FIFO order across wrap and queue-full leaves them intact" {
     var queue: Queue = .{};
     for (0..Queue.capacity) |tick| try queue.push(.{ .timer = tick });
-    try std.testing.expectError(error.EventQueueFull, queue.push(.{ .space = true }));
+    const key: Key = .{ .code = 0x29, .pressed = false, .repeat = false };
+    try std.testing.expectError(error.EventQueueFull, queue.push(.{ .key = key }));
     try std.testing.expectEqual(@as(u64, 0), queue.pop().?.timer);
-    try queue.push(.{ .space = false });
+    try queue.push(.{ .key = key });
     for (1..Queue.capacity) |tick| try std.testing.expectEqual(@as(u64, tick), queue.pop().?.timer);
-    try std.testing.expectEqual(false, queue.pop().?.space);
+    try std.testing.expectEqual(key, queue.pop().?.key);
     try std.testing.expect(queue.pop() == null);
 }

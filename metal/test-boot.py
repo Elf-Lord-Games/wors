@@ -29,6 +29,8 @@ TIMER = "WORS_METAL: timer interrupts verified"
 CLOCK = "WORS_METAL: UTC milliseconds "
 JS = "WORS_METAL: QuickJS timers survived separate kernel events"
 JS_INPUT = "WORS_METAL: QuickJS handled keyboard event"
+JS_EXTENDED = "WORS_METAL: QuickJS handled extended key event"
+JS_SPACE = "WORS_METAL: QuickJS handled space transition"
 JS_POINTER = "WORS_METAL: QuickJS handled pointer event"
 QUEUE = "WORS_METAL: block queue size "
 STORED = "WORS_METAL: storage write verified"
@@ -99,8 +101,8 @@ def wait_for_marker(process, serial_path, marker, timeout=5, count=1):
     raise RuntimeError(f"Timed out waiting for {marker!r}:\n{log}")
 
 
-def set_space(stream, pressed):
-    key = {"type": "qcode", "data": "spc"}
+def set_key(stream, code, pressed):
+    key = {"type": "qcode", "data": code}
     event = {"type": "key", "data": {"down": pressed, "key": key}}
     qmp_command(stream, "input-send-event", {"events": [event]})
 
@@ -192,27 +194,32 @@ def check_display_and_input(stream, process, work, quickjs):
     check_pointer(stream, process, serial_path, original)
     if quickjs:
         wait_for_marker(process, serial_path, JS_POINTER, count=3)
+        for code, marker in (("a", JS_INPUT), ("left", JS_EXTENDED)):
+            set_key(stream, code, True)
+            wait_for_marker(process, serial_path, marker)
+            set_key(stream, code, False)
+            wait_for_marker(process, serial_path, marker, count=2)
 
-    set_space(stream, True)
+    set_key(stream, "spc", True)
     wait_for_marker(process, serial_path, INVERTED)
     inverted = work / "framebuffer-inverted.ppm"
     qmp_command(stream, "screendump", {"filename": str(inverted)})
     check_framebuffer(inverted, inverted=True)
 
-    set_space(stream, False)
+    set_key(stream, "spc", False)
     released_log = wait_for_marker(process, serial_path, RELEASED)
     if released_log.count(INVERTED) != 1 or RESTORED in released_log:
         raise RuntimeError("Space changed the colors more than once before the second press")
 
-    set_space(stream, True)
+    set_key(stream, "spc", True)
     wait_for_marker(process, serial_path, RESTORED)
     restored = work / "framebuffer-restored.ppm"
     qmp_command(stream, "screendump", {"filename": str(restored)})
     check_framebuffer(restored)
-    set_space(stream, False)
+    set_key(stream, "spc", False)
     wait_for_marker(process, serial_path, RELEASED, count=2)
     if quickjs:
-        wait_for_marker(process, serial_path, JS_INPUT, count=4)
+        wait_for_marker(process, serial_path, JS_SPACE, count=4)
 
 
 def smoke_test(args, work, scratch=None, reboot=False):
