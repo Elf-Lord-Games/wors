@@ -92,6 +92,19 @@ def set_space(stream, pressed):
     qmp_command(stream, "input-send-event", {"events": [event]})
 
 
+def check_pointer(stream, process, serial_path):
+    motion = [
+        {"type": "rel", "data": {"axis": "x", "value": 14}},
+        {"type": "rel", "data": {"axis": "y", "value": -7}},
+    ]
+    qmp_command(stream, "input-send-event", {"events": motion})
+    wait_for_marker(process, serial_path, "WORS_METAL: pointer moved 14 -7, buttons 0")
+    for down in (True, False):
+        button = {"type": "btn", "data": {"button": "left", "down": down}}
+        qmp_command(stream, "input-send-event", {"events": [button]})
+        wait_for_marker(process, serial_path, f"WORS_METAL: pointer moved 0 0, buttons {int(down)}")
+
+
 def check_boot(work, reboot, quickjs):
     serial_path = work / "serial.log"
     boot_log = serial_path.read_text(errors="replace")
@@ -118,11 +131,12 @@ def check_boot(work, reboot, quickjs):
         raise RuntimeError("Cold reboot did not exercise a VirtIO queue of at least 1024 entries")
 
 
-def check_display_and_keyboard(stream, process, work, quickjs):
+def check_display_and_input(stream, process, work, quickjs):
     serial_path = work / "serial.log"
     original = work / "framebuffer.ppm"
     qmp_command(stream, "screendump", {"filename": str(original)})
     check_framebuffer(original)
+    check_pointer(stream, process, serial_path)
 
     set_space(stream, True)
     wait_for_marker(process, serial_path, INVERTED)
@@ -190,7 +204,7 @@ def smoke_test(args, work, scratch=None, reboot=False):
                     if "QMP" not in greeting:
                         raise RuntimeError("QEMU did not open a QMP session")
                     qmp_command(stream, "qmp_capabilities")
-                    check_display_and_keyboard(stream, process, work, args.quickjs)
+                    check_display_and_input(stream, process, work, args.quickjs)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -292,7 +306,7 @@ def main():
                     shutil.copyfile(source, args.artifacts / source.name)
             for source in reboot.glob("*.log"):
                 shutil.copyfile(source, args.artifacts / f"reboot-{source.name}")
-    print("WOrS handled timer and keyboard events, drew the framebuffer, and verified a FAT32 file update across two cold boots.")
+    print("WOrS verified timer, keyboard, pointer, and framebuffer output. A FAT32 file update survived a cold reboot.")
 
 
 if __name__ == "__main__":

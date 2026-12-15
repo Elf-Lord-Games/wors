@@ -3,8 +3,9 @@
 This x86-64 image boots a freestanding Zig kernel through UEFI. The kernel owns
 its stack, descriptor tables, page tables, and physical frame allocator. It
 logs through COM1 and draws directly into the framebuffer. Periodic PIT
-interrupts wake the kernel to poll QEMU's PS/2 keyboard. Press Space to invert
-the colors and press it again to restore them.
+interrupts wake the kernel to poll QEMU's PS/2 keyboard and mouse. Press Space
+to invert the colors and press it again to restore them. The kernel reports
+relative mouse motion and buttons on the serial console.
 The image is intended for QEMU with OVMF and standard VGA. The Linux-based
 desktop ISO is built separately.
 

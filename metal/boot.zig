@@ -170,7 +170,7 @@ fn checkStorage(storage: *Storage) !bool {
 fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     framebuffer.paint(false);
     serial("WORS_METAL: framebuffer painted\r\n");
-    try keyboard.start();
+    const pointer_available = try keyboard.start();
     timer.start();
     const initial_tick = timer.ticks();
     while (timer.ticks() -% initial_tick < 3) timer.idle();
@@ -185,6 +185,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     serial("WORS_METAL: keyboard ready\r\n");
 
     var space: keyboard.SpaceKey = .{};
+    var pointer: keyboard.Pointer = .{};
     var inverted = false;
     var pending: events.Queue = .{};
     var last_tick = timer.ticks();
@@ -197,15 +198,26 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
                 try pending.push(.{ .timer = tick });
             }
         }
-        if (space.poll()) |pressed| {
-            if (pressed) {
-                inverted = !inverted;
-                framebuffer.paint(inverted);
-                serial(if (inverted) "WORS_METAL: colors inverted\r\n" else "WORS_METAL: colors restored\r\n");
-            } else {
-                serial("WORS_METAL: space released\r\n");
+        for (0..16) |_| {
+            const record = keyboard.poll() orelse break;
+            if (record.auxiliary) {
+                if (pointer_available) {
+                    if (pointer.accept(record)) |event| {
+                        serial(try std.fmt.bufPrint(&line, "WORS_METAL: pointer moved {d} {d}, buttons {d}\r\n", .{
+                            event.x, event.y, event.buttons,
+                        }));
+                    }
+                }
+            } else if (space.accept(record)) |pressed| {
+                if (pressed) {
+                    inverted = !inverted;
+                    framebuffer.paint(inverted);
+                    serial(if (inverted) "WORS_METAL: colors inverted\r\n" else "WORS_METAL: colors restored\r\n");
+                } else {
+                    serial("WORS_METAL: space released\r\n");
+                }
+                if (runtime_loop != null) try pending.push(.{ .space = pressed });
             }
-            if (runtime_loop != null) try pending.push(.{ .space = pressed });
         }
         if (runtime_loop) |active| while (pending.pop()) |event| try active.dispatch(active.state, event);
     }
