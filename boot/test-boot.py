@@ -84,6 +84,19 @@ class Machine:
             subprocess.run(["convert", ppm, ppm[:-4] + ".png"], check=False)
             os.remove(ppm)
 
+    def dark(self):
+        """How much of the screen is black: WOrS's boot-failure screen is almost all black,
+        and its desktop has none."""
+        ppm = f"{outdir}/dark-check.ppm"
+        self.qmp("screendump", filename=ppm)
+        with open(ppm, "rb") as f:
+            data = f.read()
+        os.remove(ppm)
+        fields = data.split(maxsplit=4)  # P6, width, height, maxval, pixels
+        pixels = fields[4]
+        black = sum(1 for i in range(0, len(pixels) - 2, 3 * 7) if max(pixels[i:i + 3]) < 10)
+        return black / (len(pixels) // (3 * 7))
+
     def press(self, *keys):
         self.qmp("send-key", keys=[{"type": "qcode", "data": k} for k in keys])
         time.sleep(0.1)
@@ -105,6 +118,9 @@ class Machine:
         self.press("tab")
         self.press("ret")
         time.sleep(20 * slow)
+        # A new profile gets the first-run setup dialog, with "Get started" focused.
+        self.press("ret")
+        time.sleep(3 * slow)
 
     def terminal(self, command, wait=10):
         """Opens a WOrS Terminal (Alt+T) and runs one command in it."""
@@ -220,15 +236,20 @@ report = wait_for_boot(m, 3)
 print(report, flush=True)
 time.sleep(20 * slow)
 m.shot("persist-3-desktop")
+desktop_dark = m.dark()
+print(f"boot 3: {desktop_dark:.0%} of the screen is black", flush=True)
 m.terminal("cat /home/user/Desktop/persistence-proof.txt")
 m.shot("persist-3-file")
 m.quit()
-os.remove(stick)
+if not os.environ.get("WORS_KEEP_STICK"):
+    os.remove(stick)
 
 proof = re.search(r"persistence-proof-files: (\d+)", report)
 print("persistence-proof-files:", proof and proof.group(1), flush=True)
 if "/run/live/persistence/" not in report:
     raise SystemExit("FAIL: after two reboots, live-boot isn't using the persistence partition")
+if desktop_dark > 0.8:
+    raise SystemExit("FAIL: after a reboot with persistence, WOrS didn't reach its desktop; see persist-3-desktop.png")
 if not proof or int(proof.group(1)) == 0:
     print("WARNING: the proof file's text wasn't found in the Chromium profile; check persist-3-file.png", flush=True)
 print("done")

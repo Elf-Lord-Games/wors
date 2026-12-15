@@ -1759,6 +1759,12 @@ async function boot() {
       });
     }
     if (!navigator.serviceWorker.controller) throw new Error("kernel did not take control of this tab; rebooting");
+    const alive = await fetch(base + "sys/", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((j) => !!(j && j.kernel), () => false);
+    if (!alive) {
+      console.warn("WOrS: the kernel service worker is registered but not answering; reinstalling it");
+      await reg.unregister();
+      throw new Error("kernel is registered but not answering; reinstalling it");
+    }
   }).catch(async () => {
     if (!sessionStorage.getItem("wors-reloaded-twice")) {
       sessionStorage.setItem("wors-reloaded-twice", "1");
