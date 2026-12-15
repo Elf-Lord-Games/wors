@@ -26,7 +26,8 @@ HEAP = "WORS_METAL: kernel heap verified"
 PAINTED = "WORS_METAL: framebuffer painted"
 TIMER = "WORS_METAL: timer interrupts verified"
 CLOCK = "WORS_METAL: UTC milliseconds "
-JS = "WORS_METAL: QuickJS evaluated ES modules and promise jobs"
+JS = "WORS_METAL: QuickJS retained ES module state across timer events"
+JS_INPUT = "WORS_METAL: QuickJS handled keyboard event"
 QUEUE = "WORS_METAL: block queue size "
 STORED = "WORS_METAL: storage write verified"
 PERSISTED = "WORS_METAL: storage survived reboot"
@@ -92,12 +93,11 @@ def check_boot(work, reboot, quickjs):
     boot_log = serial_path.read_text(errors="replace")
     markers = [line for line in boot_log.splitlines() if line.startswith("WORS_METAL:")]
     before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER]
-    after_clock = [JS] if quickjs else []
-    after_queue = [PERSISTED if reboot else STORED, READY]
+    after_queue = [PERSISTED if reboot else STORED, READY] + ([JS] if quickjs else [])
     clock_index = len(before_clock)
-    queue_index = clock_index + 1 + len(after_clock)
+    queue_index = clock_index + 1
     if (len(markers) != queue_index + 1 + len(after_queue) or markers[:clock_index] != before_clock or
-            not markers[clock_index].startswith(CLOCK) or markers[clock_index + 1:queue_index] != after_clock or
+            not markers[clock_index].startswith(CLOCK) or
             not markers[queue_index].startswith(QUEUE) or markers[queue_index + 1:] != after_queue):
         raise RuntimeError(f"Unexpected boot marker sequence: {markers}")
     epoch_ms = int(markers[clock_index].removeprefix(CLOCK))
@@ -108,7 +108,7 @@ def check_boot(work, reboot, quickjs):
         raise RuntimeError("Cold reboot did not exercise a VirtIO queue of at least 1024 entries")
 
 
-def check_display_and_keyboard(stream, process, work):
+def check_display_and_keyboard(stream, process, work, quickjs):
     serial_path = work / "serial.log"
     original = work / "framebuffer.ppm"
     qmp_command(stream, "screendump", {"filename": str(original)})
@@ -132,6 +132,8 @@ def check_display_and_keyboard(stream, process, work):
     check_framebuffer(restored)
     set_space(stream, False)
     wait_for_marker(process, serial_path, RELEASED, count=2)
+    if quickjs:
+        wait_for_marker(process, serial_path, JS_INPUT, count=4)
 
 
 def smoke_test(args, work, scratch, reboot=False):
@@ -153,7 +155,7 @@ def smoke_test(args, work, scratch, reboot=False):
     ]
     with (work / "qemu.log").open("wb") as log, subprocess.Popen(command, stderr=log) as process:
         try:
-            wait_for_marker(process, serial_path, READY, timeout=45)
+            wait_for_marker(process, serial_path, JS if args.quickjs else READY, timeout=45)
             check_boot(work, reboot, args.quickjs)
             if reboot:
                 return
@@ -165,7 +167,7 @@ def smoke_test(args, work, scratch, reboot=False):
                     if "QMP" not in greeting:
                         raise RuntimeError("QEMU did not open a QMP session")
                     qmp_command(stream, "qmp_capabilities")
-                    check_display_and_keyboard(stream, process, work)
+                    check_display_and_keyboard(stream, process, work, args.quickjs)
         finally:
             if process.poll() is None:
                 process.kill()

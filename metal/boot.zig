@@ -10,6 +10,7 @@ const block = @import("block.zig");
 const fat = @import("fat.zig");
 const heap = @import("heap.zig");
 const clock = @import("clock.zig");
+const events = @import("events.zig");
 
 const com1 = 0x3f8;
 var memory_map: [128 * 1024]u8 align(8) = undefined;
@@ -17,7 +18,11 @@ var kernel_stack: [256 * 1024]u8 align(16) = undefined;
 var kernel_framebuffer: Framebuffer = undefined;
 var kernel_memory_map: uefi.tables.MemoryMapSlice = undefined;
 var frames: memory.Frames = .{};
-const Runtime = *const fn (*memory.Frames, *heap.Heap, clock.Clock, *const fn ([]const u8) void) anyerror!void;
+pub const RuntimeLoop = struct {
+    state: *anyopaque,
+    dispatch: *const fn (*anyopaque, events.Event) anyerror!void,
+};
+const Runtime = *const fn (*memory.Frames, *heap.Heap, clock.Clock, *const fn ([]const u8) void) anyerror!RuntimeLoop;
 var runtime: ?Runtime = null;
 
 const Framebuffer = struct {
@@ -139,22 +144,34 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const rtc = try clock.Clock.start();
     var line: [96]u8 = undefined;
     serial(try std.fmt.bufPrint(&line, "WORS_METAL: UTC milliseconds {d}\r\n", .{rtc.unixMillis()}));
-    if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, &serial);
+    const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, &serial) else null;
     try checkStorage();
     serial("WORS_METAL: keyboard ready\r\n");
 
     var space: keyboard.SpaceKey = .{};
     var inverted = false;
+    var pending: events.Queue = .{};
+    var last_tick = timer.ticks();
     while (true) {
         timer.idle();
-        const pressed = space.poll() orelse continue;
-        if (pressed) {
-            inverted = !inverted;
-            framebuffer.paint(inverted);
-            serial(if (inverted) "WORS_METAL: colors inverted\r\n" else "WORS_METAL: colors restored\r\n");
-        } else {
-            serial("WORS_METAL: space released\r\n");
+        if (runtime_loop != null) {
+            const tick = timer.ticks();
+            if (tick != last_tick) {
+                last_tick = tick;
+                try pending.push(.{ .timer = tick });
+            }
         }
+        if (space.poll()) |pressed| {
+            if (pressed) {
+                inverted = !inverted;
+                framebuffer.paint(inverted);
+                serial(if (inverted) "WORS_METAL: colors inverted\r\n" else "WORS_METAL: colors restored\r\n");
+            } else {
+                serial("WORS_METAL: space released\r\n");
+            }
+            if (runtime_loop != null) try pending.push(.{ .space = pressed });
+        }
+        if (runtime_loop) |active| while (pending.pop()) |event| try active.dispatch(active.state, event);
     }
 }
 

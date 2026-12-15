@@ -30,9 +30,10 @@ Ubuntu paths.
 The QuickJS-NG host test exercises evaluation, relative ES module imports,
 promise jobs, exceptions, and cleanup using the kernel heap. A second image
 embeds the statically linked engine. The guest imports a module with top-level
-`await`, checks a regular expression and the kernel's UTC clock, and verifies
-the module's result. The guest runs a trusted bootstrap script and has no Linux
-syscall handler. The persistent JavaScript host and browser engine are later
+`await`, checks a regular expression and the kernel's UTC clock, and retains
+the module while the kernel loop delivers timer and keyboard events through a
+bounded queue. The guest runs a trusted bootstrap script and has no Linux
+syscall handler. Wiring the WOrS host hooks and browser engine are later
 milestones.
 
 ```sh

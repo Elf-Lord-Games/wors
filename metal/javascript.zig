@@ -67,6 +67,10 @@ pub const Module = extern struct {
 pub const Modules = extern struct { entries: [*]const Module, count: usize };
 
 extern fn wors_quickjs_eval(*const Native.Functions, *anyopaque, [*:0]const u8, usize, ?*const Modules, *i32, [*]u8, usize) c_int;
+const NativeSession = opaque {};
+extern fn wors_quickjs_open(*const Native.Functions, *anyopaque, [*:0]const u8, usize, *const Modules, *?*NativeSession, [*]u8, usize) c_int;
+extern fn wors_quickjs_call(*NativeSession, [*:0]const u8, i32, *i32, [*]u8, usize) c_int;
+extern fn wors_quickjs_close(*NativeSession) void;
 
 pub fn evaluate(heap: *Heap, script: [:0]const u8, modules: ?*const Modules, diagnostic: []u8) error{ OutOfMemory, JavaScriptException, InvalidResult }!i32 {
     var result: i32 = 0;
@@ -110,5 +114,35 @@ test "QuickJS loads relative ES modules, drains jobs, and reports rejected or st
     try std.testing.expectEqualStrings("Error: rejected", std.mem.sliceTo(&diagnostic, 0));
     try std.testing.expectError(error.JavaScriptException, evaluate(&heap, "await new Promise(() => {});", &modules, &diagnostic));
     try std.testing.expect(std.mem.indexOf(u8, std.mem.sliceTo(&diagnostic, 0), "waiting for a host event") != null);
+    try std.testing.expect(heap.allocate(backing.len - 16) != null);
+}
+
+test "a QuickJS session retains module state and remains usable after an exported callback throws" {
+    const backing = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(16), 4 * 1024 * 1024);
+    defer std.testing.allocator.free(backing);
+    var heap = Heap.init(backing);
+    const sources = [_]Module{};
+    const modules: Modules = .{ .entries = &sources, .count = sources.len };
+    const source =
+        \\let counter = 0;
+        \\export async function update(value) {
+        \\  if (value < 0) throw new Error('negative');
+        \\  return await Promise.resolve(counter += value);
+        \\}
+    ;
+    var diagnostic: [128]u8 = @splat(0);
+    var session: ?*NativeSession = null;
+    try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_open(&Native.functions, &heap, source, source.len, &modules, &session, &diagnostic, diagnostic.len));
+    const active = session.?;
+    {
+        defer wors_quickjs_close(active);
+        var result: i32 = 0;
+        try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_call(active, "update", 19, &result, &diagnostic, diagnostic.len));
+        try std.testing.expectEqual(@as(i32, 19), result);
+        try std.testing.expectEqual(@as(c_int, 2), wors_quickjs_call(active, "update", -1, &result, &diagnostic, diagnostic.len));
+        try std.testing.expectEqualStrings("Error: negative", std.mem.sliceTo(&diagnostic, 0));
+        try std.testing.expectEqual(@as(c_int, 0), wors_quickjs_call(active, "update", 23, &result, &diagnostic, diagnostic.len));
+        try std.testing.expectEqual(@as(i32, 42), result);
+    }
     try std.testing.expect(heap.allocate(backing.len - 16) != null);
 }

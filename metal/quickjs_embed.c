@@ -1,5 +1,13 @@
 #include "quickjs_embed.h"
 
+struct wors_session {
+    JSRuntime *runtime;
+    JSContext *context;
+    JSValue namespace;
+    JSMallocFunctions allocator;
+    void *opaque;
+};
+
 static JSModuleDef *load_module(JSContext *context, const char *name, void *opaque)
 {
     const struct wors_modules *modules = opaque;
@@ -19,83 +27,53 @@ static JSModuleDef *load_module(JSContext *context, const char *name, void *opaq
     return NULL;
 }
 
-static JSValue eval_module(JSContext *context, const char *source, size_t length)
+/* Consumes the supplied value, including when draining the queue fails. */
+static JSValue settle(JSContext *context, JSValue value)
+{
+    JSRuntime *runtime = JS_GetRuntime(context);
+    unsigned jobs = 0;
+    while (JS_PromiseState(context, value) == JS_PROMISE_PENDING) {
+        if (jobs++ == 4096) {
+            JS_FreeValue(context, value);
+            return JS_ThrowInternalError(context, "microtask budget exhausted");
+        }
+        JSContext *job_context = NULL;
+        int status = JS_ExecutePendingJob(runtime, &job_context);
+        if (status < 0) {
+            JS_FreeValue(context, value);
+            return JS_Throw(context, JS_GetException(job_context));
+        }
+        if (status == 0) {
+            JS_FreeValue(context, value);
+            return JS_ThrowInternalError(context, "JavaScript is waiting for a host event");
+        }
+    }
+    JSPromiseStateEnum state = JS_PromiseState(context, value);
+    if (state == JS_PROMISE_NOT_A_PROMISE)
+        return value;
+    JSValue result = JS_PromiseResult(context, value);
+    JS_FreeValue(context, value);
+    return state == JS_PROMISE_REJECTED ? JS_Throw(context, result) : result;
+}
+
+static JSValue load_namespace(JSContext *context, const char *source, size_t length)
 {
     JSValue compiled = JS_Eval(context, source, length, "wors-bootstrap.js",
                                JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(compiled))
         return compiled;
     JSModuleDef *definition = JS_VALUE_GET_PTR(compiled);
-    JSValue completion = JS_EvalFunction(context, compiled);
+    JSValue completion = settle(context, JS_EvalFunction(context, compiled));
     if (JS_IsException(completion))
         return completion;
-
-    JSRuntime *runtime = JS_GetRuntime(context);
-    unsigned jobs = 0;
-    while (JS_PromiseState(context, completion) == JS_PROMISE_PENDING) {
-        if (jobs++ == 4096) {
-            JS_FreeValue(context, completion);
-            return JS_ThrowInternalError(context, "bootstrap microtask budget exhausted");
-        }
-        JSContext *job_context = NULL;
-        int status = JS_ExecutePendingJob(runtime, &job_context);
-        if (status < 0) {
-            JS_FreeValue(context, completion);
-            return JS_Throw(context, JS_GetException(job_context));
-        }
-        if (status == 0) {
-            JS_FreeValue(context, completion);
-            return JS_ThrowInternalError(context, "bootstrap is waiting for a host event");
-        }
-    }
-    if (JS_PromiseState(context, completion) == JS_PROMISE_REJECTED) {
-        JSValue exception = JS_PromiseResult(context, completion);
-        JS_FreeValue(context, completion);
-        return JS_Throw(context, exception);
-    }
     JS_FreeValue(context, completion);
-
-    JSValue namespace = JS_GetModuleNamespace(context, definition);
-    if (JS_IsException(namespace))
-        return namespace;
-    JSValue result = JS_GetPropertyStr(context, namespace, "default");
-    JS_FreeValue(context, namespace);
-    return result;
+    return JS_GetModuleNamespace(context, definition);
 }
 
-/* Keep JSValue layout and all inline QuickJS APIs on the C side of the bridge. */
-int wors_quickjs_eval(const JSMallocFunctions *allocator, void *opaque,
-                      const char *source, size_t length,
-                      const struct wors_modules *modules, int32_t *result,
-                      char *diagnostic, size_t diagnostic_size)
+static void capture_exception(JSContext *context, char *diagnostic, size_t diagnostic_size)
 {
-    JSRuntime *runtime = JS_NewRuntime2(allocator, opaque);
-    if (!runtime)
-        return 1;
-
-    JS_SetMemoryLimit(runtime, 3 * 1024 * 1024);
-    JS_SetMaxStackSize(runtime, 128 * 1024);
-    JSContext *context = JS_NewContext(runtime);
-    if (!context) {
-        JS_FreeRuntime(runtime);
-        return 1;
-    }
-
-    JSValue value;
-    if (modules) {
-        JS_SetModuleLoaderFunc(runtime, NULL, load_module, (void *)modules);
-        value = eval_module(context, source, length);
-    } else {
-        value = JS_Eval(context, source, length, "wors-bootstrap.js", JS_EVAL_TYPE_GLOBAL);
-    }
-    int status = 0;
-    if (JS_IsException(value))
-        status = 2;
-    else if (JS_ToInt32(context, result, value) < 0)
-        status = 3;
-
-    if (status != 0 && diagnostic_size != 0) {
-        JSValue exception = JS_GetException(context);
+    JSValue exception = JS_GetException(context);
+    if (diagnostic_size != 0) {
         const char *message = JS_ToCString(context, exception);
         if (message) {
             size_t size = strlen(message);
@@ -105,10 +83,119 @@ int wors_quickjs_eval(const JSMallocFunctions *allocator, void *opaque,
             diagnostic[size] = '\0';
             JS_FreeCString(context, message);
         }
-        JS_FreeValue(context, exception);
+    }
+    JS_FreeValue(context, exception);
+}
+
+static int read_number(JSContext *context, JSValue value, int32_t *result,
+                       char *diagnostic, size_t diagnostic_size)
+{
+    int status = 0;
+    if (JS_IsException(value))
+        status = 2;
+    else if (JS_ToInt32(context, result, value) < 0)
+        status = 3;
+    if (status != 0)
+        capture_exception(context, diagnostic, diagnostic_size);
+    JS_FreeValue(context, value);
+    return status;
+}
+
+static JSRuntime *create_runtime(const JSMallocFunctions *allocator, void *opaque)
+{
+    JSRuntime *runtime = JS_NewRuntime2(allocator, opaque);
+    if (runtime) {
+        JS_SetMemoryLimit(runtime, 3 * 1024 * 1024);
+        JS_SetMaxStackSize(runtime, 128 * 1024);
+    }
+    return runtime;
+}
+
+int wors_quickjs_open(const JSMallocFunctions *allocator, void *opaque,
+                      const char *source, size_t length,
+                      const struct wors_modules *modules, struct wors_session **result,
+                      char *diagnostic, size_t diagnostic_size)
+{
+    *result = NULL;
+    struct wors_session *session = allocator->js_calloc(opaque, 1, sizeof(*session));
+    if (!session)
+        return 1;
+    session->allocator = *allocator;
+    session->opaque = opaque;
+    session->runtime = create_runtime(allocator, opaque);
+    if (session->runtime)
+        session->context = JS_NewContext(session->runtime);
+    if (!session->context) {
+        wors_quickjs_close(session);
+        return 1;
+    }
+    JS_SetModuleLoaderFunc(session->runtime, NULL, load_module, (void *)modules);
+    session->namespace = load_namespace(session->context, source, length);
+    if (JS_IsException(session->namespace)) {
+        capture_exception(session->context, diagnostic, diagnostic_size);
+        wors_quickjs_close(session);
+        return 2;
+    }
+    *result = session;
+    return 0;
+}
+
+int wors_quickjs_call(struct wors_session *session, const char *export_name,
+                      int32_t argument, int32_t *result, char *diagnostic,
+                      size_t diagnostic_size)
+{
+    JSContext *context = session->context;
+    JSValue function = JS_GetPropertyStr(context, session->namespace, export_name);
+    if (JS_IsException(function))
+        return read_number(context, function, result, diagnostic, diagnostic_size);
+    JSValue arg = JS_NewInt32(context, argument);
+    JSValue value = JS_Call(context, function, JS_UNDEFINED, 1, &arg);
+    JS_FreeValue(context, arg);
+    JS_FreeValue(context, function);
+    return read_number(context, settle(context, value), result, diagnostic, diagnostic_size);
+}
+
+void wors_quickjs_close(struct wors_session *session)
+{
+    if (session->context) {
+        JS_FreeValue(session->context, session->namespace);
+        JS_FreeContext(session->context);
+    }
+    if (session->runtime)
+        JS_FreeRuntime(session->runtime);
+    session->allocator.js_free(session->opaque, session);
+}
+
+/* Keep JSValue layout and all inline QuickJS APIs on the C side of the bridge. */
+int wors_quickjs_eval(const JSMallocFunctions *allocator, void *opaque,
+                      const char *source, size_t length,
+                      const struct wors_modules *modules, int32_t *result,
+                      char *diagnostic, size_t diagnostic_size)
+{
+    if (modules) {
+        struct wors_session *session;
+        int status = wors_quickjs_open(allocator, opaque, source, length, modules,
+                                       &session, diagnostic, diagnostic_size);
+        if (status != 0)
+            return status;
+        JSValue value = JS_GetPropertyStr(session->context, session->namespace, "default");
+        status = read_number(session->context, value, result, diagnostic, diagnostic_size);
+        wors_quickjs_close(session);
+        return status;
     }
 
-    JS_FreeValue(context, value);
+    JSRuntime *runtime = create_runtime(allocator, opaque);
+    if (!runtime)
+        return 1;
+
+    JSContext *context = JS_NewContext(runtime);
+    if (!context) {
+        JS_FreeRuntime(runtime);
+        return 1;
+    }
+
+    JSValue value = JS_Eval(context, source, length, "wors-bootstrap.js", JS_EVAL_TYPE_GLOBAL);
+    int status = read_number(context, value, result, diagnostic, diagnostic_size);
     JS_FreeContext(context);
     JS_FreeRuntime(runtime);
     return status;

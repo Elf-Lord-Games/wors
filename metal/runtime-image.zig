@@ -5,6 +5,7 @@ const Heap = @import("heap.zig").Heap;
 const clock = @import("clock.zig");
 const timer = @import("timer.zig");
 const javascript = @import("javascript.zig");
+const events = @import("events.zig");
 
 const image = @embedFile(".cache/quickjs-native.elf");
 const load_type = 1;
@@ -15,8 +16,56 @@ const Hooks = extern struct {
     utc_millis: *const fn () callconv(javascript.sysv) u64,
     monotonic_millis: *const fn () callconv(javascript.sysv) u64,
 };
-const Entry = *const fn (*const Hooks, [*:0]const u8, usize, *const javascript.Modules, *i32, [*]u8, usize) callconv(javascript.sysv) c_int;
+const Session = opaque {};
+const Api = extern struct {
+    open: *const fn ([*:0]const u8, usize, *const javascript.Modules, *?*Session, [*]u8, usize) callconv(javascript.sysv) c_int,
+    call: *const fn (*Session, [*:0]const u8, i32, *i32, [*]u8, usize) callconv(javascript.sysv) c_int,
+    close: *const fn (*Session) callconv(javascript.sysv) void,
+};
+const Entry = *const fn (*const Hooks) callconv(javascript.sysv) *const Api;
+const sources = [_]javascript.Module{javascript.Module.make("calculation.js", "export const result = await Promise.resolve([2,3,7].reduce((a,b) => a*b, 1));")};
+const modules: javascript.Modules = .{ .entries = &sources, .count = sources.len };
 var runtime_clock: clock.Clock = undefined;
+var live: Live = undefined;
+
+const Live = struct {
+    api: *const Api,
+    session: *Session,
+    log: *const fn ([]const u8) void,
+    timer_calls: u8 = 0,
+    input_calls: i32 = 0,
+
+    fn dispatch(state: *anyopaque, event: events.Event) !void {
+        const self: *Live = @ptrCast(@alignCast(state));
+        const export_name: [*:0]const u8, const value: i32, const expected: i32 = switch (event) {
+            .timer => blk: {
+                if (self.timer_calls == 2) return;
+                break :blk .{ "tick", 0, 42 + @as(i32, self.timer_calls) };
+            },
+            .space => |pressed| .{ "space", @intFromBool(pressed), 62 + self.input_calls + @intFromBool(pressed) },
+        };
+
+        var result: i32 = 0;
+        var diagnostic: [160]u8 = @splat(0);
+        asm volatile ("cli" ::: .{ .memory = true });
+        const status = self.api.call(self.session, export_name, value, &result, &diagnostic, diagnostic.len);
+        const success = status == 0 and result == expected;
+        if (!success) self.api.close(self.session);
+        asm volatile ("sti" ::: .{ .memory = true });
+        if (!success) return reportFailure(self.log, &diagnostic);
+
+        switch (event) {
+            .timer => {
+                self.timer_calls += 1;
+                if (self.timer_calls == 2) self.log("WORS_METAL: QuickJS retained ES module state across timer events\r\n");
+            },
+            .space => {
+                self.input_calls += 1;
+                self.log("WORS_METAL: QuickJS handled keyboard event\r\n");
+            },
+        }
+    }
+};
 
 fn get(comptime T: type, bytes: []const u8, offset: usize) T {
     return std.mem.readInt(T, bytes[offset..][0..@sizeOf(T)], .little);
@@ -77,7 +126,14 @@ fn monotonicMillis() callconv(javascript.sysv) u64 {
     return timer.ticks() * 10;
 }
 
-fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]const u8) void) !void {
+fn reportFailure(log: *const fn ([]const u8) void, diagnostic: []const u8) error{QuickJsBootstrapFailed} {
+    log("WORS_METAL: QuickJS diagnostic: ");
+    log(std.mem.sliceTo(diagnostic, 0));
+    log("\r\n");
+    return error.QuickJsBootstrapFailed;
+}
+
+fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]const u8) void) !boot.RuntimeLoop {
     runtime_clock = rtc;
     const entry = try load(frames, image);
     const hooks: Hooks = .{
@@ -86,14 +142,24 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
         .utc_millis = &utcMillis,
         .monotonic_millis = &monotonicMillis,
     };
-    const sources = [_]javascript.Module{javascript.Module.make("calculation.js", "export const result = await Promise.resolve([2,3,7].reduce((a,b) => a*b, 1));")};
-    const modules: javascript.Modules = .{ .entries = &sources, .count = sources.len };
-    const source = "import {result} from './calculation.js'; export default Date.now() > 1700000000000 && /^wors$/.test('wors') ? result : -1;";
-    var result: i32 = 0;
+    const source =
+        \\import {result} from './calculation.js';
+        \\let calls = 0;
+        \\let keyboardEvents = 0;
+        \\export async function tick(value) {
+        \\    return Date.now() > 1700000000000 && /^wors$/.test('wors')
+        \\        ? await Promise.resolve(result + value + calls++)
+        \\        : -1;
+        \\}
+        \\export async function space(pressed) {
+        \\    return await Promise.resolve(result + 10 * calls + keyboardEvents++ + pressed);
+        \\}
+    ;
     var diagnostic: [160]u8 = @splat(0);
+    var session_ptr: ?*Session = null;
 
     // The static C library can use the SysV red zone. Keep interrupts masked
-    // for this short, synchronous bootstrap before user-mode execution exists.
+    // during calls into the engine before user-mode execution exists.
     // No Linux syscall ABI is installed. Keep SYSCALL disabled as well so an
     // accidental libc syscall cannot enter a leftover firmware handler.
     asm volatile (
@@ -103,15 +169,13 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, log: *const fn ([]
         \\andl $-2, %%eax
         \\wrmsr
         ::: .{ .rax = true, .rcx = true, .rdx = true, .memory = true });
-    const status = entry(&hooks, source, source.len, &modules, &result, &diagnostic, diagnostic.len);
+    const api = entry(&hooks);
+    const status = api.open(source, source.len, &modules, &session_ptr, &diagnostic, diagnostic.len);
     asm volatile ("sti" ::: .{ .memory = true });
-    if (status != 0 or result != 42) {
-        log("WORS_METAL: QuickJS diagnostic: ");
-        log(std.mem.sliceTo(&diagnostic, 0));
-        log("\r\n");
-        return error.QuickJsBootstrapFailed;
-    }
-    log("WORS_METAL: QuickJS evaluated ES modules and promise jobs\r\n");
+    const session = session_ptr orelse return reportFailure(log, &diagnostic);
+    if (status != 0) return reportFailure(log, &diagnostic);
+    live = .{ .api = api, .session = session, .log = log };
+    return .{ .state = &live, .dispatch = &Live.dispatch };
 }
 
 pub fn main() void {

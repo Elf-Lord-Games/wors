@@ -12,23 +12,35 @@ struct wors_runtime_hooks {
     uint64_t (*monotonic_millis)(void);
 };
 
-static const struct wors_runtime_hooks *host;
+struct wors_runtime_api {
+    int (*open)(const char *, size_t, const struct wors_modules *, struct wors_session **, char *, size_t);
+    int (*call)(struct wors_session *, const char *, int32_t, int32_t *, char *, size_t);
+    void (*close)(struct wors_session *);
+};
+
+static struct wors_runtime_hooks host;
 static int platform_errno;
 
-int wors_quickjs_entry(const struct wors_runtime_hooks *hooks, const char *source,
-                       size_t length, const struct wors_modules *modules,
-                       int32_t *result, char *message, size_t capacity)
+static int open_session(const char *source, size_t length,
+                        const struct wors_modules *modules, struct wors_session **session,
+                        char *message, size_t capacity)
 {
-    host = hooks;
-    return wors_quickjs_eval(&hooks->allocator, hooks->heap, source, length, modules,
-                             result, message, capacity);
+    return wors_quickjs_open(&host.allocator, host.heap, source, length, modules,
+                             session, message, capacity);
 }
 
-void *malloc(size_t size) { return host->allocator.js_malloc(host->heap, size); }
-void *calloc(size_t count, size_t size) { return host->allocator.js_calloc(host->heap, count, size); }
-void *realloc(void *ptr, size_t size) { return host->allocator.js_realloc(host->heap, ptr, size); }
-void free(void *ptr) { host->allocator.js_free(host->heap, ptr); }
-size_t malloc_usable_size(void *ptr) { return host->allocator.js_malloc_usable_size(ptr); }
+const struct wors_runtime_api *wors_quickjs_entry(const struct wors_runtime_hooks *hooks)
+{
+    static const struct wors_runtime_api api = {open_session, wors_quickjs_call, wors_quickjs_close};
+    host = *hooks;
+    return &api;
+}
+
+void *malloc(size_t size) { return host.allocator.js_malloc(host.heap, size); }
+void *calloc(size_t count, size_t size) { return host.allocator.js_calloc(host.heap, count, size); }
+void *realloc(void *ptr, size_t size) { return host.allocator.js_realloc(host.heap, ptr, size); }
+void free(void *ptr) { host.allocator.js_free(host.heap, ptr); }
+size_t malloc_usable_size(void *ptr) { return host.allocator.js_malloc_usable_size(ptr); }
 
 int *__wrap___errno_location(void) { return &platform_errno; }
 int *__wrap____errno_location(void) { return &platform_errno; }
@@ -36,7 +48,7 @@ int *__wrap____errno_location(void) { return &platform_errno; }
 int gettimeofday(struct timeval *restrict time, void *restrict timezone)
 {
     (void)timezone;
-    uint64_t ms = host->utc_millis();
+    uint64_t ms = host.utc_millis();
     time->tv_sec = ms / 1000;
     time->tv_usec = (ms % 1000) * 1000;
     return 0;
@@ -44,7 +56,7 @@ int gettimeofday(struct timeval *restrict time, void *restrict timezone)
 
 int clock_gettime(clockid_t id, struct timespec *time)
 {
-    uint64_t ms = id == CLOCK_REALTIME ? host->utc_millis() : host->monotonic_millis();
+    uint64_t ms = id == CLOCK_REALTIME ? host.utc_millis() : host.monotonic_millis();
     time->tv_sec = ms / 1000;
     time->tv_nsec = (ms % 1000) * 1000000;
     return 0;
