@@ -556,10 +556,18 @@ async function copyFromServer(m, onlyMissing = false) {
 
 const pkey = (m, pid) => `${m}:${String(pid).padStart(8, '0')}`;
 async function procList(m) { return (await idbAll('proc', `${m}:`, `${m}:￿`)).map(([, v]) => v); }
-async function nextPid(m) {
-  const n = (await idbGet('meta', `${m}:nextpid`)) || 2;
-  await idbPut('meta', `${m}:nextpid`, n + 1);
-  return n;
+// Hand out pids one at a time. Two spawns at once used to read the same counter before either
+// wrote it back, so both got the same pid and the second replaced the first in the process table.
+// The kernel is one instance, so chaining the read and the write is enough.
+let pidLock = Promise.resolve();
+function nextPid(m) {
+  const next = pidLock.then(async () => {
+    const n = (await idbGet('meta', `${m}:nextpid`)) || 2;
+    await idbPut('meta', `${m}:nextpid`, n + 1);
+    return n;
+  });
+  pidLock = next.catch(() => {});
+  return next;
 }
 function fakeMem(bundled) {
   return bundled ? 1800 + Math.floor(Math.random() * 900) : 40 + Math.floor(Math.random() * 260);

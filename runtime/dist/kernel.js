@@ -561,10 +561,16 @@ Things to try:
   async function procList(m) {
     return (await idbAll("proc", `${m}:`, `${m}:\uFFFF`)).map(([, v]) => v);
   }
-  async function nextPid(m) {
-    const n = await idbGet("meta", `${m}:nextpid`) || 2;
-    await idbPut("meta", `${m}:nextpid`, n + 1);
-    return n;
+  var pidLock = Promise.resolve();
+  function nextPid(m) {
+    const next = pidLock.then(async () => {
+      const n = await idbGet("meta", `${m}:nextpid`) || 2;
+      await idbPut("meta", `${m}:nextpid`, n + 1);
+      return n;
+    });
+    pidLock = next.catch(() => {
+    });
+    return next;
   }
   function fakeMem(bundled) {
     return bundled ? 1800 + Math.floor(Math.random() * 900) : 40 + Math.floor(Math.random() * 260);
