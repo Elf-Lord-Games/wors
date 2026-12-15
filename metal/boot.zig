@@ -11,6 +11,7 @@ const fat = @import("fat.zig");
 const heap = @import("heap.zig");
 const clock = @import("clock.zig");
 const events = @import("events.zig");
+const cursor_overlay = @import("cursor.zig");
 
 const com1 = 0x3f8;
 var memory_map: [128 * 1024]u8 align(8) = undefined;
@@ -62,6 +63,10 @@ const Framebuffer = struct {
 
     fn color(self: Framebuffer, r: u32, g: u32, b: u32) u32 {
         return if (self.rgb) r | (g << 8) | (b << 16) else b | (g << 8) | (r << 16);
+    }
+
+    fn surface(self: Framebuffer) cursor_overlay.Surface {
+        return .{ .pixels = self.pixels, .width = self.width, .height = self.height, .stride = self.stride };
     }
 
     fn paint(self: Framebuffer, inverted: bool) void {
@@ -172,6 +177,9 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     framebuffer.paint(false);
     serial("WORS_METAL: framebuffer painted\r\n");
     const pointer_available = try keyboard.start();
+    const surface = framebuffer.surface();
+    var cursor = cursor_overlay.Cursor.centered(surface);
+    if (pointer_available) cursor.draw(surface);
     timer.start();
     const initial_tick = timer.ticks();
     while (timer.ticks() -% initial_tick < 3) timer.idle();
@@ -205,6 +213,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
             if (record.auxiliary) {
                 if (!pointer_available) continue;
                 const event = pointer.accept(record) orelse continue;
+                cursor.move(surface, event);
                 serial(try std.fmt.bufPrint(&line, "WORS_METAL: pointer moved {d} {d}, buttons {d}\r\n", .{
                     event.x, event.y, event.buttons,
                 }));
@@ -212,7 +221,9 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
             } else if (space.accept(record)) |pressed| {
                 if (pressed) {
                     inverted = !inverted;
+                    cursor.erase(surface);
                     framebuffer.paint(inverted);
+                    if (pointer_available) cursor.draw(surface);
                     serial(if (inverted) "WORS_METAL: colors inverted\r\n" else "WORS_METAL: colors restored\r\n");
                 } else {
                     serial("WORS_METAL: space released\r\n");

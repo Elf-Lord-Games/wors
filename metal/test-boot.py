@@ -62,17 +62,26 @@ def qmp_command(stream, command, arguments=None):
     raise RuntimeError(f"QEMU disconnected during {command}")
 
 
-def check_framebuffer(path, inverted=False):
+def read_framebuffer(path):
     magic, dimensions, depth, pixels = path.read_bytes().split(b"\n", 3)
     width, height = map(int, dimensions.split())
     if magic != b"P6" or depth != b"255" or min(width, height) < 4 or len(pixels) != width * height * 3:
         raise RuntimeError("QEMU did not produce a valid RGB screenshot")
+    return width, height, pixels
+
+
+def pixel_at(pixels, width, x, y):
+    offset = 3 * (y * width + x)
+    return tuple(pixels[offset:offset + 3])
+
+
+def check_framebuffer(path, inverted=False):
+    width, height, pixels = read_framebuffer(path)
     for column, row, expected in EXPECTED:
         if inverted:
             expected = tuple(255 - channel for channel in expected)
         x, y = width * column // 4, height * row // 4
-        offset = 3 * (y * width + x)
-        actual = tuple(pixels[offset:offset + 3])
+        actual = pixel_at(pixels, width, x, y)
         if actual != expected:
             raise RuntimeError(f"Pixel ({x}, {y}) was {actual}, expected {expected}")
 
@@ -96,17 +105,32 @@ def set_space(stream, pressed):
     qmp_command(stream, "input-send-event", {"events": [event]})
 
 
-def check_pointer(stream, process, serial_path):
+def check_pointer(stream, process, serial_path, original):
+    width, height, pixels = read_framebuffer(original)
+    center = (width // 2, height // 2)
+    white = (255, 255, 255)
+    if pixel_at(pixels, width, *center) != white:
+        raise RuntimeError("The pointer was not drawn at the center of the framebuffer")
     motion = [
         {"type": "rel", "data": {"axis": "x", "value": 14}},
         {"type": "rel", "data": {"axis": "y", "value": -7}},
     ]
     qmp_command(stream, "input-send-event", {"events": motion})
     wait_for_marker(process, serial_path, "WORS_METAL: pointer moved 14 -7, buttons 0")
+    picture = original.with_name("framebuffer-pointer.ppm")
+    qmp_command(stream, "screendump", {"filename": str(picture)})
+    _, _, pixels = read_framebuffer(picture)
+    moved = (center[0] + 14, center[1] - 7)
+    if pixel_at(pixels, width, *center) != (98, 82, 206) or pixel_at(pixels, width, *moved) != white:
+        raise RuntimeError("Moving the pointer did not restore its old pixels and draw at the new location")
     for down in (True, False):
         button = {"type": "btn", "data": {"button": "left", "down": down}}
         qmp_command(stream, "input-send-event", {"events": [button]})
         wait_for_marker(process, serial_path, f"WORS_METAL: pointer moved 0 0, buttons {int(down)}")
+        qmp_command(stream, "screendump", {"filename": str(picture)})
+        _, _, pixels = read_framebuffer(picture)
+        if pixel_at(pixels, width, *moved) != ((128, 128, 128) if down else white):
+            raise RuntimeError("The visible pointer did not reflect the left mouse button")
 
 
 def check_network_host(port, image):
@@ -165,7 +189,7 @@ def check_display_and_input(stream, process, work, quickjs):
     original = work / "framebuffer.ppm"
     qmp_command(stream, "screendump", {"filename": str(original)})
     check_framebuffer(original)
-    check_pointer(stream, process, serial_path)
+    check_pointer(stream, process, serial_path, original)
     if quickjs:
         wait_for_marker(process, serial_path, JS_POINTER, count=3)
 
