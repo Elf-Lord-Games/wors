@@ -118,8 +118,9 @@ test('on bare metal, Settings joins Wi-Fi networks through the host', async ({ p
   await expect(tray).toHaveAttribute('data-state', 'wired');
   await expect(tray).toHaveAttribute('title', /Wired \(enp0s3\)/);
 
-  // Clicking it opens Settings > Network.
-  await tray.click();
+  // Quick settings shows it as a tile, which opens Settings > Network.
+  await page.getByRole('button', { name: 'Quick settings', exact: true }).click();
+  await page.locator('.wors-qs-tile', { hasText: 'Wired' }).click();
   const settings = page.frameLocator('iframe[src*="apps/settings/index.html"]');
   await expect(settings.getByRole('button', { name: '📶 Network' })).toBeVisible();
   await expect(settings.locator('#netStatus')).toContainText('Wired');

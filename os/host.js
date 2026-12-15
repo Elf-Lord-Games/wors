@@ -52,16 +52,16 @@ export function networkGlyph(s) {
 
 /**
  * Keeps a tray element showing the host's network state: wired, Wi-Fi or
- * offline. The element gets data-state (and data-signal on Wi-Fi), so
+ * offline (onUpdate hears each new status). The element gets data-state (and data-signal on Wi-Fi), so
  * /etc/user.css can restyle it. Answers false (and does nothing) when the
  * host can't report its network.
  */
-export async function watchNetwork(el, { onClick, every = 15000 } = {}) {
+export async function watchNetwork(el, { onClick, onUpdate, every = 15000 } = {}) {
   if (!(await hostCan('network'))) return false;
   el.classList.add('wors-tray-host-net');
-  el.setAttribute('role', 'button');
-  el.tabIndex = 0;
   if (onClick) {
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
     el.addEventListener('click', onClick);
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } });
   }
@@ -72,6 +72,7 @@ export async function watchNetwork(el, { onClick, every = 15000 } = {}) {
     el.title = `${describeNetwork(s)} Click for network settings.`;
     el.dataset.state = s ? s.state : 'unknown';
     if (s && s.state === 'wifi' && s.wifi.signal != null) el.dataset.signal = String(s.wifi.signal); else delete el.dataset.signal;
+    if (onUpdate) onUpdate(s);
   };
   await update();
   setInterval(update, every);
