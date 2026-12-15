@@ -207,6 +207,8 @@ PERSISTENCE_LABEL = "persistence"
 # What survives a reboot: your files and settings (Chromium's profile, where
 # IndexedDB lives), WOrS updates, and saved Wi-Fi networks. Not the whole root
 # filesystem, so a newer WOrS image on the same stick still boots cleanly.
+# Each folder must exist in the image (boot/build.sh makes them): live-boot
+# can't overlay a missing folder, and won't boot at all.
 PERSISTENCE_CONF = (
     "/home union\n"
     "/var/lib/wors union\n"
