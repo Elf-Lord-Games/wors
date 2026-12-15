@@ -302,9 +302,11 @@ $('contrast').onchange = saveA11y;
 $('motion').onchange = saveA11y;
 
 async function loadLook() {
+  // Read after any edit still queued, and give up if another starts meanwhile:
+  // either way the controls would show a choice older than the user's last.
   const before = edits;
-  const css = await fs.read('/etc/user.css').catch(() => '');
-  if (edits !== before) return; // a change is on its way; its own fs-change reloads this
+  const css = await userCssQueue.then(() => fs.read('/etc/user.css').catch(() => ''));
+  if (edits !== before) return;
   const t = readTheme(css);
   pressed($('modeSeg'), 'mode', t.mode);
   const accent = t.accent || ACCENTS[0][1];

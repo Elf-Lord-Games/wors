@@ -1737,7 +1737,7 @@ $("contrast").onchange = saveA11y;
 $("motion").onchange = saveA11y;
 async function loadLook() {
   const before = edits;
-  const css = await fs.read("/etc/user.css").catch(() => "");
+  const css = await userCssQueue.then(() => fs.read("/etc/user.css").catch(() => ""));
   if (edits !== before) return;
   const t = readTheme(css);
   pressed($("modeSeg"), "mode", t.mode);
