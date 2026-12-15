@@ -158,9 +158,16 @@ class NetworkTests(HostTestCase):
             clone,
             ["nmcli", "connection", "modify", "id", trial, "wifi-sec.psk", "new-password"],
             ["nmcli", "--wait", "45", "connection", "up", "id", trial],
-            ["nmcli", "connection", "delete", "uuid", "2222-bbbb"],
             ["nmcli", "connection", "modify", "id", trial, "connection.id", "Office"],
+            ["nmcli", "connection", "delete", "uuid", "2222-bbbb"],
         ])
+
+    def test_a_failed_promotion_keeps_the_old_profile(self):
+        self.trial_tools("ok\n")
+        self.tools.on(["nmcli", "connection", "modify"], lambda a, i: (1, "", "Error: failed to modify") if "connection.id" in a else "")
+        with self.assertRaises(host.HostError):
+            host.wifi_connect("Office", "new-password")
+        self.assertEqual(self.tools.ran("nmcli", "connection", "delete"), [])
 
     def test_saved_network_without_password_reconnects(self):
         self.tools.on(["nmcli", "--wait"], "ok\n")
@@ -253,7 +260,7 @@ STICK = disk("sdb", 4 * GiB, [part("sdb1", "sdb", GiB, fstype="iso9660", mountpo
 STICK_TABLE = {"partitiontable": {"label": "dos", "device": "/dev/sdb", "unit": "sectors", "sectorsize": 512, "partitions": [
     {"node": "/dev/sdb1", "start": 0, "size": ISO_SECTORS, "type": "0", "bootable": True},
     {"node": "/dev/sdb2", "start": 4476, "size": 10016, "type": "ef"}]}}
-INTERNAL = disk("sda", 128 * GiB, [part("sda1", "sda", 128 * GiB - 2 ** 20, fstype="ntfs")], model="Internal SSD")
+INTERNAL = {**disk("sda", 128 * GiB, [part("sda1", "sda", 128 * GiB - 2 ** 20, fstype="ntfs")], model="Internal SSD"), "serial": "S3Z9NB0K123456"}
 BUSY = disk("sdc", 16 * GiB, [part("sdc1", "sdc", 16 * GiB, fstype="ext4", mountpoint="/mnt/x")])
 CDROM = {**disk("sr0", GiB, ro=True), "type": "rom"}
 
@@ -440,6 +447,30 @@ class StorageTests(HostTestCase):
             host.enable_persistence("erase-disk", "/dev/sda", token)
         self.assertEqual(e.exception.status, 409)
         self.assertEqual(self.tools.ran("wipefs") + self.tools.ran("mkfs.ext4"), [])
+
+    def test_a_disk_without_wwn_or_serial_is_never_erased(self):
+        anonymous = {**INTERNAL, "serial": None, "wwn": None}
+        self.assertEqual(self.offered(anonymous), [])
+        self.assertEqual(self.offered({**anonymous, "serial": "  "}), [])
+        self.assertEqual(self.offered({**anonymous, "wwn": "0x5002538e40a1b2c3"}), ["/dev/sda"])
+        # The stick WOrS runs from has neither here, and its free space is still offered.
+        self.devices = [STICK, anonymous]
+        self.assertEqual([o["mode"] for o in host.storage_status()["options"]], ["free-space"])
+
+    def test_a_failed_unmount_stops_before_the_label(self):
+        self.fake_format()
+        self.tools.on(["umount"], (32, "", "umount: target is busy"))
+        with self.assertRaises(host.HostError):
+            host.make_persistence("/dev/sdb3")
+        self.assertEqual(self.tools.ran("e2label"), [])
+
+    def test_a_failed_sync_stops_before_the_label(self):
+        written = self.fake_format()
+        self.tools.on(["sync"], (1, "", "sync: I/O error"))
+        with self.assertRaises(host.HostError):
+            host.make_persistence("/dev/sdb3")
+        self.assertEqual(self.tools.ran("e2label"), [])
+        self.assertIn("/home union", written["conf"])
 
     def test_tokens_follow_the_wwn_when_there_is_one(self):
         a = {**INTERNAL, "wwn": "0x5002538e40a1b2c3", "serial": "S1"}

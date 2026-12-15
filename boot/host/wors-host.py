@@ -291,11 +291,12 @@ def confirm_token(mode, d):
     """What a person agreed to: this mode, on this very disk.
 
     The API treats it as opaque. Here it hashes the path with the disk's
-    identity (its WWN, else serial, model and size), so if the stick is
+    identity (its WWN, else serial, model and size; erase-disk is only offered
+    for disks with a WWN or serial), so if the stick is
     swapped for another between listing and confirming, the token no longer
     matches and nothing is touched.
     """
-    ident = d.get("wwn") or "|".join(str(d.get(k) or "").strip() for k in ("serial", "model"))
+    ident = str(d.get("wwn") or "").strip() or "|".join(str(d.get(k) or "").strip() for k in ("serial", "model"))
     blob = json.dumps([mode, d["path"], ident, int(d.get("size") or 0)])
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
@@ -361,6 +362,8 @@ def storage_status():
         # Anything anywhere on it in use, at any depth, and it isn't offered.
         if any(busy(x, swaps) for x in devices.values() if d["path"] in x.get("_disks", ())):
             continue
+        if not (str(d.get("wwn") or "").strip() or str(d.get("serial") or "").strip()):
+            continue  # no WWN or serial: two identical disks would look the same, so never erase it
         status["options"].append({**describe(d), "mode": "erase-disk", "erases": True,
                                   "confirm_token": confirm_token("erase-disk", d)})
     return status
@@ -399,14 +402,16 @@ def make_persistence(part):
                 f.write(PERSISTENCE_CONF)
                 f.flush()
                 os.fsync(f.fileno())
-        finally:
+        except BaseException:
             run(["umount", mnt])
+            raise
+        run_ok(["umount", mnt])  # a failed unmount or sync stops us before the label
     finally:
         try:
             os.rmdir(mnt)
         except OSError:
             pass
-    run(["sync"])
+    run_ok(["sync"])
     run_ok(["e2label", part, PERSISTENCE_LABEL])
     run(["sync"])
 
@@ -598,9 +603,11 @@ def wifi_connect(ssid, password=None):
             if e.status == 401:
                 raise HostError(401, "wrong password")
             raise
+        # Promote the copy first, so there's always a saved profile by this name,
+        # then delete the old ones (saved was listed before the copy existed).
+        nmcli("connection", "modify", "id", trial, "connection.id", ssid)
         for uuid in saved:
             nmcli("connection", "delete", "uuid", uuid)
-        nmcli("connection", "modify", "id", trial, "connection.id", ssid)
         return
     args = ["--wait", "45", "device", "wifi", "connect", ssid]
     if password is not None:

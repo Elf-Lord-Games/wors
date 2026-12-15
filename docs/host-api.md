@@ -101,7 +101,7 @@ On the live image, WOrS's files (IndexedDB in Chromium's profile) live in RAM an
 - `medium`: the disk WOrS started from, or `null`.
 - `options`: where files could be kept, in the order WOrS shows them:
   - `free-space`: the empty space after WOrS on the disk it started from. Nothing already on it changes. Only offered with at least 512 MB free.
-  - `erase-disk`: another disk of at least 1 GB with nothing on it in use. **Everything on it is erased.** The disk WOrS started from is never offered, and neither is a disk where anything, at any depth, is mounted, is active swap, or is a LUKS, LVM, RAID or other device-mapper volume (mounted or not). A volume spanning several disks rules out all of them. Fail closed: when in doubt, don't offer it.
+  - `erase-disk`: another disk of at least 1 GB with nothing on it in use. **Everything on it is erased.** The disk WOrS started from is never offered, and neither is a disk where anything, at any depth, is mounted, is active swap, or is a LUKS, LVM, RAID or other device-mapper volume (mounted or not). A volume spanning several disks rules out all of them. So does a disk the host can't tell apart from an identical one (on Linux: no WWN and no serial number), because its `confirm_token` couldn't tell them apart either. Fail closed: when in doubt, don't offer it.
   - `confirm_token`: an opaque string the host makes for this option, this disk and this mode. WOrS never looks inside it: it sends it back unchanged with the person's confirmation.
 
 ### `POST /_host/storage/enable`
@@ -118,7 +118,7 @@ How wors-host does it (a non-Linux host does whatever its platform needs):
 
 0. The token is a hash of the mode, the device path and the disk's identity: its WWN, or else its serial number and model, plus its size (all from `lsblk`).
 1. `free-space`: `sfdisk --append` adds one Linux partition, aligned to 1 MiB, after the last partition (`--no-reread --wipe never`, because WOrS is running from that disk), and `partx --add` tells the kernel about just that partition. `erase-disk`: `wipefs --all`, then a new MBR with one partition.
-2. `mkfs.ext4` with no label, then mount it, write a `persistence.conf` (fsynced), unmount, sync, and only then `e2label` it `persistence`:
+2. `mkfs.ext4` with no label, then mount it, write a `persistence.conf` (fsynced), unmount, sync, and only then `e2label` it `persistence`. A failed unmount or sync stops it before the label:
 
    ```
    /home union
@@ -170,7 +170,7 @@ Sorted: the connected one, then saved ones, then by signal. **404**/**501** when
 
 ### `POST /_host/network/connect`
 
-`{"ssid": "Home", "password": "..."}`. The password is optional: leave it out for an open network, or a saved one. A new password for a saved network replaces the saved one only once it has connected: a typo leaves the saved network exactly as it was. (wors-host clones the saved profile, sets the new password on the copy, brings the copy up, and only then deletes the old one and renames the copy.) **200** with the new `GET /_host/network` body plus `"ok": true`. **400** an SSID of 1 to 32 bytes or a password of up to 64 printable characters, please. **401** `"wrong password"` or `"this network needs a password"`; a failed attempt isn't saved. **404** no such network in range. **502** it wouldn't connect. **504** it took more than 45 seconds.
+`{"ssid": "Home", "password": "..."}`. The password is optional: leave it out for an open network, or a saved one. A new password for a saved network replaces the saved one only once it has connected: a typo leaves the saved network exactly as it was. (wors-host clones the saved profile, sets the new password on the copy, brings the copy up, and only then renames the copy to the SSID and deletes the old one, in that order, so there's always a saved profile by that name.) **200** with the new `GET /_host/network` body plus `"ok": true`. **400** an SSID of 1 to 32 bytes or a password of up to 64 printable characters, please. **401** `"wrong password"` or `"this network needs a password"`; a failed attempt isn't saved. **404** no such network in range. **502** it wouldn't connect. **504** it took more than 45 seconds.
 
 The password is passed to `nmcli` as an argument, so it's briefly visible in the process list. On a single-user WOrS machine that's nobody else.
 
