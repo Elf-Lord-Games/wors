@@ -180,11 +180,11 @@ m.quit()
 
 stick = os.path.join(os.path.dirname(iso) or ".", "stick.img")  # not in outdir: that's uploaded
 shutil.copyfile(iso, stick)
-STICK_SIZE, STICK_SERIAL = 4 * 1024 ** 3, "WORSSTICK1"
+STICK_SIZE = 4 * 1024 ** 3
 os.truncate(stick, STICK_SIZE)  # dd'd onto a 4 GB stick: the rest is empty space
 if shutil.which("sfdisk"):
     print(subprocess.run(["sfdisk", "--dump", stick], capture_output=True, text=True).stdout, flush=True)
-m = Machine("stick", ["-drive", f"file={stick},format=raw,if=virtio,serial={STICK_SERIAL}", "-boot", "c"])
+m = Machine("stick", ["-drive", f"file={stick},format=raw,if=virtio", "-boot", "c"])
 
 # Boot 1: everything is in RAM. Ask WOrS to keep files in the stick's free space.
 report = wait_for_boot(m, 1)
