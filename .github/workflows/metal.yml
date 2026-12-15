@@ -34,6 +34,11 @@ jobs:
           ref: 0784374d561435f7c787a555aeab8ede699ed298 # v1.2.5
           path: .cache/metal/musl
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 05a646f050c36b80d32dc295116375578bf12952 # WOrS host hooks, PR #30
+          path: .cache/metal/host-reference
+          persist-credentials: false
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
@@ -59,7 +64,7 @@ jobs:
       - name: Check the network driver and JavaScript stack
         run: |
           zig test metal/net/device.zig
-          node --test metal/net/test/
+          node --test metal/net/test/*.test.mjs
       - name: Check QuickJS inside the standalone guest
         run: |
           bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl
@@ -69,6 +74,11 @@ jobs:
         run: |
           bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-desktop.img .
           python3 metal/test-boot.py .cache/metal/wors-desktop.img .cache/metal/desktop-smoke --packaged-assets
+      - name: Serve the WOrS desktop from the guest over TCP
+        run: |
+          bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl .cache/metal/host-reference
+          bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-network.img .
+          python3 metal/test-boot.py .cache/metal/wors-network.img .cache/metal/network-smoke --packaged-assets --host-core --network
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -81,5 +91,7 @@ jobs:
             .cache/metal/runtime-smoke/
             .cache/metal/wors-desktop.img
             .cache/metal/desktop-smoke/
+            .cache/metal/wors-network.img
+            .cache/metal/network-smoke/
             .cache/metal/runtime-build/*-LICENSE.txt
             .cache/metal/runtime-build/*-COPYRIGHT.txt

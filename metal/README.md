@@ -34,13 +34,12 @@ The QuickJS-NG host test exercises evaluation, relative ES module imports,
 promise jobs, exceptions, and cleanup using the kernel heap. A second image
 embeds the statically linked engine. The guest imports a module with top-level
 `await`, checks a regular expression and the kernel's UTC clock, and retains
-the module while the kernel loop delivers timer, keyboard, and pointer events through a
-bounded queue. The guest checks JavaScript `setTimeout` and `clearTimeout`
+the module while the kernel loop delivers timer, keyboard, and pointer events
+through a bounded queue. The guest checks JavaScript `setTimeout` and `clearTimeout`
 against the kernel's monotonic clock. Timer interrupts use a separate stack
 while QuickJS waits for the block device. The trusted bootstrap script uses
 `platform.files` to read and list the FAT32 fixture and `platform.system()` to
-identify the guest as WOrS. The filesystem hooks are read-only. HTTP service
-and the browser engine remain future work.
+identify the guest as WOrS. The filesystem hooks are read-only.
 
 ```sh
 git clone --depth 1 --branch v0.18.0 https://github.com/quickjs-ng/quickjs .cache/metal/quickjs-ng
@@ -64,9 +63,11 @@ python3 metal/test-boot.py .cache/metal/wors-desktop.img .cache/metal/desktop-sm
 For the HTTP smoke test, pass a checkout containing `host/core/host.js` and
 `host/core/bytes.js` as the third argument to `build-quickjs.sh`. Rebuild the
 desktop disk with that EFI binary and pass `--packaged-assets --host-core` to
-`test-boot.py`. The guest runs the host core against the real FAT32 hooks and
-tests HTTP requests over an in-memory connection. Guest networking is tested
-separately as it becomes available.
+`test-boot.py`. The guest runs the host core against the real FAT32 hooks.
+Add `--network` to attach a transitional VirtIO NIC. The guest gets a DHCP
+lease and runs the host on TCP port 8765. The test reaches it through a
+QEMU port forward bound to the test machine's loopback address. Without a NIC
+the test uses an in-memory connection.
 
 The runtime build uses GNU binutils. Distribute runtime images with the
 QuickJS-NG and musl notices in `.cache/metal/runtime-build/`.

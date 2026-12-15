@@ -10,6 +10,7 @@ pub const Event = union(enum) {
     timer: u64,
     space: bool,
     pointer: PointerMotion,
+    frame: []const u8,
 };
 
 /// The kernel loop owns this ring. Interrupt handlers publish device status

@@ -3,6 +3,7 @@
 
 import argparse
 import datetime
+import http.client
 import json
 from pathlib import Path
 import shutil
@@ -36,6 +37,8 @@ ASSET = "WORS_METAL: FAT32 asset read verified"
 JS_ASSET = "WORS_METAL: QuickJS read files through the platform hooks"
 DESKTOP = "WORS_METAL: QuickJS read WOrS desktop files from the boot disk"
 HOST = "WORS_METAL: host core served the WOrS desktop through an in-memory connection"
+HOST_TCP = "WORS_METAL: host core listening on TCP port 8765"
+NETWORK = "WORS_METAL: net: DHCP "
 READY = "WORS_METAL: keyboard ready"
 INVERTED = "WORS_METAL: colors inverted"
 RESTORED = "WORS_METAL: colors restored"
@@ -104,6 +107,31 @@ def check_pointer(stream, process, serial_path):
         button = {"type": "btn", "data": {"button": "left", "down": down}}
         qmp_command(stream, "input-send-event", {"events": [button]})
         wait_for_marker(process, serial_path, f"WORS_METAL: pointer moved 0 0, buttons {int(down)}")
+
+
+def check_network_host(port, image):
+    def get(path, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            connection.request("GET", path, headers=headers or {})
+            response = connection.getresponse()
+            return response.status, response.read()
+        except OSError as err:
+            raise RuntimeError(f"TCP request failed for {path}: {err}") from err
+        finally:
+            connection.close()
+
+    for url, filename in (("/", "index.html"), ("/runtime/dist/browser.js", "runtime/dist/browser.js")):
+        expected = subprocess.check_output(["mtype", "-i", f"{image}@@1048576", f"::/wors/{filename}"])
+        status, content = get(url)
+        if status != 200 or content != expected:
+            raise RuntimeError(f"Unexpected TCP response for {url}: {status}, {len(content)} bytes")
+    status, body = get("/_host/info", {"X-WOrS-Host": "1"})
+    if status != 200:
+        raise RuntimeError(f"Unexpected TCP response for /_host/info: {status}")
+    info = json.loads(body)
+    if info["arch"] != "x86_64" or info["kind"] != "bare-metal" or "linux" in info:
+        raise RuntimeError(f"Unexpected standalone system information: {info}")
 
 
 def check_boot(work, reboot, quickjs):
@@ -188,13 +216,25 @@ def smoke_test(args, work, scratch=None, reboot=False):
             "-drive", f"if=none,format=raw,id=scratch,file={scratch}",
             "-device", f"virtio-blk-pci,drive=scratch,disable-modern=on,queue-size={1024 if reboot else 256}",
         ]
+    if args.network:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        command += [
+            "-netdev", f"user,id=wors,hostfwd=tcp:127.0.0.1:{port}-:8765",
+            "-device", "virtio-net-pci,netdev=wors,disable-modern=on",
+        ]
     with (work / "qemu.log").open("wb") as log, subprocess.Popen(command, stderr=log) as process:
         try:
             wait_for_marker(process, serial_path, JS if args.quickjs else READY, timeout=45)
             if scratch is None:
                 wait_for_marker(process, serial_path, DESKTOP)
+                if args.network:
+                    wait_for_marker(process, serial_path, NETWORK, timeout=10)
                 if args.host_core:
-                    wait_for_marker(process, serial_path, HOST)
+                    wait_for_marker(process, serial_path, HOST_TCP if args.network else HOST)
+                    if args.network:
+                        check_network_host(port, args.image.resolve())
                 return
             check_boot(work, reboot, args.quickjs)
             if reboot:
@@ -255,10 +295,13 @@ def main():
     parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
     parser.add_argument("--packaged-assets", action="store_true", help="boot only the VirtIO disk and check its desktop files")
-    parser.add_argument("--host-core", action="store_true", help="also require the in-memory HTTP host check")
+    parser.add_argument("--host-core", action="store_true", help="also require the WOrS HTTP host check")
+    parser.add_argument("--network", action="store_true", help="use a QEMU VirtIO NIC with loopback-only forwarding")
     args = parser.parse_args()
     if args.host_core and not args.packaged_assets:
         parser.error("--host-core requires --packaged-assets")
+    if args.network and not args.packaged_assets:
+        parser.error("--network requires --packaged-assets")
     args.artifacts.mkdir(parents=True, exist_ok=True)
     if args.packaged_assets:
         args.quickjs = True
@@ -270,6 +313,8 @@ def main():
                 for log in work.glob("*.log"):
                     shutil.copyfile(log, args.artifacts / log.name)
         print("QuickJS read the WOrS desktop files from the standalone VirtIO boot disk.")
+        if args.network and args.host_core:
+            print("The standalone host served the WOrS desktop files and host info over TCP.")
         return
     with tempfile.TemporaryDirectory(prefix="wors-metal-") as temp:
         work = Path(temp)

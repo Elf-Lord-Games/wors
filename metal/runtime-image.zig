@@ -1,13 +1,27 @@
 const std = @import("std");
 const boot = @import("boot.zig");
 const memory = @import("memory.zig");
-const Heap = @import("heap.zig").Heap;
+const heap_memory = @import("heap.zig");
+const Heap = heap_memory.Heap;
 const clock = @import("clock.zig");
 const timer = @import("timer.zig");
 const javascript = @import("javascript.zig");
 const events = @import("events.zig");
 const fat = @import("fat.zig");
 const host_smoke = @import(".cache/host-smoke.zig");
+const io = @import("io.zig");
+const net_device = @import("net/device.zig");
+const net_frames = @import("net/frames.zig");
+
+const Network = net_device.Device(struct {
+    pub const readPort = io.readPort;
+    pub const read16 = io.read16;
+    pub const read32 = io.read32;
+    pub const writePort = io.writePort;
+    pub const write16 = io.write16;
+    pub const write32 = io.write32;
+    pub const pause = timer.idle;
+});
 
 const image = @embedFile(".cache/quickjs-native.elf");
 const load_type = 1;
@@ -25,6 +39,7 @@ const FileEntry = extern struct {
 const Hooks = extern struct {
     allocator: javascript.SysV.Functions,
     heap: *Heap,
+    heap_capacity: usize,
     utc_millis: *const fn () callconv(javascript.sysv) u64,
     monotonic_millis: *const fn () callconv(javascript.sysv) u64,
     storage: ?*boot.Storage,
@@ -32,17 +47,27 @@ const Hooks = extern struct {
     read: *const fn (*boot.Storage, *const FileEntry, [*]u8) callconv(javascript.sysv) c_int,
     list: *const fn (*boot.Storage, *const FileEntry, ListName, *anyopaque) callconv(javascript.sysv) c_int,
     log: *const fn ([*]const u8, usize) callconv(javascript.sysv) void,
+    net_mac: *const fn (*[6]u8) callconv(javascript.sysv) c_int,
+    net_send: *const fn ([*]const u8, usize) callconv(javascript.sysv) c_int,
+    net_counters: *const fn (*u64, *u64) callconv(javascript.sysv) c_int,
 };
 const Session = opaque {};
 const Api = extern struct {
     open: *const fn ([*:0]const u8, usize, *const javascript.Modules, *?*Session, [*]u8, usize) callconv(javascript.sysv) c_int,
     call: *const fn (*Session, [*:0]const u8, [*]const i64, usize, *i32, [*]u8, usize) callconv(javascript.sysv) c_int,
     close: *const fn (*Session) callconv(javascript.sysv) void,
+    frame: *const fn (*Session, [*]const u8, usize, *i32, [*]u8, usize) callconv(javascript.sysv) c_int,
 };
 const Entry = *const fn (*const Hooks) callconv(javascript.sysv) *const Api;
 const sources = [_]javascript.Module{
     javascript.Module.make("calculation.js", "export const result = await Promise.resolve([2,3,7].reduce((a,b) => a*b, 1));"),
     javascript.Module.make("runtime-timers.js", @embedFile("runtime-timers.js")),
+    javascript.Module.make("net/boot.js", @embedFile("net/boot.js")),
+    javascript.Module.make("net/dhcp.js", @embedFile("net/dhcp.js")),
+    javascript.Module.make("net/http.js", @embedFile("net/http.js")),
+    javascript.Module.make("net/stack.js", @embedFile("net/stack.js")),
+    javascript.Module.make("net/tcp.js", @embedFile("net/tcp.js")),
+    javascript.Module.make("net/wire.js", @embedFile("net/wire.js")),
 } ++ (if (host_smoke.enabled) [_]javascript.Module{
     javascript.Module.make("host-smoke.js", @embedFile("host-smoke.js")),
     javascript.Module.make("host/core/host.js", host_smoke.host),
@@ -52,6 +77,9 @@ const modules: javascript.Modules = .{ .entries = &sources, .count = sources.len
 var runtime_clock: clock.Clock = undefined;
 var runtime_log: *const fn ([]const u8) void = undefined;
 var live: Live = undefined;
+var nic: ?Network = null;
+var rx: net_frames.FrameQueue(128) = .{};
+var network_heap: Heap = undefined;
 
 const Live = struct {
     api: *const Api,
@@ -59,22 +87,48 @@ const Live = struct {
     log: *const fn ([]const u8) void,
     timers_fired: i32 = 0,
     input_calls: i32 = 0,
+    last_frame: ?u64 = null,
+
+    fn poll(state: *anyopaque, pending: *events.Queue) !bool {
+        const self: *Live = @ptrCast(@alignCast(state));
+        const device = if (nic) |*card| card else return false;
+        const tick = timer.ticks();
+        if (rx.front() == null and device.receiveInto(&rx) != 0) self.last_frame = tick;
+        if (rx.front()) |frame| {
+            // Hold the queue slot until dispatch copies it into QuickJS.
+            try pending.push(.{ .frame = frame });
+            return true;
+        }
+        return if (self.last_frame) |last| tick -% last < 2 else false;
+    }
 
     fn dispatch(state: *anyopaque, event: events.Event) !void {
         const self: *Live = @ptrCast(@alignCast(state));
+        var result: i32 = 0;
+        var diagnostic: [160]u8 = @splat(0);
+        if (event == .frame) {
+            const frame = event.frame;
+            const status = self.api.frame(self.session, frame.ptr, frame.len, &result, &diagnostic, diagnostic.len);
+            rx.discard();
+            if (status != 0 or result != 1) {
+                self.api.close(self.session);
+                return reportFailure(self.log, &diagnostic);
+            }
+            return;
+        }
         const export_name: [*:0]const u8, const arguments: [3]i64, const count: usize = switch (event) {
             .timer => .{ "tick", .{ 0, 0, 0 }, 0 },
             .space => |pressed| .{ "space", .{ @intFromBool(pressed), 0, 0 }, 1 },
             .pointer => |motion| .{ "pointer", .{ motion.x, motion.y, motion.buttons }, 3 },
+            .frame => unreachable,
         };
 
-        var result: i32 = 0;
-        var diagnostic: [160]u8 = @splat(0);
         const status = self.api.call(self.session, export_name, &arguments, count, &result, &diagnostic, diagnostic.len);
         const matches = switch (event) {
             .timer => result >= 42 + self.timers_fired and result <= @min(44, 43 + self.timers_fired),
             .space => |pressed| result == 42 + 10 * self.timers_fired + self.input_calls + @as(i32, @intFromBool(pressed)),
             .pointer => |motion| result == pointerResult(motion),
+            .frame => unreachable,
         };
         const success = status == 0 and matches;
         if (!success) self.api.close(self.session);
@@ -91,6 +145,7 @@ const Live = struct {
                 self.log("WORS_METAL: QuickJS handled keyboard event\r\n");
             },
             .pointer => self.log("WORS_METAL: QuickJS handled pointer event\r\n"),
+            .frame => unreachable,
         }
     }
 };
@@ -165,6 +220,24 @@ fn logLine(bytes: [*]const u8, len: usize) callconv(javascript.sysv) void {
     runtime_log("\r\n");
 }
 
+fn netMac(out: *[6]u8) callconv(javascript.sysv) c_int {
+    const device = if (nic) |*card| card else return 0;
+    out.* = device.mac;
+    return 1;
+}
+
+fn netSend(data: [*]const u8, length: usize) callconv(javascript.sysv) c_int {
+    const device = if (nic) |*card| card else return -503;
+    return @intFromBool(device.send(data[0..length]) catch return -400);
+}
+
+fn netCounters(rx_dropped: *u64, tx_full: *u64) callconv(javascript.sysv) c_int {
+    const device = if (nic) |*card| card else return 0;
+    rx_dropped.* = rx.rx_dropped;
+    tx_full.* = device.tx_full;
+    return 1;
+}
+
 fn lookup(storage: *boot.Storage, path: [*]const u8, len: usize, file: *FileEntry) callconv(javascript.sysv) c_int {
     const entry = (storage.volume.lookup(&storage.disk, path[0..len]) catch return -1) orelse return -1;
     file.* = .{ .cluster = entry.cluster, .size = entry.size, .directory = @intFromBool(entry.directory) };
@@ -196,9 +269,18 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
     runtime_clock = rtc;
     runtime_log = log;
     const entry = try load(frames, image);
+    nic = Network.start(frames.allocator()) catch |err| switch (err) {
+        error.NoNetworkDevice => null,
+        else => return err,
+    };
+    const runtime_heap = if (nic != null) with_network: {
+        network_heap = try heap_memory.allocateArena(frames, 16 * 1024 * 1024);
+        break :with_network &network_heap;
+    } else heap;
     const hooks: Hooks = .{
         .allocator = javascript.SysV.functions,
-        .heap = heap,
+        .heap = runtime_heap,
+        .heap_capacity = runtime_heap.region.len,
         .utc_millis = &utcMillis,
         .monotonic_millis = &monotonicMillis,
         .storage = storage,
@@ -206,15 +288,28 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         .read = &read,
         .list = &list,
         .log = &logLine,
+        .net_mac = &netMac,
+        .net_send = &netSend,
+        .net_counters = &netCounters,
     };
     const source =
         \\import {result} from './calculation.js';
         \\import {createTimers} from './runtime-timers.js';
+        \\import {startNetwork} from './net/boot.js';
         \\let fired = 0;
         \\let keyboardEvents = 0;
         \\const timers = createTimers(platform.monotonicMillis);
         \\platform.setTimeout = timers.setTimeout;
         \\platform.clearTimeout = timers.clearTimeout;
+        \\const net = platform.hasNetwork ? startNetwork({
+        \\    link: platform.link,
+        \\    timers: {now: platform.monotonicMillis, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout},
+        \\    say: line => platform.log('WORS_METAL: net: ' + line),
+        \\}) : null;
+        \\export function onFrame(bytes) {
+        \\    net.onFrame(bytes);
+        \\    return 1;
+        \\}
         \\const canceled = platform.setTimeout(() => { fired = -100; }, 0);
         \\platform.clearTimeout(canceled);
         \\platform.setTimeout(() => {
@@ -270,6 +365,16 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\    const smoke = await import('./host-smoke.js');
         \\    return await smoke.checkHost(platform);
         \\}
+        \\export async function startHostOnNetwork() {
+        \\    const {startHost} = await import('./host/core/host.js');
+        \\    platform.listen = net.listen;
+        \\    startHost({
+        \\        platform,
+        \\        machine: { name: 'standalone', features: {} },
+        \\        config: { root: '/wors', state: '/state', port: 8765 },
+        \\    });
+        \\    return 1;
+        \\}
     ;
     var diagnostic: [160]u8 = @splat(0);
     var session_ptr: ?*Session = null;
@@ -301,15 +406,19 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         }
         if (result == 1) log("WORS_METAL: QuickJS read WOrS desktop files from the boot disk\r\n");
         if (host_smoke.enabled and result == 1) {
-            if (api.call(session, "checkHost", &.{}, 0, &result, &diagnostic, diagnostic.len) != 0 or result != 1) {
+            const export_name: [*:0]const u8 = if (nic == null) "checkHost" else "startHostOnNetwork";
+            if (api.call(session, export_name, &.{}, 0, &result, &diagnostic, diagnostic.len) != 0 or result != 1) {
                 api.close(session);
                 return reportFailure(log, &diagnostic);
             }
-            log("WORS_METAL: host core served the WOrS desktop through an in-memory connection\r\n");
+            log(if (nic == null)
+                "WORS_METAL: host core served the WOrS desktop through an in-memory connection\r\n"
+            else
+                "WORS_METAL: host core listening on TCP port 8765\r\n");
         }
     }
     live = .{ .api = api, .session = session, .log = log };
-    return .{ .state = &live, .dispatch = &Live.dispatch };
+    return .{ .state = &live, .dispatch = &Live.dispatch, .poll = if (nic != null) &Live.poll else null };
 }
 
 pub fn main() void {

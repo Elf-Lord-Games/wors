@@ -21,6 +21,7 @@ var frames: memory.Frames = .{};
 pub const RuntimeLoop = struct {
     state: *anyopaque,
     dispatch: *const fn (*anyopaque, events.Event) anyerror!void,
+    poll: ?*const fn (*anyopaque, *events.Queue) anyerror!bool = null,
 };
 const Runtime = *const fn (*memory.Frames, *heap.Heap, clock.Clock, ?*Storage, bool, *const fn ([]const u8) void) anyerror!RuntimeLoop;
 var runtime: ?Runtime = null;
@@ -189,8 +190,9 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     var inverted = false;
     var pending: events.Queue = .{};
     var last_tick = timer.ticks();
+    var poll_again = false;
     while (true) {
-        timer.idle();
+        if (!poll_again) timer.idle();
         if (runtime_loop != null) {
             const tick = timer.ticks();
             if (tick != last_tick) {
@@ -218,7 +220,10 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
                 if (runtime_loop != null) try pending.push(.{ .space = pressed });
             }
         }
-        if (runtime_loop) |active| while (pending.pop()) |event| try active.dispatch(active.state, event);
+        if (runtime_loop) |active| {
+            poll_again = if (active.poll) |poll| try poll(active.state, &pending) else false;
+            while (pending.pop()) |event| try active.dispatch(active.state, event);
+        }
     }
 }
 

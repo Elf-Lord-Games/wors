@@ -98,7 +98,11 @@ pub const Heap = struct {
 };
 
 pub fn start(frames: *memory.Frames) !Heap {
-    const arena = try frames.allocator().alignedAlloc(u8, .fromByteUnits(alignment), 4 * 1024 * 1024);
+    return allocateArena(frames, 4 * 1024 * 1024);
+}
+
+pub fn allocateArena(frames: *memory.Frames, size: usize) !Heap {
+    const arena = try frames.allocator().alignedAlloc(u8, .fromByteUnits(alignment), size);
     return .init(arena);
 }
 

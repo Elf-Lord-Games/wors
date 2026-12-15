@@ -147,6 +147,31 @@ int wors_quickjs_open(const JSMallocFunctions *allocator, void *opaque,
     return 0;
 }
 
+static int dispatch(struct wors_session *session, const char *export_name, JSValue *args,
+                    int count, int32_t *result, char *diagnostic, size_t diagnostic_size)
+{
+    JSContext *context = session->context;
+    JSValue function = JS_GetPropertyStr(context, session->namespace, export_name);
+    if (JS_IsException(function))
+        return read_number(context, function, result, diagnostic, diagnostic_size);
+    JSValue value = settle(context, JS_Call(context, function, JS_UNDEFINED, count, args));
+    JS_FreeValue(context, function);
+
+    for (unsigned jobs = 0; !JS_IsException(value) && JS_IsJobPending(session->runtime); ++jobs) {
+        if (jobs == 4096) {
+            JS_FreeValue(context, value);
+            value = JS_ThrowInternalError(context, "microtask budget exhausted");
+            break;
+        }
+        JSContext *job_context = NULL;
+        if (JS_ExecutePendingJob(session->runtime, &job_context) < 0) {
+            JS_FreeValue(context, value);
+            value = JS_Throw(context, JS_GetException(job_context));
+        }
+    }
+    return read_number(context, value, result, diagnostic, diagnostic_size);
+}
+
 int wors_quickjs_call(struct wors_session *session, const char *export_name,
                       const int64_t *arguments, size_t count, int32_t *result, char *diagnostic,
                       size_t diagnostic_size)
@@ -156,16 +181,24 @@ int wors_quickjs_call(struct wors_session *session, const char *export_name,
     if (count > sizeof(args) / sizeof(args[0]))
         return read_number(context, JS_ThrowRangeError(context, "too many host arguments"), result,
                            diagnostic, diagnostic_size);
-    JSValue function = JS_GetPropertyStr(context, session->namespace, export_name);
-    if (JS_IsException(function))
-        return read_number(context, function, result, diagnostic, diagnostic_size);
     for (size_t i = 0; i < count; ++i)
         args[i] = JS_NewInt64(context, arguments[i]);
-    JSValue value = JS_Call(context, function, JS_UNDEFINED, (int)count, args);
+    int status = dispatch(session, export_name, args, (int)count, result, diagnostic, diagnostic_size);
     for (size_t i = 0; i < count; ++i)
         JS_FreeValue(context, args[i]);
-    JS_FreeValue(context, function);
-    return read_number(context, settle(context, value), result, diagnostic, diagnostic_size);
+    return status;
+}
+
+int wors_quickjs_frame(struct wors_session *session, const uint8_t *bytes, size_t length,
+                       int32_t *result, char *diagnostic, size_t diagnostic_size)
+{
+    JSContext *context = session->context;
+    JSValue frame = JS_NewUint8ArrayCopy(context, bytes, length);
+    if (JS_IsException(frame))
+        return read_number(context, frame, result, diagnostic, diagnostic_size);
+    int status = dispatch(session, "onFrame", &frame, 1, result, diagnostic, diagnostic_size);
+    JS_FreeValue(context, frame);
+    return status;
 }
 
 void wors_quickjs_close(struct wors_session *session)

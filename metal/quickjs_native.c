@@ -14,6 +14,7 @@ struct file_entry {
 struct wors_runtime_hooks {
     JSMallocFunctions allocator;
     void *heap;
+    size_t heap_capacity;
     uint64_t (*utc_millis)(void);
     uint64_t (*monotonic_millis)(void);
     void *storage;
@@ -21,12 +22,16 @@ struct wors_runtime_hooks {
     int (*read)(void *, const struct file_entry *, uint8_t *);
     int (*list)(void *, const struct file_entry *, int (*)(void *, const char *, size_t), void *);
     void (*log)(const char *, size_t);
+    int (*net_mac)(uint8_t *);
+    int (*net_send)(const uint8_t *, size_t);
+    int (*net_counters)(uint64_t *, uint64_t *);
 };
 
 struct wors_runtime_api {
     int (*open)(const char *, size_t, const struct wors_modules *, struct wors_session **, char *, size_t);
     int (*call)(struct wors_session *, const char *, const int64_t *, size_t, int32_t *, char *, size_t);
     void (*close)(struct wors_session *);
+    int (*frame)(struct wors_session *, const uint8_t *, size_t, int32_t *, char *, size_t);
 };
 
 static struct wors_runtime_hooks host;
@@ -189,8 +194,84 @@ static JSValue log_line(JSContext *context, JSValueConst this_value,
     return JS_UNDEFINED;
 }
 
+static JSValue link_error(JSContext *context, int status, const char *message)
+{
+    JSValue error = JS_NewError(context);
+    if (JS_IsException(error))
+        return error;
+    JSValue text = JS_NewString(context, message);
+    if (JS_IsException(text) ||
+        JS_SetPropertyStr(context, error, "message", text) < 0 ||
+        JS_SetPropertyStr(context, error, "status", JS_NewInt32(context, status)) < 0) {
+        JS_FreeValue(context, error);
+        return JS_EXCEPTION;
+    }
+    return JS_Throw(context, error);
+}
+
+static JSValue link_mac(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    uint8_t mac[6];
+    if (!host.net_mac(mac))
+        return link_error(context, 503, "no network card");
+    return JS_NewUint8ArrayCopy(context, mac, sizeof mac);
+}
+
+static JSValue link_send(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    if (!argc || JS_GetTypedArrayType(argv[0]) != JS_TYPED_ARRAY_UINT8)
+        return link_error(context, 400, "expected a Uint8Array frame");
+    size_t size;
+    uint8_t *data = JS_GetUint8Array(context, &size, argv[0]);
+    if (!data)
+        return JS_EXCEPTION;
+    switch (host.net_send(data, size)) {
+    case 1: return JS_TRUE;
+    case 0: return JS_FALSE;
+    case -400: return link_error(context, 400, "invalid Ethernet frame length");
+    default: return link_error(context, 503, "no network card");
+    }
+}
+
+static JSValue link_counters(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    uint64_t rx_dropped, tx_full;
+    if (!host.net_counters(&rx_dropped, &tx_full))
+        return link_error(context, 503, "no network card");
+    JSValue counters = JS_NewObject(context);
+    if (JS_IsException(counters))
+        return counters;
+    if (JS_SetPropertyStr(context, counters, "rxDropped", JS_NewFloat64(context, rx_dropped)) < 0 ||
+        JS_SetPropertyStr(context, counters, "txFull", JS_NewFloat64(context, tx_full)) < 0) {
+        JS_FreeValue(context, counters);
+        return JS_EXCEPTION;
+    }
+    return counters;
+}
+
+static int setup_link(JSContext *context, JSValueConst platform)
+{
+    static const JSCFunctionListEntry methods[] = {
+        JS_CFUNC_DEF("mac", 0, link_mac),
+        JS_CFUNC_DEF("sendFrame", 1, link_send),
+        JS_CFUNC_DEF("counters", 0, link_counters),
+    };
+    JSValue link = JS_NewObject(context);
+    if (JS_IsException(link))
+        return -1;
+    if (JS_SetPropertyFunctionList(context, link, methods, sizeof(methods) / sizeof(methods[0])) < 0) {
+        JS_FreeValue(context, link);
+        return -1;
+    }
+    uint8_t mac[6];
+    if (JS_SetPropertyStr(context, platform, "link", link) < 0)
+        return -1;
+    return JS_SetPropertyStr(context, platform, "hasNetwork", JS_NewBool(context, host.net_mac(mac)));
+}
+
 static int setup_platform(JSContext *context)
 {
+    JS_SetMemoryLimit(JS_GetRuntime(context), host.heap_capacity * 3 / 4);
     static const JSCFunctionListEntry methods[] = {
         JS_CFUNC_MAGIC_DEF("stat", 1, files_call, FILE_STAT),
         JS_CFUNC_MAGIC_DEF("readFile", 1, files_call, FILE_READ),
@@ -210,7 +291,8 @@ static int setup_platform(JSContext *context)
         goto done;
     if (JS_SetPropertyFunctionList(context, files, methods, sizeof(methods) / sizeof(methods[0])) < 0 ||
         JS_SetPropertyFunctionList(context, platform, services, sizeof(services) / sizeof(services[0])) < 0 ||
-        JS_SetPropertyStr(context, platform, "files", JS_DupValue(context, files)) < 0)
+        JS_SetPropertyStr(context, platform, "files", JS_DupValue(context, files)) < 0 ||
+        setup_link(context, platform) < 0)
         goto done;
     status = JS_SetPropertyStr(context, global, "platform", JS_DupValue(context, platform));
 done:
@@ -230,7 +312,8 @@ static int open_session(const char *source, size_t length,
 
 const struct wors_runtime_api *wors_quickjs_entry(const struct wors_runtime_hooks *hooks)
 {
-    static const struct wors_runtime_api api = {open_session, wors_quickjs_call, wors_quickjs_close};
+    static const struct wors_runtime_api api = {open_session, wors_quickjs_call, wors_quickjs_close,
+                                                wors_quickjs_frame};
     host = *hooks;
     return &api;
 }
