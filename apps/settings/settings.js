@@ -242,12 +242,23 @@ $('openKernel').onclick = () => W.run('notepad', { path: '/boot/kernel.js' });
 
 /* ------------------------------------------- appearance, a11y, time, sound */
 
-async function editUserCss(fn) {
-  const css = await fs.read('/etc/user.css').catch(() => '');
-  const next = fn(css);
-  if (next !== css) await fs.write('/etc/user.css', next);
-  $('userCss').value = next;
-  return next;
+// Edits go one at a time (read, change, write), so two quick changes can't
+// finish out of order. `edits` counts them, so a loadLook() that started
+// reading before one doesn't put the old values back in the controls.
+let userCssQueue = Promise.resolve();
+let edits = 0;
+function editUserCss(fn) {
+  edits++;
+  const run = async () => {
+    const css = await fs.read('/etc/user.css').catch(() => '');
+    const next = fn(css);
+    if (next !== css) await fs.write('/etc/user.css', next);
+    $('userCss').value = next;
+    return next;
+  };
+  const p = userCssQueue.then(run, run);
+  userCssQueue = p.catch(() => {});
+  return p;
 }
 async function setKernel(name, value, comment) {
   const css = await fs.read('/etc/kernel.css').catch(() => ':root {\n}\n');
@@ -282,13 +293,18 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $('textSize').append(o);
 }
-const saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$('textSize').value, contrast: $('contrast').checked, motion: $('motion').checked }));
+const saveA11y = () => {
+  const a = { scale: +$('textSize').value, contrast: $('contrast').checked, motion: $('motion').checked }; // as chosen, now
+  return editUserCss((css) => setA11y(css, a));
+};
 $('textSize').onchange = saveA11y;
 $('contrast').onchange = saveA11y;
 $('motion').onchange = saveA11y;
 
 async function loadLook() {
+  const before = edits;
   const css = await fs.read('/etc/user.css').catch(() => '');
+  if (edits !== before) return; // a change is on its way; its own fs-change reloads this
   const t = readTheme(css);
   pressed($('modeSeg'), 'mode', t.mode);
   const accent = t.accent || ACCENTS[0][1];

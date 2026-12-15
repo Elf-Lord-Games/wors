@@ -1680,12 +1680,21 @@ Executable support: ARMv4T Linux ELF (static or dynamic/PIE with an installed gu
 Everything is a web app. We took that literally.`;
 $("openHome").onclick = () => sdk_default.run("browser", { url: base + "os/home.html" });
 $("openKernel").onclick = () => sdk_default.run("notepad", { path: "/boot/kernel.js" });
-async function editUserCss(fn) {
-  const css = await fs.read("/etc/user.css").catch(() => "");
-  const next = fn(css);
-  if (next !== css) await fs.write("/etc/user.css", next);
-  $("userCss").value = next;
-  return next;
+var userCssQueue = Promise.resolve();
+var edits = 0;
+function editUserCss(fn) {
+  edits++;
+  const run2 = async () => {
+    const css = await fs.read("/etc/user.css").catch(() => "");
+    const next = fn(css);
+    if (next !== css) await fs.write("/etc/user.css", next);
+    $("userCss").value = next;
+    return next;
+  };
+  const p = userCssQueue.then(run2, run2);
+  userCssQueue = p.catch(() => {
+  });
+  return p;
 }
 async function setKernel(name, value, comment) {
   const css = await fs.read("/etc/kernel.css").catch(() => ":root {\n}\n");
@@ -1719,12 +1728,17 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $("textSize").append(o);
 }
-var saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$("textSize").value, contrast: $("contrast").checked, motion: $("motion").checked }));
+var saveA11y = () => {
+  const a = { scale: +$("textSize").value, contrast: $("contrast").checked, motion: $("motion").checked };
+  return editUserCss((css) => setA11y(css, a));
+};
 $("textSize").onchange = saveA11y;
 $("contrast").onchange = saveA11y;
 $("motion").onchange = saveA11y;
 async function loadLook() {
+  const before = edits;
   const css = await fs.read("/etc/user.css").catch(() => "");
+  if (edits !== before) return;
   const t = readTheme(css);
   pressed($("modeSeg"), "mode", t.mode);
   const accent = t.accent || ACCENTS[0][1];
