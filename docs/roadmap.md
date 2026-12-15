@@ -1,0 +1,92 @@
+# Where WOrS is going, and what's missing
+
+WOrS ships in three forms, and they don't matter equally:
+
+| | Role |
+|---|---|
+| **WOrS (bare metal)** | **The product.** WOrS as the computer's operating system. Everything on this page is in service of it. |
+| **WOrS (desktop app)** | Exists because we can, because it's more capable than the browser version, and because it proves WOrS is still a web app. |
+| **WOrS Lite** | A fun demo in a browser tab. Nice to keep working; not where the hard problems are solved. |
+
+The long-term goal is **WOrS on bare metal with no Linux at all**. Today the bootable image is Debian, Linux, a Wayland kiosk compositor and Chromium, with WOrS as the only thing you ever see. Linux does the work WOrS can't do yet. This page is the honest list of what that work is, and the plan for taking it over, bit by bit.
+
+## Is it an operating system yet?
+
+An operating system does two jobs. It gives programs a platform (processes, files, installing, updating, permissions), and it manages the machine (CPU, memory, devices). WOrS does the first job for real and borrows the second.
+
+| What an OS does | WOrS today | Status |
+|---|---|---|
+| Processes and syscalls | Processes are iframes; syscalls are HTTP requests; errors are real HTTP status codes | Real |
+| Filesystem | Persistent, in IndexedDB, over WebDAV, with permissions on system paths, trash and backup | Real |
+| Installing software | App Store, apps that install onto the device, `.wapp` files, npm as the package manager | Real |
+| Updating itself | From GitHub releases, with rollback on bare metal | Real |
+| Running other programs | Web apps natively; 32-bit ARM Linux programs in an interpreter | Real but narrow |
+| Developing itself | `gh repo clone`, Code, `hack` boots an edited copy, `gh pr create` ([self-hosting.md](self-hosting.md)) | Partial: no build step inside WOrS |
+| CPU scheduling | The browser's. The CSS "scheduler" can suspend a process and set priority, but doesn't allot CPU time | Borrowed |
+| Memory management | The browser's, and Linux's under it | Borrowed |
+| Hardware drivers | Linux's, through Chromium | Borrowed |
+| Security between programs | `sudo` is a header any app can send; isolation is iframe-deep; installed apps can read your files | Weak |
+| Users | One | Missing |
+
+## Shortcomings, by area
+
+### Bare metal (the product)
+
+- **Nothing persists.** The image is live-only: your files live in RAM and are gone at power-off. There's no install-to-disk. *In progress: persistence on the USB stick and an install option.*
+- **No way to get online without a cable.** NetworkManager and Wi-Fi firmware are in the image, but WOrS has no Wi-Fi settings. *In progress: Wi-Fi through the host API.*
+- **No hardware settings.** No display resolution or scaling, no choice of sound device, no Bluetooth, no printers, no battery or brightness on laptops, no keyboard layout.
+- **Hardware support is whatever Debian's kernel and firmware packages cover.** It's tested in QEMU on every build, and on real hardware by hand.
+- **The host API is informal.** `wors-host.py` exposes a handful of `/_host` endpoints. They work, but there's no written contract a future host has to meet.
+
+### Security
+
+- `sudo` adds an `X-WOrS-Sudo: please` header. Any app can add it, so it's a confirmation, not a permission. A real `sudo` needs the kernel to ask the user (a password or a consent prompt) and to know which process is asking.
+- Every app, including installed third-party ones, can read and write the whole filesystem. Apps should get only the folders they're granted.
+- The QuickJS bridge is an execution layer, not a sandbox (see the README).
+- Secrets such as the GitHub token are stored in plain text in IndexedDB.
+
+### Platform
+
+- **One user.** No accounts, no per-user home folders, no switching users.
+- **No build inside WOrS.** esbuild doesn't run in WOrS yet, so a change made inside WOrS needs someone outside it to run `npm run build`.
+- **The Browser can't load every site in WOrS Lite.** Sites that refuse to be framed can't be shown in a browser tab. The desktop app and bare metal don't have this problem. This is Lite's limit, not WOrS's.
+- **Missing everyday apps:** email, and printing from any app.
+
+## The plan to drop Linux
+
+You can't remove Linux in one step, because WOrS needs a browser engine and a browser engine needs an operating system. Each stage below takes over one more piece, and each ends with something that boots and works.
+
+### Stage 1: make today's bare metal livable
+
+Still Debian underneath, but you could use it as your computer.
+
+- Persistence and install-to-disk.
+- Network, display, sound, power and keyboard settings inside WOrS.
+- Every one of these goes through `wors-host`'s `/_host` API, never through anything else. That API is written down as the contract between WOrS and whatever it runs on (`docs/host-api.md`), so later stages can replace the host without touching WOrS.
+
+### Stage 2: shrink Linux to a driver layer
+
+Linux stays, but only as the code that talks to hardware; there's no Debian left to see.
+
+- Replace the Debian userland (systemd, bash, Python, live-boot) with a single initramfs: the Linux kernel, a tiny init, the host, and the browser engine.
+- Rewrite `wors-host` in JavaScript on a native QuickJS build. Then the only native code WOrS ships is QuickJS itself, and the host is written in the same language as the rest of the OS.
+- Drive the display directly (DRM/KMS) instead of through a Wayland compositor, and consider a smaller engine built for this (WPE WebKit) alongside Chromium.
+- Result: an image that's a kernel, one JavaScript runtime and one browser engine.
+
+### Stage 3: a WOrS kernel on the metal
+
+Linux is gone. WOrS boots on its own kernel.
+
+- A small kernel that boots through UEFI and provides memory, threads, a framebuffer (UEFI GOP), input, storage, a network stack, and the host API. Following WOrS's style, keep the native core tiny and write the drivers in JavaScript where speed allows. The archived runtime.js project ran a JavaScript kernel on bare metal, so this has been done before.
+- **Start with QEMU's virtual hardware only** (virtio-gpu, virtio-blk, virtio-net, virtio-input). It's well documented and is what CI already boots. Then choose one real reference machine and support exactly that.
+- **The browser engine has to come along.** WOrS's own pages could run on a renderer we write, since they already run in QuickJS with the DOM supplied by a host adapter. But the Browser app and third-party web apps need a real engine. That means porting one (Ladybird is the most portable candidate) onto the WOrS kernel through a small POSIX-like layer. SerenityOS, its own kernel with its own browser, proves this is possible for a small team, and also shows how much work it is.
+
+### What will stay hard
+
+- **Drivers.** They're where hobby operating systems stall. Wi-Fi and GPU acceleration in particular may only ever cover a few devices, with software rendering everywhere else.
+- **A full browser engine on a new kernel.** This is the single biggest piece of work on the page.
+- These are reasons to keep stages 1 and 2 good on their own: each one is a usable WOrS even if the next takes years.
+
+## How we work through it
+
+The issues are fixed one at a time, each as its own pull request, and this page is updated as each one lands. Bare-metal work comes before Lite-only features. If you want to help, pick a line from the shortcomings above and open a pull request; see [CONTRIBUTING.md](../CONTRIBUTING.md).
