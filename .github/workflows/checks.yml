@@ -24,10 +24,22 @@ jobs:
 
       - name: Python and shell syntax
         run: |
-          python3 -m py_compile boot/host/wors-host.py boot/test-boot.py
+          python3 -m py_compile boot/host/wors-host.py boot/host/test_wors_host.py boot/test-boot.py
           for f in boot/build.sh boot/host/wors-session boot/host/wors-diag tests/engines/install.sh; do
             [ -f "$f" ] && sh -n "$f"
           done
+
+      - name: wors-host unit tests (nmcli, lsblk and sfdisk faked)
+        run: python3 -m unittest discover -s boot/host -p 'test_*.py' -v
+
+      - name: Host API conformance (wors-host in test mode)
+        run: |
+          WORS_HOST_FAKE=1 WORS_PORT=8090 WORS_ROOT="$PWD" WORS_STATE="$RUNNER_TEMP/wors-state" python3 boot/host/wors-host.py &
+          for i in $(seq 50); do
+            curl -sf -H 'X-WOrS-Host: 1' http://127.0.0.1:8090/_host/info >/dev/null && break
+            sleep 0.2
+          done
+          node tests/host-api/run.mjs --base http://127.0.0.1:8090
 
       - name: No CRLF in shell scripts
         run: |

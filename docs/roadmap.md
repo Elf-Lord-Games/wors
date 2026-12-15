@@ -20,8 +20,8 @@ An operating system does two jobs. It gives programs a platform (processes, file
 | Filesystem | Persistent, in IndexedDB, over WebDAV, with permissions on system paths, trash and backup | Real |
 | Installing software | App Store, apps that install onto the device, `.wapp` files, npm as the package manager | Real |
 | Updating itself | From GitHub releases, with rollback on bare metal | Real |
-| Running other programs | Web apps natively; 32-bit ARM Linux programs in an interpreter | Real but narrow |
-| Developing itself | `gh repo clone`, Code, `hack` boots an edited copy, `gh pr create` ([self-hosting.md](self-hosting.md)) | Partial: no build step inside WOrS |
+| Running other programs | Web apps natively; WASI programs on the browser's WebAssembly engine ([wasi.md](wasi.md)); 32-bit ARM Linux programs in an interpreter | Real but narrow |
+| Developing itself | `gh repo clone`, Code, `npm run build` with esbuild-wasm, `hack` boots an edited copy, `gh pr create` ([self-hosting.md](self-hosting.md)) | Real |
 | CPU scheduling | The browser's. The CSS "scheduler" can suspend a process and set priority, but doesn't allot CPU time | Borrowed |
 | Memory management | The browser's, and Linux's under it | Borrowed |
 | Hardware drivers | Linux's, through Chromium | Borrowed |
@@ -32,8 +32,8 @@ An operating system does two jobs. It gives programs a platform (processes, file
 
 ### Bare metal (the product)
 
-- **Nothing persists.** The image is live-only: your files live in RAM and are gone at power-off. There's no install-to-disk. *In progress: persistence on the USB stick and an install option.*
-- **No way to get online without a cable.** NetworkManager and Wi-Fi firmware are in the image, but WOrS has no Wi-Fi settings. *In progress: Wi-Fi through the host API.*
+- **Files only persist if you ask.** The image is live: your files start out in RAM. Settings > Storage can keep them in the free space on the USB stick (live-boot persistence), or on another disk it erases. There's no install-to-disk yet.
+- **Wi-Fi is basic.** Settings > Network joins WPA-Personal and open networks through the host API (NetworkManager underneath). There's no enterprise Wi-Fi, hidden networks or VPN yet.
 - **No hardware settings.** No display resolution or scaling, no choice of sound device, no Bluetooth, no printers, no battery or brightness on laptops, no keyboard layout.
 - **Hardware support is whatever Debian's kernel and firmware packages cover.** It's tested in QEMU on every build, and on real hardware by hand.
 - **The host API is informal.** `wors-host.py` exposes a handful of `/_host` endpoints. They work, but there's no written contract a future host has to meet.
@@ -48,7 +48,6 @@ An operating system does two jobs. It gives programs a platform (processes, file
 ### Platform
 
 - **One user.** No accounts, no per-user home folders, no switching users.
-- **No build inside WOrS.** esbuild doesn't run in WOrS yet, so a change made inside WOrS needs someone outside it to run `npm run build`.
 - **The Browser can't load every site in WOrS Lite.** Sites that refuse to be framed can't be shown in a browser tab. The desktop app and bare metal don't have this problem. This is Lite's limit, not WOrS's.
 - **Missing everyday apps:** email, and printing from any app.
 
@@ -62,7 +61,7 @@ Still Debian underneath, but you could use it as your computer.
 
 - Persistence and install-to-disk.
 - Network, display, sound, power and keyboard settings inside WOrS.
-- Every one of these goes through `wors-host`'s `/_host` API, never through anything else. That API is written down as the contract between WOrS and whatever it runs on (`docs/host-api.md`), so later stages can replace the host without touching WOrS.
+- Every one of these goes through `wors-host`'s `/_host` API, never through anything else. That API is written down as the contract between WOrS and whatever it runs on ([`docs/host-api.md`](host-api.md)), so later stages can replace the host without touching WOrS.
 
 ### Stage 2: shrink Linux to a driver layer
 
@@ -105,7 +104,7 @@ Limits to plan around:
 - **Speed.** Roughly 1.2 to 2 times slower than native code. A browser engine compiled to WebAssembly would have to run JavaScript without a JIT, a trade WOrS already makes with QuickJS.
 - **Memory.** 32-bit WebAssembly can address 4 GB per program. 64-bit memory exists but not every runtime supports it.
 
-First steps: a WASI runner in the Terminal (`wasm ./program.wasm`, alongside the ARM runner) and `esbuild-wasm` for building WOrS inside WOrS.
+First steps, done: a WASI runner in the Terminal (`wasm ./program.wasm`, alongside the ARM runner; see [wasi.md](wasi.md)) and `esbuild-wasm` for building WOrS inside WOrS (`npm run build`; see [self-hosting.md](self-hosting.md#4-building-npm-run-build)).
 
 ## How we work through it
 

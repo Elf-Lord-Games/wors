@@ -251,10 +251,10 @@ async function place(ctx, name, range, root, top2) {
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
-    const topDir = `${ROOT}/${dep}`;
+    const topDir = `${ctx.root}/${dep}`;
     const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
     if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
-    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
+    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ctx.root, false);
   }
   return { name, version: v.version, dir, pkg, fresh: true };
 }
@@ -339,7 +339,7 @@ async function install(specs, { log = () => {
   if (typeof specs === "string") specs = [specs];
   if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log };
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
@@ -353,6 +353,23 @@ async function install(specs, { log = () => {
   await writeWorld(world);
   const secs = ((performance.now() - t0) / 1e3).toFixed(1);
   log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} in ${secs}s` : `up to date in ${secs}s`);
+  return { added: ctx.added, packages };
+}
+async function installProject(dir, { log = () => {
+}, dev = true } = {}) {
+  const pkg = await readPkg(dir);
+  if (!pkg) throw fail(404, `no package.json in ${dir}. Name a package to install it for everyone: npm install <pkg>`);
+  const t0 = performance.now();
+  const root = `${dir}/node_modules`;
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root };
+  const wanted = { ...pkg.dependencies || {}, ...dev ? pkg.devDependencies || {} : {} };
+  const packages = [];
+  for (const [name, range] of Object.entries(wanted)) {
+    const placed = await place(ctx, name, range, root, true);
+    packages.push({ name, version: placed.version, dir: placed.dir, fresh: placed.fresh });
+  }
+  const secs = ((performance.now() - t0) / 1e3).toFixed(1);
+  log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? "" : "s"} to ${root} in ${secs}s` : `up to date in ${secs}s`);
   return { added: ctx.added, packages };
 }
 async function ls() {
@@ -390,13 +407,13 @@ async function uninstall(names, { log = () => {
     log(`- ${n}${app ? ` (and ${app})` : ""}`);
   }
   const needed = /* @__PURE__ */ new Set();
-  const queue = Object.keys(world.explicit);
-  while (queue.length) {
-    const n = queue.pop();
+  const queue2 = Object.keys(world.explicit);
+  while (queue2.length) {
+    const n = queue2.pop();
     if (needed.has(n)) continue;
     needed.add(n);
     const pkg = await readPkg(`${ROOT}/${n}`);
-    queue.push(...Object.keys(pkg?.dependencies || {}));
+    queue2.push(...Object.keys(pkg?.dependencies || {}));
   }
   for (const n of Object.keys(world.added)) {
     if (needed.has(n)) continue;
@@ -444,9 +461,9 @@ async function discover(text = "", { size = 40, onProgress = () => {
   else for (const h of await search(words, { size })) add(h);
   const out = [];
   let checked = 0;
-  const queue = [...hits];
+  const queue2 = [...hits];
   await Promise.all(Array.from({ length: 6 }, async () => {
-    for (let h = queue.shift(); h; h = queue.shift()) {
+    for (let h = queue2.shift(); h; h = queue2.shift()) {
       const k = known.get(h.name);
       const made = h.keywords.includes("wors-app");
       let entry = null;
@@ -495,7 +512,7 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 
 // os/prefs.js
 var varRe = (name) => new RegExp(`(--${name}\\s*:\\s*)([^;]*)(;)`);
@@ -834,6 +851,7 @@ var MEDIA_EXT = /\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|mp4|webm|ogv|mov|mkv)$/i;
 function handlersFor(p) {
   const list = [];
   if (/\.(elf|arm)$/i.test(p)) list.push(["ARM Linux executable", () => run("terminal", { run: "arm " + shellPath(p) })]);
+  if (/\.wasm$/i.test(p)) list.push(["WebAssembly program (WASI)", () => run("terminal", { run: "wasm " + shellPath(p) })]);
   if (/\.wapp$/i.test(p)) list.push(["Launch", () => launch(p)]);
   if (IMAGE_EXT.test(p)) list.push(["Photos", () => run("photos", { path: p })]);
   if (MEDIA_EXT.test(p)) list.push(["Media Player", () => run("media", { path: p })]);
@@ -892,6 +910,7 @@ async function open(target) {
   if (!TEXT_EXT.test(p) && !IMAGE_EXT.test(p) && !MEDIA_EXT.test(p)) {
     const signature = new Uint8Array(await (await fs.readBlob(p)).slice(0, 4).arrayBuffer());
     if (signature[0] === 127 && signature[1] === 69 && signature[2] === 76 && signature[3] === 70) return run("terminal", { run: "arm " + shellPath(p) });
+    if (signature[0] === 0 && signature[1] === 97 && signature[2] === 115 && signature[3] === 109) return run("terminal", { run: "wasm " + shellPath(p) });
   }
   return (await handlersForPreferred(p))[0][1]();
 }
@@ -1443,37 +1462,304 @@ var WOrS = {
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
 
+// os/host.js
+var HostError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+};
+async function hostCall(method, path, body) {
+  let r;
+  try {
+    r = await req(method, `_host/${path}`, { body, headers: { "X-WOrS-Host": "1" } });
+  } catch (e) {
+    throw new HostError(0, `the host didn't answer: ${e.message}`);
+  }
+  let j = null;
+  if ((r.headers.get("content-type") || "").includes("json")) {
+    try {
+      j = await r.json();
+    } catch {
+    }
+  }
+  if (!r.ok || !j) throw new HostError(r.status, j && j.error || `HTTP ${r.status} ${r.statusText}`);
+  return j;
+}
+var infoPromise = null;
+function hostInfo() {
+  infoPromise ||= hostCall("GET", "info").catch(() => null);
+  return infoPromise;
+}
+async function hostCan(feature) {
+  const info = await hostInfo();
+  return !!(info && info[feature]);
+}
+function describeNetwork(s) {
+  if (!s) return "Network status unknown.";
+  const internet = s.internet ? "" : s.connectivity === "portal" ? " Sign in to the network in the Browser to reach the internet." : " No internet, though.";
+  if (s.state === "wired") return `Wired (${s.wired.device}).${internet}`;
+  if (s.state === "wifi") return `Wi-Fi: ${s.wifi.ssid || "connected"}${s.wifi.signal != null ? `, signal ${s.wifi.signal}%` : ""}.${internet}`;
+  return s.wifi ? "Offline. Pick a Wi-Fi network in Settings > Network." : "Offline, and this computer has no Wi-Fi. Plug in a cable.";
+}
+function networkGlyph(s) {
+  if (!s) return "\u2754";
+  return s.state === "wired" ? "\u{1F50C}" : s.state === "wifi" ? "\u{1F4F6}" : "\u{1F6AB}";
+}
+
+// apps/settings/host.js
+var $ = (id) => document.getElementById(id);
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === void 0 || v === null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "class") e.className = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== void 0 && kid !== false) e.append(kid);
+  return e;
+}
+var clear = (node) => {
+  node.textContent = "";
+  return node;
+};
+var reboot = () => window.top.wors ? window.top.wors.reboot() : window.top.location.reload();
+hostCan("network").then((ok) => {
+  document.querySelector('nav button[data-tab="network"]').hidden = !ok;
+});
+function showNetError(msg) {
+  $("netError").hidden = !msg;
+  $("netError").textContent = msg || "";
+}
+function tellShell() {
+  try {
+    window.top.dispatchEvent(new Event("wors-network-changed"));
+  } catch {
+  }
+}
+async function loadNetwork(rescan = false) {
+  if (!await hostCan("network")) {
+    $("netStatus").textContent = "WOrS isn't running on bare metal here, so your browser or computer looks after the network.";
+    $("netRescan").hidden = true;
+    clear($("netList"));
+    return;
+  }
+  await refreshStatus();
+  await refreshList(rescan);
+}
+async function refreshStatus() {
+  try {
+    renderStatus(await hostCall("GET", "network"));
+  } catch (e) {
+    $("netStatus").textContent = `Couldn't read the network: ${e.message}`;
+  }
+}
+function renderStatus(s) {
+  const box = clear($("netStatus"));
+  const name = s.state === "wired" ? "Wired" : s.state === "wifi" ? `Wi-Fi: ${s.wifi.ssid || "connected"}` : "Offline";
+  box.append(el("h3", {}, `${networkGlyph(s)} ${name}`), el("div", {}, describeNetwork(s)));
+}
+async function refreshList(rescan = false) {
+  const list = $("netList");
+  if (rescan) list.setAttribute("aria-busy", "true");
+  try {
+    const { networks } = await hostCall("GET", `network/wifi${rescan ? "?rescan=1" : ""}`);
+    clear(list);
+    if (!networks.length) list.append(el("p", {}, "No Wi-Fi networks in range."));
+    for (const n of networks) list.append(networkRow(n));
+  } catch (e) {
+    clear(list);
+    list.append(el("p", {}, e.status === 404 || e.status === 501 ? "This computer has no Wi-Fi." : `Couldn't list Wi-Fi networks: ${e.message}`));
+  } finally {
+    list.removeAttribute("aria-busy");
+  }
+}
+function networkRow(n) {
+  const details = [n.security || "open", `${n.signal}%`, n.active ? "connected" : n.saved ? "saved" : ""].filter(Boolean).join(" \xB7 ");
+  const row = el(
+    "div",
+    { class: `net${n.active ? " active" : ""}`, "data-ssid": n.ssid },
+    el("div", { class: "net-name" }, `${n.secure ? "\u{1F512}" : "\u{1F4F6}"} ${n.ssid} `, el("small", {}, details))
+  );
+  if (n.active) {
+    row.append(el("button", { type: "button", onclick: () => act(row, () => hostCall("POST", "network/disconnect"), `Disconnecting from ${n.ssid}\u2026`) }, "Disconnect"));
+  } else {
+    row.append(el("button", { type: "button", class: "primary", onclick: () => n.secure && !n.saved ? askPassword(row, n) : join(row, n) }, "Connect"));
+  }
+  if (n.saved) {
+    row.append(el("button", { type: "button", onclick: () => {
+      if (confirm(`Forget ${n.ssid}? WOrS will ask for its password next time.`)) act(row, () => hostCall("POST", "network/forget", { ssid: n.ssid }), `Forgetting ${n.ssid}\u2026`);
+    } }, "Forget"));
+  }
+  return row;
+}
+function askPassword(row, n) {
+  if (row.querySelector(".net-join")) return row.querySelector("input").focus();
+  const input = el("input", { type: "password", placeholder: "Password", "aria-label": `Password for ${n.ssid}`, autocomplete: "off" });
+  const go = () => join(row, n, input.value);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      go();
+    }
+  });
+  row.append(el("div", { class: "net-join" }, input, el("button", { type: "button", class: "primary", onclick: go }, "Join")));
+  input.focus();
+}
+async function join(row, n, password) {
+  await act(row, () => hostCall("POST", "network/connect", password ? { ssid: n.ssid, password } : { ssid: n.ssid }), `Connecting to ${n.ssid}\u2026`, (e) => {
+    if (e.status !== 401) return `Couldn't connect to ${n.ssid}: ${e.message}`;
+    askPassword(row, { ...n, saved: false });
+    return password ? `Wrong password for ${n.ssid}.` : `${n.ssid} needs a password.`;
+  });
+}
+async function act(row, fn, busyText, explain = (e) => e.message) {
+  showNetError("");
+  row.querySelectorAll("button, input").forEach((b) => {
+    b.disabled = true;
+  });
+  $("netStatus").textContent = busyText;
+  try {
+    await fn();
+  } catch (e) {
+    showNetError(explain(e));
+    row.querySelectorAll("button, input").forEach((b) => {
+      b.disabled = false;
+    });
+  }
+  tellShell();
+  await refreshStatus();
+  if (!$("netError").textContent) await refreshList();
+}
+$("netRescan").onclick = () => loadNetwork(true);
+async function loadHostStorage() {
+  const box = $("hostStorage");
+  if (!await hostCan("storage")) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.textContent = "Asking the host\u2026  GET /_host/storage";
+  let s;
+  try {
+    s = await hostCall("GET", "storage");
+  } catch (e) {
+    box.textContent = `Couldn't read this computer's storage: ${e.message}`;
+    return;
+  }
+  renderHostStorage(box, s);
+}
+var diskName = (o) => `${o.model || "disk"} (${o.device}, ${fmtBytes(o.size)})`;
+function renderHostStorage(box, s) {
+  clear(box).append(el("h3", {}, "This computer"));
+  const note = (text) => box.append(el("div", {}, text));
+  if (s.persistent) {
+    const p = s.persistence;
+    note(`\u2705 Your files and settings are kept across reboots, on ${p.device}${p.free != null ? ` (${fmtBytes(p.free)} free of ${fmtBytes(p.size)})` : ""}.`);
+    box.dataset.state = "persistent";
+    return;
+  }
+  if (s.pending) {
+    note(`\u{1F501} Storage is ready on ${s.pending.device}. Reboot to start keeping your files. Files from this session aren't copied over, so back up anything you need first (below).`);
+    box.append(el("div", { class: "row" }, el("button", { type: "button", class: "primary", onclick: reboot }, "Reboot now")));
+    box.dataset.state = "pending";
+    return;
+  }
+  if (!s.live) {
+    note("WOrS is running from a disk here, so your files are kept on it.");
+    box.dataset.state = "installed";
+    return;
+  }
+  box.dataset.state = "live";
+  note("\u26A0\uFE0F Live session: your files and settings are in memory, and they are lost when you power off.");
+  if (!s.options.length) {
+    note(s.medium && s.medium.removable ? "This USB stick has no free space left after WOrS. Plug in another USB stick or disk to keep your files on, then open this tab again." : "There is nowhere to keep them yet. Plug in a USB stick or disk to keep your files on, then open this tab again.");
+    return;
+  }
+  for (const o of s.options) {
+    const free = o.mode === "free-space";
+    const text = free ? `Use the ${fmtBytes(o.free)} of empty space on this USB stick, ${diskName(o)}. WOrS adds a partition there; nothing already on the stick changes.` : `Erase ${diskName(o)}${o.removable ? ", a removable disk," : ""} and keep your files there. Everything on it is deleted.`;
+    const btn = el(
+      "button",
+      { type: "button", class: free ? "primary" : "danger", "data-device": o.device, "data-mode": o.mode },
+      free ? "Keep my files on this stick" : `Erase ${o.device} and use it\u2026`
+    );
+    btn.onclick = () => enable(box, o);
+    box.append(el("div", { class: "row" }, el("span", { class: "grow" }, text), btn));
+  }
+  note("After the next reboot WOrS starts fresh and keeps everything from then on, Wi-Fi networks included. Files from this session aren't copied over: back them up first.");
+}
+async function enable(box, o) {
+  if (o.mode === "free-space") {
+    if (!confirm(`Keep your files on this USB stick?
+
+WOrS will add a ${fmtBytes(o.free)} partition labelled "persistence" in the empty space on ${diskName(o)}. Nothing already on the stick changes.
+
+Then reboot, and your files and settings are kept from then on.`)) return;
+  } else {
+    const name = o.device.split("/").pop();
+    const typed = prompt(`This ERASES EVERYTHING on ${diskName(o)}.
+
+Type ${name} to erase it and keep your WOrS files there.`);
+    if (typed === null) return;
+    if (typed.trim() !== name) {
+      alert(`You typed "${typed}", not "${name}", so nothing was erased.`);
+      return;
+    }
+  }
+  box.querySelectorAll("button").forEach((b) => {
+    b.disabled = true;
+  });
+  box.append(el("div", { class: "muted" }, `Setting up ${o.device}\u2026 POST /_host/storage/enable. This can take a minute.`));
+  try {
+    await hostCall("POST", "storage/enable", { mode: o.mode, device: o.device, confirm_token: o.confirm_token });
+  } catch (e) {
+    box.append(el("div", { class: "error" }, `Couldn't set up ${o.device}: ${e.message}`));
+    box.querySelectorAll("button").forEach((b) => {
+      b.disabled = false;
+    });
+    return;
+  }
+  await loadHostStorage();
+}
+
 // apps/settings/settings.js
 sdk_default.applyTheme("settings");
-var $ = (id) => document.getElementById(id);
+var $2 = (id) => document.getElementById(id);
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
   document.querySelectorAll("nav button, section").forEach((x) => x.classList.remove("active"));
   b.classList.add("active");
-  $(b.dataset.tab).classList.add("active");
+  $2(b.dataset.tab).classList.add("active");
   b.setAttribute("aria-current", "page");
   document.querySelectorAll("nav button").forEach((x) => {
     if (x !== b) x.removeAttribute("aria-current");
   });
-  if (b.dataset.tab === "storage") loadStorage();
+  if (b.dataset.tab === "storage") {
+    loadStorage();
+    loadHostStorage();
+  }
+  if (b.dataset.tab === "network") loadNetwork();
   if (b.dataset.tab === "updates") loadUpdates();
   if (loaders[b.dataset.tab]) loaders[b.dataset.tab]();
 }));
+var queue = Promise.resolve();
+var serial = (fn) => queue = queue.then(fn, fn);
 function liveEditor(textarea, path, savedEl, after) {
   let timer = null;
-  let lastSaved = "";
   textarea.addEventListener("input", () => {
     clearTimeout(timer);
     savedEl.textContent = "Editing...";
-    timer = setTimeout(async () => {
+    timer = setTimeout(() => serial(async () => {
+      timer = null;
       try {
         await fs.write(path, textarea.value);
-        lastSaved = textarea.value;
         savedEl.textContent = `Saved: PUT /fs${path} at ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`;
         if (after) after(textarea.value);
       } catch (e) {
         savedEl.textContent = `${e.status || ""} ${e.message}`;
       }
-    }, 350);
+    }), 350);
   });
   textarea.addEventListener("keydown", (e) => {
     if (e.key === "Tab") {
@@ -1482,39 +1768,34 @@ function liveEditor(textarea, path, savedEl, after) {
     }
   });
   return async () => {
-    lastSaved = textarea.value = await fs.read(path).catch(() => "");
+    if (timer) return;
+    const text = await fs.read(path).catch(() => "");
+    if (!timer && textarea.value !== text) textarea.value = text;
   };
 }
-var loadUser = liveEditor($("userCss"), "/etc/user.css", $("userSaved"));
-var loadKernel = liveEditor($("kernelCss"), "/etc/kernel.css", $("kernelSaved"), syncMode);
+var loadUser = liveEditor($2("userCss"), "/etc/user.css", $2("userSaved"));
+var loadKernel = liveEditor($2("kernelCss"), "/etc/kernel.css", $2("kernelSaved"), syncMode);
 function syncMode(text) {
   const m = text.match(/--wapp-mode:\s*([a-z]+)/);
   const mode = m ? m[1] : "bundled";
   document.querySelectorAll("input[name=mode]").forEach((r) => {
     r.checked = r.value === mode;
   });
-  $("phoneMode").value = (text.match(PHONE_RE) || [])[1] || "auto";
+  $2("phoneMode").value = (text.match(PHONE_RE) || [])[1] || "auto";
 }
 var PHONE_RE = /--phone-mode:\s*([a-z]+)\s*;/;
-$("phoneMode").addEventListener("change", async () => {
-  const v = $("phoneMode").value;
-  let t = $("kernelCss").value || ":root {\n}\n";
-  t = PHONE_RE.test(t) ? t.replace(PHONE_RE, `--phone-mode: ${v};`) : t.replace(/:root\s*\{/, `:root {
+$2("phoneMode").addEventListener("change", async () => {
+  const v = $2("phoneMode").value;
+  await editKernelCss((t) => PHONE_RE.test(t) ? t.replace(PHONE_RE, `--phone-mode: ${v};`) : t.replace(/:root\s*\{/, `:root {
   /* Phone mode: auto | on | off */
   --phone-mode: ${v};
-`);
-  $("kernelCss").value = t;
-  await fs.write("/etc/kernel.css", t);
-  $("kernelSaved").textContent = v === "on" ? "Phone mode on. Your windows have been told to take turns." : v === "off" ? "Phone mode off. Windows everywhere, even where they don't fit." : "Phone mode is automatic: on for small touch screens, off for everything else.";
+`));
+  $2("kernelSaved").textContent = v === "on" ? "Phone mode on. Your windows have been told to take turns." : v === "off" ? "Phone mode off. Windows everywhere, even where they don't fit." : "Phone mode is automatic: on for small touch screens, off for everything else.";
 });
 document.querySelectorAll("input[name=mode]").forEach((r) => r.addEventListener("change", async () => {
-  let t = $("kernelCss").value;
-  if (/--wapp-mode:\s*[a-z]+/.test(t)) t = t.replace(/--wapp-mode:\s*[a-z]+/, `--wapp-mode: ${r.value}`);
-  else t = t.replace(/:root\s*\{/, `:root {
-  --wapp-mode: ${r.value};`);
-  $("kernelCss").value = t;
-  await fs.write("/etc/kernel.css", t);
-  $("kernelSaved").textContent = r.value === "shared" ? "Shared mode on. New app windows will share this kernel. Your apps are now 2.4 GB lighter and slightly sadder." : "Bundled mode on. Every app gets its own WOrS again, as nature intended.";
+  await editKernelCss((t) => /--wapp-mode:\s*[a-z]+/.test(t) ? t.replace(/--wapp-mode:\s*[a-z]+/, `--wapp-mode: ${r.value}`) : t.replace(/:root\s*\{/, `:root {
+  --wapp-mode: ${r.value};`));
+  $2("kernelSaved").textContent = r.value === "shared" ? "Shared mode on. New app windows will share this kernel. Your apps are now 2.4 GB lighter and slightly sadder." : "Bundled mode on. Every app gets its own WOrS again, as nature intended.";
 }));
 var HEADER = "/* /etc/user.css: loaded into every part of WOrS. Edit freely. */\n";
 var PRESETS = {
@@ -1582,56 +1863,51 @@ for (const [name, css] of Object.entries(PRESETS)) {
   const b = document.createElement("button");
   b.textContent = name;
   b.addEventListener("click", async () => {
-    const kept = generatedBlocks($("userCss").value);
-    const t = HEADER + (css ? `
+    await editUserCss((now) => {
+      const kept = generatedBlocks(now);
+      return HEADER + (css ? `
 /* Preset: ${name} */
 ${css}` : "") + (kept ? "\n" + kept : "");
-    $("userCss").value = t;
-    await fs.write("/etc/user.css", t);
-    $("userSaved").textContent = `Applied "${name}". Everything you can see just got restyled by one PUT request.`;
+    });
+    $2("userSaved").textContent = `Applied "${name}". Everything you can see just got restyled by one PUT request.`;
   });
-  $("presets").append(b);
+  $2("presets").append(b);
 }
 var WP_RE = /\/\* wors:wallpaper \*\/[\s\S]*?\/\* \/wors:wallpaper \*\/\n?/;
-$("wallpaper").onclick = () => $("wallpaperInput").click();
-$("wallpaperInput").onchange = async (e) => {
+$2("wallpaper").onclick = () => $2("wallpaperInput").click();
+$2("wallpaperInput").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
   if (!f) return;
   const ext = (f.name.split(".").pop() || "png").toLowerCase();
   const path = `/home/user/Pictures/wallpaper.${ext}`;
   await fs.write(path, f, { parents: true });
-  let css = (await fs.read("/etc/user.css").catch(() => "")).replace(WP_RE, "");
-  css += `/* wors:wallpaper */
+  await editUserCss((css) => `${css.replace(WP_RE, "")}/* wors:wallpaper */
 :root { --wors-bg: url("${fs.url(path)}?v=${Date.now()}") center / cover no-repeat, #111; }
 /* /wors:wallpaper */
-`;
-  $("userCss").value = css;
-  await fs.write("/etc/user.css", css);
-  $("userSaved").textContent = `Wallpaper saved to ${path} and wired up in /etc/user.css.`;
+`);
+  $2("userSaved").textContent = `Wallpaper saved to ${path} and wired up in /etc/user.css.`;
 };
-$("noWallpaper").onclick = async () => {
-  const css = (await fs.read("/etc/user.css").catch(() => "")).replace(WP_RE, "");
-  $("userCss").value = css;
-  await fs.write("/etc/user.css", css);
-  $("userSaved").textContent = "Wallpaper removed.";
+$2("noWallpaper").onclick = async () => {
+  await editUserCss((css) => css.replace(WP_RE, ""));
+  $2("userSaved").textContent = "Wallpaper removed.";
 };
-$("backup").onclick = async () => {
-  $("backupInfo").textContent = "Walking the filesystem with GET requests\u2026";
+$2("backup").onclick = async () => {
+  $2("backupInfo").textContent = "Walking the filesystem with GET requests\u2026";
   try {
     const files2 = await sdk_default.walk("/");
     const entries = [];
     for (const f of files2) entries.push({ name: f.path.slice(1), blob: await fs.readBlob(f.path) });
-    $("backupInfo").textContent = `Compressing ${entries.length} files\u2026`;
+    $2("backupInfo").textContent = `Compressing ${entries.length} files\u2026`;
     const blob = await sdk_default.zip(entries);
     sdk_default.download(blob, `wors-backup-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.zip`);
-    $("backupInfo").textContent = `Backed up ${entries.length} files (${sdk_default.fmtBytes(blob.size)}).`;
+    $2("backupInfo").textContent = `Backed up ${entries.length} files (${sdk_default.fmtBytes(blob.size)}).`;
   } catch (e) {
-    $("backupInfo").textContent = `${e.status || ""} ${e.message}`;
+    $2("backupInfo").textContent = `${e.status || ""} ${e.message}`;
   }
 };
-$("restoreBackup").onclick = () => $("restoreInput").click();
-$("restoreInput").onchange = async (e) => {
+$2("restoreBackup").onclick = () => $2("restoreInput").click();
+$2("restoreInput").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
   if (!f) return;
@@ -1643,29 +1919,29 @@ $("restoreInput").onchange = async (e) => {
     try {
       for (const x of entries) {
         await fs.write("/" + x.name.replace(/^\/+/, ""), x.blob, { parents: true });
-        if (++n % 10 === 0) $("backupInfo").textContent = `Restored ${n}/${entries.length}\u2026`;
+        if (++n % 10 === 0) $2("backupInfo").textContent = `Restored ${n}/${entries.length}\u2026`;
       }
     } finally {
       sdk_default.sudo(false);
     }
-    $("backupInfo").textContent = `Restored ${n} files. Reboot to see everything.`;
+    $2("backupInfo").textContent = `Restored ${n} files. Reboot to see everything.`;
   } catch (err) {
-    $("backupInfo").textContent = `Restore failed: ${err.message}`;
+    $2("backupInfo").textContent = `Restore failed: ${err.message}`;
   }
 };
 async function loadStorage() {
   const j = await (await req("GET", "sys/meminfo")).json();
-  $("storageInfo").innerHTML = `Used: ${sdk_default.fmtBytes(j.storage.usedBytes)} of ${sdk_default.fmtBytes(j.storage.quotaBytes)}<br>Kernels: ${j.kernels.running} (${j.kernels.bundled} bundled inside apps)<br>Swap: 4 KB of cookies`;
+  $2("storageInfo").innerHTML = `Used: ${sdk_default.fmtBytes(j.storage.usedBytes)} of ${sdk_default.fmtBytes(j.storage.quotaBytes)}<br>Kernels: ${j.kernels.running} (${j.kernels.bundled} bundled inside apps)<br>Swap: 4 KB of cookies`;
   if (navigator.storage && navigator.storage.persisted) {
-    $("persistInfo").textContent = await navigator.storage.persisted() ? "The browser has agreed not to delete your files. Probably." : "The browser may delete your files if it runs low on space.";
+    $2("persistInfo").textContent = await navigator.storage.persisted() ? "The browser has agreed not to delete your files. Probably." : "The browser may delete your files if it runs low on space.";
   }
 }
-$("persist").onclick = async () => {
+$2("persist").onclick = async () => {
   if (!navigator.storage || !navigator.storage.persist) return alert("This browser has no way to ask.");
   const ok = await navigator.storage.persist();
-  $("persistInfo").textContent = ok ? "Granted. Your files are now slightly more permanent." : "The browser said no.";
+  $2("persistInfo").textContent = ok ? "Granted. Your files are now slightly more permanent." : "The browser said no.";
 };
-$("reset").onclick = async () => {
+$2("reset").onclick = async () => {
   if (!confirm("Factory reset deletes every file on this machine, including anything you installed, and reboots.\n\nContinue?")) return;
   sdk_default.sudo(true);
   try {
@@ -1674,25 +1950,33 @@ $("reset").onclick = async () => {
     sdk_default.sudo(false);
   }
 };
-$("aboutText").innerHTML = `WOrS ${VERSION}, the <b>W</b>eb <b>O</b>pe<b>r</b>ating <b>S</b>ystem, by Elf Lord Studios.<br><br>
+$2("aboutText").innerHTML = `WOrS ${VERSION}, the <b>W</b>eb <b>O</b>pe<b>r</b>ating <b>S</b>ystem, by Elf Lord Studios.<br><br>
 Kernel: <code>os/kernel.js</code>, running in QuickJS/WebAssembly through a service worker. Machine: <code>${sdk_default.esc(sdk_default.machine)}</code>.<br>
 Executable support: ARMv4T Linux ELF (static or dynamic/PIE with an installed guest linker; ARM and Thumb, soft-float).<br>
 Everything is a web app. We took that literally.`;
-$("openHome").onclick = () => sdk_default.run("browser", { url: base + "os/home.html" });
-$("openKernel").onclick = () => sdk_default.run("notepad", { path: "/boot/kernel.js" });
-async function editUserCss(fn) {
-  const css = await fs.read("/etc/user.css").catch(() => "");
-  const next = fn(css);
-  if (next !== css) await fs.write("/etc/user.css", next);
-  $("userCss").value = next;
-  return next;
+$2("openHome").onclick = () => sdk_default.run("browser", { url: base + "os/home.html" });
+$2("openKernel").onclick = () => sdk_default.run("notepad", { path: "/boot/kernel.js" });
+var edits = 0;
+function editUserCss(fn) {
+  edits++;
+  return serial(async () => {
+    const css = await fs.read("/etc/user.css").catch(() => "");
+    const next = fn(css);
+    if (next !== css) await fs.write("/etc/user.css", next);
+    $2("userCss").value = next;
+    return next;
+  });
 }
-async function setKernel(name, value, comment) {
-  const css = await fs.read("/etc/kernel.css").catch(() => ":root {\n}\n");
-  const next = setCssVar(css, name, value, comment);
-  await fs.write("/etc/kernel.css", next);
-  $("kernelCss").value = next;
+function editKernelCss(fn) {
+  return serial(async () => {
+    const css = await fs.read("/etc/kernel.css").catch(() => ":root {\n}\n");
+    const next = fn(css);
+    if (next !== css) await fs.write("/etc/kernel.css", next);
+    $2("kernelCss").value = next;
+    return next;
+  });
 }
+var setKernel = (name, value, comment) => editKernelCss((css) => setCssVar(css, name, value, comment));
 var pressed = (group, attr, value) => group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset[attr] === value)));
 for (const [name, color] of ACCENTS) {
   const b = document.createElement("button");
@@ -1707,9 +1991,9 @@ for (const [name, color] of ACCENTS) {
     await editUserCss((css) => setTheme(css, { ...readTheme(css), accent }));
     loadLook();
   });
-  $("accents").append(b);
+  $2("accents").append(b);
 }
-$("modeSeg").querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
+$2("modeSeg").querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
   await editUserCss((css) => setTheme(css, { ...readTheme(css), mode: b.dataset.mode }));
   loadLook();
 }));
@@ -1717,60 +2001,62 @@ for (const [v, label] of TEXT_SIZES) {
   const o = document.createElement("option");
   o.value = String(v);
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
-  $("textSize").append(o);
+  $2("textSize").append(o);
 }
-var saveA11y = () => editUserCss((css) => setA11y(css, { scale: +$("textSize").value, contrast: $("contrast").checked, motion: $("motion").checked }));
-$("textSize").onchange = saveA11y;
-$("contrast").onchange = saveA11y;
-$("motion").onchange = saveA11y;
+var saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
+$2("textSize").onchange = () => saveA11y("scale", +$2("textSize").value);
+$2("contrast").onchange = () => saveA11y("contrast", $2("contrast").checked);
+$2("motion").onchange = () => saveA11y("motion", $2("motion").checked);
 async function loadLook() {
-  const css = await fs.read("/etc/user.css").catch(() => "");
+  const before = edits;
+  const css = await serial(() => fs.read("/etc/user.css").catch(() => ""));
+  if (edits !== before) return;
   const t = readTheme(css);
-  pressed($("modeSeg"), "mode", t.mode);
+  pressed($2("modeSeg"), "mode", t.mode);
   const accent = t.accent || ACCENTS[0][1];
-  $("accents").querySelectorAll(".swatch").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.color.toLowerCase() === accent.toLowerCase())));
+  $2("accents").querySelectorAll(".swatch").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.color.toLowerCase() === accent.toLowerCase())));
   const a = readA11y(css);
-  $("textSize").value = String(a.scale);
-  if ($("textSize").value !== String(a.scale)) $("textSize").value = "1";
-  $("contrast").checked = a.contrast;
-  $("motion").checked = a.motion;
+  $2("textSize").value = String(a.scale);
+  if ($2("textSize").value !== String(a.scale)) $2("textSize").value = "1";
+  $2("contrast").checked = a.contrast;
+  $2("motion").checked = a.motion;
 }
 async function loadTime() {
   const css = await fs.read("/etc/kernel.css").catch(() => "");
-  pressed($("clockSeg"), "v", getCssVar(css, "clock-format", "24h"));
-  $("clockSeconds").checked = getCssVar(css, "clock-seconds", "off") === "on";
-  $("clockDate").checked = getCssVar(css, "clock-date", "on") !== "off";
+  pressed($2("clockSeg"), "v", getCssVar(css, "clock-format", "24h"));
+  $2("clockSeconds").checked = getCssVar(css, "clock-seconds", "off") === "on";
+  $2("clockDate").checked = getCssVar(css, "clock-date", "on") !== "off";
   let tz = "";
   try {
     tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   } catch {
   }
   const off = -(/* @__PURE__ */ new Date()).getTimezoneOffset();
-  $("tzInfo").textContent = `${tz || "Your device's time zone"} (UTC${off >= 0 ? "+" : "\u2212"}${String(Math.floor(Math.abs(off) / 60)).padStart(2, "0")}:${String(Math.abs(off) % 60).padStart(2, "0")}). WOrS uses your device's.`;
+  $2("tzInfo").textContent = `${tz || "Your device's time zone"} (UTC${off >= 0 ? "+" : "\u2212"}${String(Math.floor(Math.abs(off) / 60)).padStart(2, "0")}:${String(Math.abs(off) % 60).padStart(2, "0")}). WOrS uses your device's.`;
 }
-$("clockSeg").querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
+$2("clockSeg").querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
   await setKernel("clock-format", b.dataset.v, "Clock: 24h | 12h");
-  pressed($("clockSeg"), "v", b.dataset.v);
+  pressed($2("clockSeg"), "v", b.dataset.v);
 }));
-$("clockSeconds").onchange = () => setKernel("clock-seconds", $("clockSeconds").checked ? "on" : "off", "Show seconds in the taskbar clock: on | off");
-$("clockDate").onchange = () => setKernel("clock-date", $("clockDate").checked ? "on" : "off", "Show the date under the taskbar clock: on | off");
+$2("clockSeconds").onchange = () => setKernel("clock-seconds", $2("clockSeconds").checked ? "on" : "off", "Show seconds in the taskbar clock: on | off");
+$2("clockDate").onchange = () => setKernel("clock-date", $2("clockDate").checked ? "on" : "off", "Show the date under the taskbar clock: on | off");
 async function loadSound() {
   const css = await fs.read("/etc/kernel.css").catch(() => "");
-  $("sounds").checked = getCssVar(css, "system-sounds", "on") !== "off";
-  $("volume").value = getCssVar(css, "volume", "60");
-  $("dnd").checked = getCssVar(css, "do-not-disturb", "off") === "on";
+  $2("sounds").checked = getCssVar(css, "system-sounds", "on") !== "off";
+  $2("volume").value = getCssVar(css, "volume", "60");
+  $2("dnd").checked = getCssVar(css, "do-not-disturb", "off") === "on";
 }
-$("sounds").onchange = () => setKernel("system-sounds", $("sounds").checked ? "on" : "off", "System sounds: on | off");
-$("volume").onchange = () => setKernel("volume", $("volume").value, "System sound volume, 0-100");
-$("dnd").onchange = () => setKernel("do-not-disturb", $("dnd").checked ? "on" : "off", "Do not disturb: notifications wait in the notification center. on | off");
-$("testSound").onclick = async () => {
+$2("sounds").onchange = () => setKernel("system-sounds", $2("sounds").checked ? "on" : "off", "System sounds: on | off");
+$2("volume").onchange = () => setKernel("volume", $2("volume").value, "System sound volume, 0-100");
+$2("dnd").onchange = () => setKernel("do-not-disturb", $2("dnd").checked ? "on" : "off", "Do not disturb: notifications wait in the notification center. on | off");
+$2("testSound").onclick = async () => {
   await sdk_default.notify("Test notification", "This is what notifications look like. And sound like.", "\u{1F514}");
-  $("soundSaved").textContent = $("dnd").checked ? "Sent. Do not disturb is on, so it went straight to the notification center." : "Sent.";
+  $2("soundSaved").textContent = $2("dnd").checked ? "Sent. Do not disturb is on, so it went straight to the notification center." : "Sent.";
 };
 async function loadDefaults() {
   const d = await sdk_default.defaults.get();
   const rows = Object.entries(d).sort(([a], [b]) => a.localeCompare(b));
-  const body = $("defaultsList");
+  const body = $2("defaultsList");
   body.replaceChildren();
   if (!rows.length) {
     const tr = document.createElement("tr");
@@ -1813,7 +2099,7 @@ async function loadAbout() {
   rows.push(["Display", `${screen.width} \xD7 ${screen.height}${devicePixelRatio !== 1 ? ` at ${devicePixelRatio}\xD7` : ""}`]);
   rows.push(["Browser", navigator.userAgent]);
   rows.push(["Language", navigator.language || "unknown"]);
-  const dl = $("sysInfo");
+  const dl = $2("sysInfo");
   dl.replaceChildren();
   for (const [k, v] of rows) {
     const dt = document.createElement("dt");
@@ -1825,11 +2111,15 @@ async function loadAbout() {
 }
 var loaders = { appearance: loadLook, accessibility: loadLook, datetime: loadTime, sound: loadSound, defaults: loadDefaults, about: loadAbout };
 loadUser();
-loadKernel().then(() => syncMode($("kernelCss").value));
+loadKernel().then(() => syncMode($2("kernelCss").value));
 var startTab = document.querySelector(`nav button[data-tab="${sdk_default.args.tab}"]`) || document.querySelector('nav button[data-tab="appearance"]');
 startTab.click();
 sdk_default.on((m) => {
-  if (m.type === "fs-change" && m.machine === sdk_default.machine && (m.path === "/etc/user.css" || m.path === "/etc/kernel.css")) {
+  if (m.type !== "fs-change" || m.machine !== sdk_default.machine) return;
+  const paths = [m.path, m.to];
+  if (paths.includes("/etc/user.css")) loadUser();
+  if (paths.includes("/etc/kernel.css")) loadKernel().then(() => syncMode($2("kernelCss").value));
+  if (paths.includes("/etc/user.css") || paths.includes("/etc/kernel.css")) {
     const a = document.querySelector("nav button.active");
     if (a && loaders[a.dataset.tab]) loaders[a.dataset.tab]();
   }
@@ -1838,62 +2128,60 @@ var AUTO_RE = /--auto-update:\s*([a-z]+)\s*;/;
 var latestUpdate = null;
 async function loadUpdates() {
   const css = await fs.read("/etc/kernel.css").catch(() => "");
-  $("autoUpdate").value = (css.match(AUTO_RE) || [])[1] || "notify";
+  $2("autoUpdate").value = (css.match(AUTO_RE) || [])[1] || "notify";
   checkForUpdates();
 }
 async function checkForUpdates() {
-  $("updateInfo").textContent = "Checking\u2026  GET /sys/update";
-  $("installUpdate").hidden = true;
-  $("updateNotes").hidden = true;
+  $2("updateInfo").textContent = "Checking\u2026  GET /sys/update";
+  $2("installUpdate").hidden = true;
+  $2("updateNotes").hidden = true;
   try {
     const u = await sdk_default.update.check();
     latestUpdate = u;
     const when = u.latest.published ? u.latest.published.slice(0, 10) : "unknown date";
-    $("updateInfo").textContent = `Running WOrS ${u.current} (${u.host}).
+    $2("updateInfo").textContent = `Running WOrS ${u.current} (${u.host}).
 Latest release: ${u.latest.tag}, ${when}.
 ${u.available ? "426 Upgrade Required: an update is available." : "200 OK: you are up to date."}`;
-    $("installUpdate").hidden = !u.available || !u.canInstall;
-    $("installUpdate").textContent = `Install ${u.latest.tag}`;
+    $2("installUpdate").hidden = !u.available || !u.canInstall;
+    $2("installUpdate").textContent = `Install ${u.latest.tag}`;
     if (u.available && u.latest.notes) {
-      $("updateNotes").hidden = false;
-      $("updateNotes").textContent = u.latest.notes;
+      $2("updateNotes").hidden = false;
+      $2("updateNotes").textContent = u.latest.notes;
     }
     let electron = false;
     try {
       electron = top.document.body.classList.contains("wors-electron");
     } catch {
     }
-    $("updateHostNote").textContent = u.host === "browser" ? 'This is WOrS Lite: it runs whatever the website serves, so "installing" just fetches the newest kernel from it.' : electron ? "In the desktop app, updates are downloaded into the app data folder and used from the next reboot. This updates WOrS, not the Electron app around it." : "On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off.";
+    $2("updateHostNote").textContent = u.host === "browser" ? 'This is WOrS Lite: it runs whatever the website serves, so "installing" just fetches the newest kernel from it.' : electron ? "In the desktop app, updates are downloaded into the app data folder and used from the next reboot. This updates WOrS, not the Electron app around it." : "On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off, unless Settings > Storage keeps your files.";
   } catch (e) {
-    $("updateInfo").textContent = `Couldn't check: ${e.message}`;
+    $2("updateInfo").textContent = `Couldn't check: ${e.message}`;
   }
 }
-$("checkUpdate").onclick = checkForUpdates;
-$("installUpdate").onclick = async () => {
-  $("installUpdate").disabled = true;
-  $("updateInfo").textContent += "\nInstalling\u2026  POST /sys/update (sudo)";
+$2("checkUpdate").onclick = checkForUpdates;
+$2("installUpdate").onclick = async () => {
+  $2("installUpdate").disabled = true;
+  $2("updateInfo").textContent += "\nInstalling\u2026  POST /sys/update (sudo)";
   try {
     const r = await sdk_default.update.install(latestUpdate && latestUpdate.latest.tag);
-    $("updateInfo").textContent += `
+    $2("updateInfo").textContent += `
 ${r.note || "Installed."}`;
-    $("installUpdate").hidden = true;
-    $("rebootUpdate").hidden = !r.reboot;
+    $2("installUpdate").hidden = true;
+    $2("rebootUpdate").hidden = !r.reboot;
   } catch (e) {
-    $("updateInfo").textContent += `
+    $2("updateInfo").textContent += `
 Failed: ${e.message}`;
   } finally {
-    $("installUpdate").disabled = false;
+    $2("installUpdate").disabled = false;
   }
 };
-$("rebootUpdate").onclick = () => window.top.wors ? window.top.wors.reboot() : window.top.location.reload();
-$("autoUpdate").onchange = async () => {
-  const v = $("autoUpdate").value;
-  let css = await fs.read("/etc/kernel.css").catch(() => ":root {\n}\n");
-  css = AUTO_RE.test(css) ? css.replace(AUTO_RE, `--auto-update: ${v};`) : css.replace(/:root\s*\{/, `:root {
+$2("rebootUpdate").onclick = () => window.top.wors ? window.top.wors.reboot() : window.top.location.reload();
+$2("autoUpdate").onchange = async () => {
+  const v = $2("autoUpdate").value;
+  await editKernelCss((css) => AUTO_RE.test(css) ? css.replace(AUTO_RE, `--auto-update: ${v};`) : css.replace(/:root\s*\{/, `:root {
   /* Updates: notify | install | off */
   --auto-update: ${v};
-`);
-  await fs.write("/etc/kernel.css", css);
+`));
 };
 
 })().catch(error => console.error('WOrS application failed', error));

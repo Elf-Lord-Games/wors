@@ -492,6 +492,12 @@ const COPIED_FILES = [
   ['/lib/wors/ld-demo.so', 'examples/arm/ld-demo.so'],
   ['/lib/wors/libdemo.so', 'examples/arm/libdemo.so'],
   ['/home/user/ARM-demos.md', 'examples/arm/README.md'],
+  ['/bin/wasi-hello', 'examples/wasi/hello.wasm'],
+  ['/bin/wasi-wc', 'examples/wasi/wc.wasm'],
+  ['/bin/wasi-cp', 'examples/wasi/cp.wasm'],
+  ['/bin/wasi-spin', 'examples/wasi/spin.wasm'],
+  ['/bin/qjs', 'examples/wasi/quickjs-ng/qjs-wasi.wasm'],
+  ['/home/user/WASI-demos.md', 'examples/wasi/README.md'],
   ['/apps/calculator/index.html', 'examples/calculator/index.html'],
   ['/apps/calculator/style.css', 'examples/calculator/style.css'],
   ['/apps/calculator/app.js', 'examples/calculator/app.js'],
@@ -525,16 +531,23 @@ async function seed(m) {
 }
 
 async function copyFromServer(m, onlyMissing = false) {
-  for (const [p, src] of COPIED_FILES) {
-    if (onlyMissing && (await idbGet('files', fkey(m, p)))) continue;
+  // Fetch them all at once (some are megabytes), then write them one at a time.
+  const wanted = [];
+  for (const [p, src] of COPIED_FILES) if (!onlyMissing || !(await idbGet('files', fkey(m, p)))) wanted.push([p, src]);
+  const fetched = await Promise.all(wanted.map(async ([p, src]) => {
     try {
       const r = await fetch(new URL(src, self.registration.scope), { cache: 'no-cache' });
       if (!r.ok) throw new Error(r.status);
-      const blob = await r.blob();
+      return [p, src, await r.blob()];
+    } catch (e) { return [p, src, null, e]; }
+  }));
+  for (const [p, src, blob, e] of fetched) {
+    try {
+      if (!blob) throw e;
       await mkdirp(m, parentOf(p));
       await writeNode(m, p, { type: 'file', data: blob, mime: '', size: blob.size, mtime: Date.now() });
-    } catch (e) {
-      klog(`could not copy ${src} -> ${p}: ${e.message}`);
+    } catch (err) {
+      klog(`could not copy ${src} -> ${p}: ${err.message}`);
     }
   }
 }
@@ -543,10 +556,18 @@ async function copyFromServer(m, onlyMissing = false) {
 
 const pkey = (m, pid) => `${m}:${String(pid).padStart(8, '0')}`;
 async function procList(m) { return (await idbAll('proc', `${m}:`, `${m}:￿`)).map(([, v]) => v); }
-async function nextPid(m) {
-  const n = (await idbGet('meta', `${m}:nextpid`)) || 2;
-  await idbPut('meta', `${m}:nextpid`, n + 1);
-  return n;
+// Hand out pids one at a time. Two spawns at once used to read the same counter before either
+// wrote it back, so both got the same pid and the second replaced the first in the process table.
+// The kernel is one instance, so chaining the read and the write is enough.
+let pidLock = Promise.resolve();
+function nextPid(m) {
+  const next = pidLock.then(async () => {
+    const n = (await idbGet('meta', `${m}:nextpid`)) || 2;
+    await idbPut('meta', `${m}:nextpid`, n + 1);
+    return n;
+  });
+  pidLock = next.catch(() => {});
+  return next;
 }
 function fakeMem(bundled) {
   return bundled ? 1800 + Math.floor(Math.random() * 900) : 40 + Math.floor(Math.random() * 260);

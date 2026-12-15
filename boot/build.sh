@@ -29,7 +29,11 @@ lb config \
   --iso-application "WOrS" \
   --iso-publisher "Elf Lord Studios" \
   --iso-volume "WOrS" \
-  --bootappend-live "boot=live components quiet splash hostname=wors username=user user-fullname=WOrS loglevel=3 vt.global_cursor_default=0 console=ttyS0,115200 console=tty0"
+  --bootappend-live "boot=live components persistence quiet splash hostname=wors username=user user-fullname=WOrS loglevel=3 vt.global_cursor_default=0 console=ttyS0,115200 console=tty0"
+
+# `persistence` above: when a partition labelled "persistence" exists (Settings >
+# Storage makes one, see docs/host-api.md), live-boot keeps the folders its
+# persistence.conf lists across reboots. Without one, everything lives in RAM.
 
 # ---------------------------------------------------------------- packages
 cat > config/package-lists/wors.list.chroot <<'EOF'
@@ -46,6 +50,8 @@ firmware-realtek
 firmware-iwlwifi
 firmware-amd-graphics
 network-manager
+fdisk
+e2fsprogs
 dbus-user-session
 libpam-systemd
 cage
@@ -111,6 +117,10 @@ for g in audio video input render netdev; do
 done
 passwd -d user
 systemctl enable NetworkManager.service || true
+# Every folder persistence.conf lists (wors-host.py, PERSISTENCE_CONF) must exist
+# in the image: live-boot can't overlay a folder that isn't there, and drops to
+# an initramfs shell instead. /var/lib/wors is otherwise only made at runtime.
+install -d -m 0755 /var/lib/wors /etc/NetworkManager/system-connections
 # Chromium policy: no first-run nags, no default-browser prompts.
 mkdir -p /etc/chromium/policies/managed
 cat > /etc/chromium/policies/managed/wors.json <<'POL'

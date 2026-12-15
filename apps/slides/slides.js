@@ -305,7 +305,11 @@ show.addEventListener('click', (e) => {
   // Tap the left third to go back, anywhere else to go on.
   if (e.clientX < innerWidth / 3) showSlide(showing - 1); else showSlide(showing + 1);
 });
-document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && !show.hidden) endShow(); });
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && !show.hidden) endShow();
+  // requestFullscreen is asynchronous: if the show ended before it was granted, leave full screen again.
+  else if (document.fullscreenElement && show.hidden) document.exitFullscreen().catch(() => {});
+});
 
 /* ------------------------------------------------------------------ files */
 

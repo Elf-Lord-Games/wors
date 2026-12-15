@@ -8,6 +8,14 @@
   loginctl --no-pager list-sessions
   ps -eo pid,user,tty,args --sort=pid | grep -v '\[' | tail -40
   ls -la /home/user /run/user 2>&1
+  echo "--- storage"
+  grep -E ' /run/live/(medium|persistence)' /proc/mounts
+  lsblk -o NAME,SIZE,TYPE,LABEL,FSTYPE,MOUNTPOINT 2>&1
+  for p in storage network; do
+    echo "_host/$p: $(python3 -c "import sys, urllib.request; print(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8080/_host/' + sys.argv[1], headers={'X-WOrS-Host': '1'}), timeout=20).read().decode())" "$p" 2>&1 | tail -n 1)"
+  done
+  # The QEMU test writes a file with this in it, then reboots: is it still in the WOrS profile?
+  echo "persistence-proof-files: $(grep -rlF 'WOrS-persistence-proof' /home/user/.config/wors-chromium 2>/dev/null | wc -l)"
   echo "--- warnings"
   journalctl -b --no-pager -p warning | tail -60
   echo "--- session log"

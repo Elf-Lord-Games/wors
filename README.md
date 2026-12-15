@@ -26,6 +26,8 @@ engine. A small host adapter supplies the browser's DOM, IndexedDB, network,
 events, and timers. Embedded websites and user-installed web apps still use
 the outer browser's engine.
 
+Terminal runs **WASI programs** (`.wasm` command-line tools) on the browser's
+own WebAssembly engine, with their file calls going through WOrS's HTTP syscalls.
 There is also an **ARMv4T Linux executable runner**. Its ARM/Thumb interpreter
 is JavaScript running inside QuickJS. Yes: ARM machine code → JavaScript →
 QuickJS → WebAssembly → the browser.
@@ -78,10 +80,10 @@ Installed apps are ordinary web pages served from your origin, so, like anything
 
 ## What's in the box
 
-- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
+- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code wasm node npm`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
 - **Files**: places sidebar, thumbnails, Open with, Trash (with restore), zip and unzip, upload or drag and drop, download, and install apps.
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
-- **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `hack` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
+- **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `npm install` and `npm run build` (esbuild-wasm, byte-identical to the Node build), `hack --bundles` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
 - **Photos** and **Media Player**: view images (zoom, rotate, set as wallpaper) and play audio and video, with seeking, served out of the filesystem by the kernel with real `206 Partial Content` responses.
 - **App Store**: see above. Every card says whether it **installs on your device** or **opens a website**.
 - **Calendar**: month and agenda views, repeating events, and your contacts' birthdays. Events live in `~/Calendar/calendar.ics`, which is plain iCalendar, so any other calendar can read it (and Calendar opens any `.ics` you give it).
@@ -90,7 +92,7 @@ Installed apps are ordinary web pages served from your origin, so, like anything
 - **Clock**: the time here and in other cities, alarms (that ring while Clock is open), a timer and a stopwatch. Settings in `~/.config/clock/clock.json`.
 - **Weather**: forecasts from [Open-Meteo](https://open-meteo.com) (no account, no key). Your places are in `~/.config/weather/places.json`, and the last forecast for each is kept in `~/.cache/weather/`, so it still says something when you're offline.
 - **Calculator**: a perfectly ordinary web app ([`examples/calculator`](examples/calculator)), installed on first boot.
-- **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs, back and forward, history, bookmarks and downloads, all kept in the WOrS filesystem (`~/.config/browser/`, `~/Downloads`). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) (change it with `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
+- **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs you can drag, restore and middle-click open, an address bar that searches and suggests from history and bookmarks, a new-tab page, find in page, zoom per site, print, full screen, private windows, a choice of search engine and the usual shortcuts, with history, bookmarks, settings and tabs kept as documented JSON in the WOrS filesystem (`~/.config/browser/`) and downloads in `~/Downloads` (see [docs/browser.md](docs/browser.md)). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) unless you pick an engine that allows framing (Browser settings, or `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
 - **Task Manager**: processes, fake memory usage, real disk usage, and every machine (kernel) that's running, including the ones apps left behind.
 - **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), wallpaper, kernel config, storage, backup to .zip and restore, and factory reset.
 - **Assistant**: an AI agent that operates the OS for you. See [The Assistant](#the-assistant).
@@ -173,7 +175,7 @@ WOrS is served from `http://127.0.0.1:9677` (9677 is WORS on a phone keypad). Th
 
 ## Booting it for real
 
-WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), a couple of hundred lines of Python that serves WOrS on `127.0.0.1`, lets the Shut down and Reboot buttons actually power off the machine, and installs updates. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
+WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), a few hundred lines of Python that serves WOrS on `127.0.0.1`, lets the Shut down and Reboot buttons actually power off the machine, installs updates, joins Wi-Fi networks and sets up somewhere to keep your files. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
 
 Download `wors.iso` from the [releases](../../releases) or the latest [Bootable ISO](../../actions/workflows/iso.yml) run, then boot it in a VM, or write it to a USB stick (with Etcher, Rufus in DD mode, or `dd`). CI also boots every build in QEMU and uploads screenshots.
 
@@ -184,14 +186,24 @@ docker run --rm --privileged -v "$PWD:/src" -w /src debian:bookworm bash boot/bu
 # -> out/wors.iso
 ```
 
-It's a live image, so your WOrS filesystem lives in RAM and is gone when you power off. Use Settings > Storage > Back up to save a .zip to a USB stick first. (Ironically, the web-only version is the one that keeps your files.)
+It's a live image, so at first your WOrS filesystem lives in RAM and is gone when you power off. (Ironically, the web-only version is the one that keeps your files.) WOrS says so when it starts, with a **507 Insufficient Storage** notice. To keep your files:
+
+1. Write `wors.iso` to a USB stick bigger than the ISO, and boot from it.
+2. Open **Settings > Storage**. Under *This computer*, **Keep my files on this stick** uses the empty space after WOrS on the stick, and confirms first. Nothing already on the stick changes. (It can also erase another disk to keep files on, after you type that disk's name.)
+3. Reboot. From then on, your files, settings, installed WOrS updates and Wi-Fi networks survive reboots. Files from the RAM session aren't copied over, so back them up first (Settings > Storage > Back up).
+
+Under the hood that's Debian live-boot's `persistence`: a partition labelled `persistence` with a `persistence.conf`. [docs/host-api.md](docs/host-api.md) has the details.
+
+**Wi-Fi**: Settings > Network lists networks and joins them, and the tray (or the phone status bar) shows wired, Wi-Fi or offline. Click it for Settings > Network.
+
+Everything WOrS asks of the machine goes through `wors-host`'s small HTTP API, `_host/*`. [docs/host-api.md](docs/host-api.md) is the contract another host (one that isn't Linux, one day) would implement.
 
 ## Updates
 
 WOrS updates itself from [GitHub releases](../../releases). The kernel checks with `GET sys/update`, which answers **426 Upgrade Required** when there's a newer release and 200 when you're current. `POST sys/update` (with sudo) installs it:
 
 - **WOrS Lite** (in a browser) always runs whatever the website serves, so installing just asks the browser for the newest kernel. Reboot to use it.
-- **Bare metal**: `wors-host` downloads the release, unpacks it into `/var/lib/wors`, and serves it from there after a reboot. `POST _host/rollback` goes back to the version the image shipped with. On the live USB, `/var/lib` lives in RAM, so an update lasts until you power off.
+- **Bare metal**: `wors-host` downloads the release, unpacks it into `/var/lib/wors`, and serves it from there after a reboot. `POST _host/rollback` goes back to the version the image shipped with. On the live USB, `/var/lib` lives in RAM, so an update lasts until you power off, unless your files are kept (Settings > Storage), which keeps updates too.
 
 Use Settings > Updates or `update` / `update install` in the Terminal. Automatic updates are configured in CSS, obviously: `--auto-update: notify | install | off` in `/etc/kernel.css` (default `notify`).
 
@@ -263,7 +275,7 @@ npm run serve
 ```
 
 Then open `http://127.0.0.1:8000`. `npm run test:browser` exercises boot, OAuth,
-the desktop, ARM executables, pipes, redirects, cancellation, Files, Notepad, and the Assistant (in ELIZA mode, and against fake Claude, Pollinations and Gemini APIs, so no key or network is needed).
+the desktop, ARM executables, WASI programs, building WOrS inside WOrS, pipes, redirects, cancellation, Files, Notepad, and the Assistant (in ELIZA mode, and against fake Claude, Pollinations and Gemini APIs, so no key or network is needed).
 On Windows it uses installed Edge; elsewhere run `npx playwright install chromium`
 first. Nothing is downloaded by WOrS at runtime. The engine's WASM bytes are
 bundled locally, so GitHub Pages and the bootable image both work.
@@ -275,6 +287,26 @@ stays in the HTML for editing. Rebuild after changing app, kernel, or runtime co
 The build fingerprints the inner kernel in `sw.js` so service-worker updates
 also notice changes to the inner kernel. Third-party licenses are recorded in
 [`runtime/THIRD_PARTY_NOTICES.md`](runtime/THIRD_PARTY_NOTICES.md).
+
+## WASI programs
+
+```sh
+wasi-hello one "two words"
+cat WASI-demos.md | wasi-wc
+wasi-cp -u WASI-demos.md LOUD.md
+qjs -e "console.log(6 * 7)"      # QuickJS-ng's own WASI build, unmodified
+wasm ./program.wasm args...      # any wasm32-wasip1 program; ./program.wasm works too
+```
+
+Programs built for WASI preview 1 (Clang with wasi-libc, Rust's
+`wasm32-wasip1`, Go, Zig) run in a Web Worker on the browser's WebAssembly
+engine. Their file calls become WOrS's HTTP syscalls, with the current folder
+and your home preopened; stdin, stdout and stderr work with pipes and
+redirects; Ctrl+C, `kill` and Task Manager stop them. Unsupported calls
+(sockets, symlinks, timestamps) return `ENOSYS` and are listed when the program
+exits. How it works, why it still counts as a web app, and the full list of
+calls are in [docs/wasi.md](docs/wasi.md); the demos and their source are in
+[examples/wasi](examples/wasi/README.md).
 
 ## ARMv4T Linux programs
 
