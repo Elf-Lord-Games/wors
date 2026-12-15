@@ -3079,6 +3079,8 @@ show.addEventListener("click", (e) => {
 });
 document.addEventListener("fullscreenchange", () => {
   if (!document.fullscreenElement && !show.hidden) endShow();
+  else if (document.fullscreenElement && show.hidden) document.exitFullscreen().catch(() => {
+  });
 });
 function setDeck(d) {
   deck = d;
