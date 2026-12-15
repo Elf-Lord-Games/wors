@@ -29,7 +29,11 @@ lb config \
   --iso-application "WOrS" \
   --iso-publisher "Elf Lord Studios" \
   --iso-volume "WOrS" \
-  --bootappend-live "boot=live components quiet splash hostname=wors username=user user-fullname=WOrS loglevel=3 vt.global_cursor_default=0 console=ttyS0,115200 console=tty0"
+  --bootappend-live "boot=live components persistence quiet splash hostname=wors username=user user-fullname=WOrS loglevel=3 vt.global_cursor_default=0 console=ttyS0,115200 console=tty0"
+
+# `persistence` above: when a partition labelled "persistence" exists (Settings >
+# Storage makes one, see docs/host-api.md), live-boot keeps the folders its
+# persistence.conf lists across reboots. Without one, everything lives in RAM.
 
 # ---------------------------------------------------------------- packages
 cat > config/package-lists/wors.list.chroot <<'EOF'
@@ -46,6 +50,8 @@ firmware-realtek
 firmware-iwlwifi
 firmware-amd-graphics
 network-manager
+fdisk
+e2fsprogs
 dbus-user-session
 libpam-systemd
 cage

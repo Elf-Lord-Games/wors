@@ -1092,6 +1092,104 @@ var WOrS = {
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
 
+// os/host.js
+var HostError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+};
+async function hostCall(method, path, body) {
+  let r;
+  try {
+    r = await req(method, `_host/${path}`, { body, headers: { "X-WOrS-Host": "1" } });
+  } catch (e) {
+    throw new HostError(0, `the host didn't answer: ${e.message}`);
+  }
+  let j = null;
+  if ((r.headers.get("content-type") || "").includes("json")) {
+    try {
+      j = await r.json();
+    } catch {
+    }
+  }
+  if (!r.ok || !j) throw new HostError(r.status, j && j.error || `HTTP ${r.status} ${r.statusText}`);
+  return j;
+}
+var infoPromise = null;
+function hostInfo() {
+  infoPromise ||= hostCall("GET", "info").catch(() => null);
+  return infoPromise;
+}
+async function hostCan(feature) {
+  const info = await hostInfo();
+  return !!(info && info[feature]);
+}
+function describeNetwork(s) {
+  if (!s) return "Network status unknown.";
+  const internet = s.internet ? "" : s.connectivity === "portal" ? " Sign in to the network in the Browser to reach the internet." : " No internet, though.";
+  if (s.state === "wired") return `Wired (${s.wired.device}).${internet}`;
+  if (s.state === "wifi") return `Wi-Fi: ${s.wifi.ssid || "connected"}${s.wifi.signal != null ? `, signal ${s.wifi.signal}%` : ""}.${internet}`;
+  return s.wifi ? "Offline. Pick a Wi-Fi network in Settings > Network." : "Offline, and this computer has no Wi-Fi. Plug in a cable.";
+}
+function networkGlyph(s) {
+  if (!s) return "\u2754";
+  return s.state === "wired" ? "\u{1F50C}" : s.state === "wifi" ? "\u{1F4F6}" : "\u{1F6AB}";
+}
+async function watchNetwork(el, { onClick, every = 15e3 } = {}) {
+  if (!await hostCan("network")) return false;
+  el.classList.add("wors-tray-host-net");
+  el.setAttribute("role", "button");
+  el.tabIndex = 0;
+  if (onClick) {
+    el.addEventListener("click", onClick);
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onClick();
+      }
+    });
+  }
+  const update2 = async () => {
+    let s = null;
+    try {
+      s = await hostCall("GET", "network");
+    } catch {
+    }
+    el.textContent = networkGlyph(s);
+    el.title = `${describeNetwork(s)} Click for network settings.`;
+    el.dataset.state = s ? s.state : "unknown";
+    if (s && s.state === "wifi" && s.wifi.signal != null) el.dataset.signal = String(s.wifi.signal);
+    else delete el.dataset.signal;
+  };
+  await update2();
+  setInterval(update2, every);
+  addEventListener("online", update2);
+  addEventListener("offline", update2);
+  addEventListener("wors-network-changed", update2);
+  return true;
+}
+async function storageNotice(toast2) {
+  if (!await hostCan("storage")) return;
+  let s;
+  try {
+    s = await hostCall("GET", "storage");
+  } catch {
+    return;
+  }
+  if (!s.live || s.persistent) return;
+  if (s.pending) {
+    toast2(`Reboot to start keeping your files on ${s.pending.device}.`, "", "Almost there");
+    return;
+  }
+  const stick = s.options.find((o) => o.mode === "free-space");
+  toast2(
+    stick ? `Your files live in memory and vanish when you power off. Settings > Storage can keep them in the ${fmtBytes(stick.free)} of free space on this USB stick.` : "Your files live in memory and vanish when you power off. Settings > Storage shows where they could be kept.",
+    "",
+    "507 Insufficient Storage"
+  );
+}
+
 // os/wm.js
 var qs2 = new URLSearchParams(location.search);
 var KIOSK = qs2.get("kiosk");
@@ -1408,6 +1506,7 @@ async function desktop() {
   await refreshApps();
   await refreshDesktopFiles();
   const restored = await restoreSession();
+  if (HOST) storageNotice(toast);
   if (kernelVar("--wapp-mode") === "shared") {
     toast("Shared kernel mode is on. Apps will share one copy of WOrS. This is efficient, sensible, and not the WOrS way.");
   }
@@ -1447,7 +1546,12 @@ async function autoUpdate() {
   toast(`WOrS ${tag} is out (you have ${u.current}). Open Settings > Updates to install it.`, "", "426 Upgrade Required");
 }
 async function trayStatus() {
+  let hostNet = false;
+  if (HOST) watchNetwork(netEl, { onClick: () => sdk_default.run("settings", { tab: "network" }) }).then((ok) => {
+    hostNet = ok;
+  });
   const net = () => {
+    if (hostNet) return;
     netEl.textContent = navigator.onLine ? "\u{1F4F6}" : "\u{1F6AB}";
     netEl.title = navigator.onLine ? "Online. The OS works offline too, apart from the internet." : "Offline. Your OS still works; the internet doesn't.";
   };

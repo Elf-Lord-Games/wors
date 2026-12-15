@@ -7,6 +7,7 @@
  */
 
 import W, { fs, proc, req, machine, base, prefix, enc, VERSION, hotkeyName } from './sdk.js';
+import { watchNetwork, storageNotice } from './host.js';
 
 const qs = new URLSearchParams(location.search);
 const KIOSK = qs.get('kiosk');
@@ -293,6 +294,7 @@ async function desktop() {
   await refreshApps();
   await refreshDesktopFiles();
   const restored = await restoreSession();
+  if (HOST) storageNotice(toast); // a live USB with nowhere to keep files says so
   if (kernelVar('--wapp-mode') === 'shared') {
     toast('Shared kernel mode is on. Apps will share one copy of WOrS. This is efficient, sensible, and not the WOrS way.');
   }
@@ -332,7 +334,11 @@ async function autoUpdate() {
 /* ------------------------------------------------------- tray: net, power */
 
 async function trayStatus() {
+  // On bare metal the host knows better than navigator.onLine: wired, Wi-Fi or offline.
+  let hostNet = false;
+  if (HOST) watchNetwork(netEl, { onClick: () => W.run('settings', { tab: 'network' }) }).then((ok) => { hostNet = ok; });
   const net = () => {
+    if (hostNet) return;
     netEl.textContent = navigator.onLine ? '📶' : '🚫';
     netEl.title = navigator.onLine ? 'Online. The OS works offline too, apart from the internet.' : 'Offline. Your OS still works; the internet doesn\'t.';
   };

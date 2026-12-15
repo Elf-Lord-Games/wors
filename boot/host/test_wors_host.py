@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""
+Unit tests for wors-host's storage and network logic, with lsblk, sfdisk,
+nmcli and friends faked: nothing here touches a disk or a network.
+
+  python3 -m unittest discover -s boot/host -p 'test_*.py'
+"""
+
+import importlib.util
+import json
+import os
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("wors_host", os.path.join(HERE, "wors-host.py"))
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+
+GiB = 1024 ** 3
+
+
+class FakeTools:
+    """Stands in for host.run: answers by the program name and arguments."""
+
+    def __init__(self):
+        self.calls = []
+        self.handlers = []
+
+    def on(self, prefix, result):
+        self.handlers.insert(0, (tuple(prefix), result))
+
+    def __call__(self, args, timeout=60, input=None):
+        self.calls.append((list(args), input))
+        for prefix, result in self.handlers:
+            if tuple(args[:len(prefix)]) == prefix:
+                r = result(args, input) if callable(result) else result
+                return r if isinstance(r, tuple) else (0, r, "")
+        raise AssertionError(f"unexpected command: {args}")
+
+    def ran(self, *prefix):
+        return [a for a, _ in self.calls if tuple(a[:len(prefix)]) == prefix]
+
+
+class HostTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tools = FakeTools()
+        self._saved = {k: getattr(host, k) for k in ("run", "read_mounts", "wait_for")}
+        host.run = self.tools
+        host.wait_for = lambda path, seconds=10: None
+        self.mounts = []
+        host.read_mounts = lambda path="/proc/mounts": list(self.mounts)
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(host, k, v)
+
+
+# ------------------------------------------------------------------ network
+
+DEVICES_WIRED = "enp0s3:ethernet:connected:Wired connection 1\nwlp2s0:wifi:disconnected:\nlo:loopback:unmanaged:\n"
+DEVICES_WIFI = "enp0s3:ethernet:unavailable:\nwlp2s0:wifi:connected:Home\\: Upstairs\nlo:loopback:unmanaged:\n"
+DEVICES_NONE = "enp0s3:ethernet:unavailable:\nlo:loopback:unmanaged:\n"
+WIFI_LIST = (
+    " :Cafe:40:\n"
+    "*:Home\\: Upstairs:72:WPA2\n"
+    " :Home\\: Upstairs:30:WPA2\n"
+    " ::55:WPA2\n"
+    " :Neighbours:81:WPA1 WPA2\n"
+    " :Office:20:WPA3\n"
+)
+SAVED = "Home\\: Upstairs:1111-aaaa:802-11-wireless\nOffice:2222-bbbb:802-11-wireless\nWired connection 1:3333-cccc:802-3-ethernet\n"
+
+
+class NetworkTests(HostTestCase):
+    def setUp(self):
+        super().setUp()
+        t = self.tools
+        t.on(["nmcli", "-t", "-f", "CONNECTIVITY", "general"], "full\n")
+        t.on(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"], DEVICES_WIRED)
+        t.on(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"], WIFI_LIST)
+        t.on(["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"], SAVED)
+
+    def test_split_handles_escaped_colons_and_backslashes(self):
+        self.assertEqual(host.nm_split(r"a\:b:c\\d:"), ["a:b", "c\\d", ""])
+
+    def test_wifi_list_dedupes_hides_hidden_and_sorts(self):
+        nets = host.wifi_networks()
+        self.assertEqual([n["ssid"] for n in nets], ["Home: Upstairs", "Office", "Neighbours", "Cafe"])
+        home = nets[0]
+        self.assertEqual(home, {"ssid": "Home: Upstairs", "signal": 72, "security": "WPA2", "active": True, "saved": True, "secure": True})
+        self.assertFalse(nets[3]["secure"])
+        self.assertEqual(nets[3]["security"], "")
+
+    def test_rescan_falls_back_to_the_last_scan(self):
+        def wifi(args, _):
+            return (1, "", "Error: Scanning not allowed immediately following previous scan.") if args[-1] == "yes" else WIFI_LIST
+        self.tools.on(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"], wifi)
+        self.assertEqual(len(host.wifi_networks(rescan=True)), 4)
+        self.assertEqual([a[-1] for a in self.tools.ran("nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY")], ["yes", "no"])
+
+    def test_status_wired(self):
+        s = host.network_status()
+        self.assertEqual(s["state"], "wired")
+        self.assertTrue(s["internet"])
+        self.assertEqual(s["wired"], {"device": "enp0s3", "connection": "Wired connection 1"})
+        self.assertEqual(s["wifi"], {"device": "wlp2s0", "connected": False, "ssid": None, "signal": None})
+
+    def test_status_wifi(self):
+        self.tools.on(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"], DEVICES_WIFI)
+        s = host.network_status()
+        self.assertEqual(s["state"], "wifi")
+        self.assertEqual(s["wifi"]["ssid"], "Home: Upstairs")
+        self.assertEqual(s["wifi"]["signal"], 72)
+
+    def test_status_offline_without_wifi_hardware(self):
+        self.tools.on(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"], DEVICES_NONE)
+        self.tools.on(["nmcli", "-t", "-f", "CONNECTIVITY", "general"], "none\n")
+        s = host.network_status()
+        self.assertEqual((s["state"], s["internet"], s["wifi"]), ("offline", False, None))
+
+    def test_networkmanager_not_running_is_503(self):
+        self.tools.on(["nmcli"], (8, "", "Error: NetworkManager is not running."))
+        with self.assertRaises(host.HostError) as e:
+            host.network_status()
+        self.assertEqual(e.exception.status, 503)
+
+    def test_connect_with_password_passes_it_as_one_argument(self):
+        self.tools.on(["nmcli", "--wait"], "Device 'wlp2s0' successfully activated.\n")
+        self.tools.on(["nmcli", "connection", "delete"], "")
+        host.wifi_connect("Neighbours", "p@ss word; rm -rf ~")
+        self.assertEqual(self.tools.ran("nmcli", "--wait"),
+                         [["nmcli", "--wait", "45", "device", "wifi", "connect", "Neighbours", "password", "p@ss word; rm -rf ~"]])
+        self.assertEqual(self.tools.ran("nmcli", "connection", "delete"), [])
+
+    def test_new_password_replaces_the_saved_one(self):
+        self.tools.on(["nmcli", "--wait"], "ok\n")
+        self.tools.on(["nmcli", "connection", "delete"], "")
+        host.wifi_connect("Office", "new-password")
+        self.assertEqual(self.tools.ran("nmcli", "connection", "delete"), [["nmcli", "connection", "delete", "uuid", "2222-bbbb"]])
+
+    def test_saved_network_without_password_reconnects(self):
+        self.tools.on(["nmcli", "--wait"], "ok\n")
+        host.wifi_connect("Office")
+        self.assertEqual(self.tools.ran("nmcli", "--wait"), [["nmcli", "--wait", "45", "connection", "up", "id", "Office"]])
+
+    def test_wrong_password_is_401_and_not_kept(self):
+        self.tools.on(["nmcli", "--wait"], (4, "", "Error: Connection activation failed: (7) Secrets were required, but not provided."))
+        saved = {"value": SAVED}
+        self.tools.on(["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"], lambda a, i: saved["value"])
+
+        def delete(args, _):
+            saved["value"] = SAVED.replace("Office:2222-bbbb:802-11-wireless\n", "")
+            return ""
+        self.tools.on(["nmcli", "connection", "delete"], delete)
+        with self.assertRaises(host.HostError) as e:
+            host.wifi_connect("Office", "wrong")
+        self.assertEqual(e.exception.status, 401)
+        self.assertEqual(e.exception.args[0], "wrong password")
+
+    def test_secured_network_without_password_is_401(self):
+        self.tools.on(["nmcli", "--wait"], (4, "", "Error: Connection activation failed: (7) Secrets were required, but not provided."))
+        self.tools.on(["nmcli", "connection", "delete"], "")
+        with self.assertRaises(host.HostError) as e:
+            host.wifi_connect("Neighbours")
+        self.assertEqual((e.exception.status, e.exception.args[0]), (401, "this network needs a password"))
+
+    def test_network_out_of_range_is_404(self):
+        self.tools.on(["nmcli", "--wait"], (10, "", "Error: No network with SSID 'Gone' found."))
+        with self.assertRaises(host.HostError) as e:
+            host.wifi_connect("Gone", "password1")
+        self.assertEqual(e.exception.status, 404)
+
+    def test_bad_input_is_400(self):
+        for ssid, password in [("", None), ("x" * 33, None), ("ok", "line\nbreak"), (None, None), ("ok", "p" * 65)]:
+            with self.assertRaises(host.HostError) as e:
+                host.wifi_connect(ssid, password)
+            self.assertEqual(e.exception.status, 400)
+        self.assertEqual(self.tools.ran("nmcli", "--wait"), [])
+
+    def test_forget(self):
+        self.tools.on(["nmcli", "connection", "delete"], "")
+        self.assertEqual(host.wifi_forget("Home: Upstairs"), 1)
+        self.assertEqual(self.tools.ran("nmcli", "connection", "delete"), [["nmcli", "connection", "delete", "uuid", "1111-aaaa"]])
+        with self.assertRaises(host.HostError) as e:
+            host.wifi_forget("Cafe")
+        self.assertEqual(e.exception.status, 404)
+
+    def test_disconnect(self):
+        self.tools.on(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"], DEVICES_WIFI)
+        self.tools.on(["nmcli", "device", "disconnect"], "")
+        host.wifi_disconnect()
+        self.assertEqual(self.tools.ran("nmcli", "device", "disconnect"), [["nmcli", "device", "disconnect", "wlp2s0"]])
+
+
+# ------------------------------------------------------------------ storage
+
+def lsblk(*devices):
+    return json.dumps({"blockdevices": list(devices)})
+
+
+def disk(name, size, children=(), rm=False, ro=False, model="Disk"):
+    return {"name": name, "path": f"/dev/{name}", "pkname": None, "type": "disk", "size": size, "rm": rm, "ro": ro,
+            "model": model, "tran": "usb" if rm else "sata", "label": None, "fstype": None, "mountpoint": None,
+            "log-sec": 512, "children": list(children)}
+
+
+def part(name, parent, size, label=None, fstype=None, mountpoint=None):
+    return {"name": name, "path": f"/dev/{name}", "pkname": parent, "type": "part", "size": size, "rm": False, "ro": False,
+            "model": None, "tran": None, "label": label, "fstype": fstype, "mountpoint": mountpoint, "log-sec": 512}
+
+
+# A 4 GiB USB stick with a 1 GiB WOrS ISO written to it with dd: the ISO's
+# partition starts at 0 and the EFI partition sits inside it.
+ISO_SECTORS = GiB // 512
+STICK = disk("sdb", 4 * GiB, [part("sdb1", "sdb", GiB, fstype="iso9660", mountpoint="/run/live/medium"),
+                               part("sdb2", "sdb", 10016 * 512, fstype="vfat")], rm=True, model="Stick")
+STICK_TABLE = {"partitiontable": {"label": "dos", "device": "/dev/sdb", "unit": "sectors", "sectorsize": 512, "partitions": [
+    {"node": "/dev/sdb1", "start": 0, "size": ISO_SECTORS, "type": "0", "bootable": True},
+    {"node": "/dev/sdb2", "start": 4476, "size": 10016, "type": "ef"}]}}
+INTERNAL = disk("sda", 128 * GiB, [part("sda1", "sda", 128 * GiB - 2 ** 20, fstype="ntfs")], model="Internal SSD")
+BUSY = disk("sdc", 16 * GiB, [part("sdc1", "sdc", 16 * GiB, fstype="ext4", mountpoint="/mnt/x")])
+CDROM = {**disk("sr0", GiB, ro=True), "type": "rom"}
+
+
+class StorageTests(HostTestCase):
+    def setUp(self):
+        super().setUp()
+        self.mounts = [("/dev/sdb1", "/run/live/medium"), ("overlay", "/")]
+        self.devices = [STICK, INTERNAL, BUSY, CDROM]
+        self.tools.on(["lsblk"], lambda a, i: lsblk(*self.devices))
+        self.table = json.loads(json.dumps(STICK_TABLE))
+        self.tools.on(["sfdisk", "--json"], (1, "", "does not contain a recognized partition table"))
+        self.tools.on(["sfdisk", "--json", "/dev/sdb"], lambda a, i: json.dumps(self.table))
+
+    def test_live_usb_offers_its_free_space_and_other_idle_disks(self):
+        s = host.storage_status()
+        self.assertTrue(s["live"])
+        self.assertFalse(s["persistent"])
+        self.assertEqual(s["medium"]["device"], "/dev/sdb")
+        self.assertEqual([(o["device"], o["mode"], o["erases"]) for o in s["options"]],
+                         [("/dev/sdb", "free-space", False), ("/dev/sda", "erase-disk", True)])
+        self.assertEqual(s["options"][0]["free"], 3 * GiB)
+
+    def test_a_cd_offers_no_free_space(self):
+        self.mounts = [("/dev/sr0", "/run/live/medium")]
+        self.devices = [CDROM, INTERNAL]
+        s = host.storage_status()
+        self.assertEqual([o["mode"] for o in s["options"]], ["erase-disk"])
+
+    def test_a_full_stick_offers_no_free_space(self):
+        self.devices = [{**STICK, "size": GiB + 100 * 2 ** 20}, CDROM]
+        self.assertEqual(host.storage_status()["options"], [])
+
+    def test_persistent(self):
+        self.mounts.append(("/dev/sdb3", "/run/live/persistence/sdb3"))
+        s = host.storage_status()
+        self.assertTrue(s["persistent"])
+        self.assertEqual(s["persistence"]["device"], "/dev/sdb3")
+        self.assertEqual(s["options"], [])
+
+    def test_pending_until_reboot(self):
+        stick = json.loads(json.dumps(STICK))
+        stick["children"].append(part("sdb3", "sdb", 3 * GiB, label="persistence", fstype="ext4"))
+        self.devices = [stick, INTERNAL]
+        s = host.storage_status()
+        self.assertEqual(s["pending"], {"device": "/dev/sdb3", "reboot": True})
+        with self.assertRaises(host.HostError) as e:
+            host.enable_persistence("free-space", "/dev/sdb", "/dev/sdb")
+        self.assertEqual(e.exception.status, 409)
+
+    def fake_format(self):
+        written = {}
+        self.tools.on(["mkfs.ext4"], "")
+        self.tools.on(["mount"], "")
+
+        def umount(args, _):
+            conf = os.path.join(args[1], "persistence.conf")
+            with open(conf) as f:
+                written["conf"] = f.read()
+            os.remove(conf)
+            return ""
+        self.tools.on(["umount"], umount)
+        self.tools.on(["sync"], "")
+        return written
+
+    def test_enable_in_free_space_appends_one_partition(self):
+        written = self.fake_format()
+
+        def append(args, script):
+            self.table["partitiontable"]["partitions"].append({"node": "/dev/sdb3", "start": ISO_SECTORS, "size": 3 * ISO_SECTORS, "type": "83"})
+            return ""
+        self.tools.on(["sfdisk", "--append"], append)
+        self.tools.on(["partx"], "")
+        self.assertEqual(host.enable_persistence("free-space", "/dev/sdb", "/dev/sdb"), "/dev/sdb3")
+        appends = [c for c in self.tools.calls if c[0][:2] == ["sfdisk", "--append"]]
+        self.assertEqual(len(appends), 1)
+        args, script = appends[0]
+        self.assertEqual(script, f"start={ISO_SECTORS}, type=L\n")
+        for opt in ("--no-reread", "--no-tell-kernel", "--force"):
+            self.assertIn(opt, args)
+        self.assertEqual(args[-1], "/dev/sdb")
+        self.assertEqual(args[args.index("--wipe") + 1], "never")
+        self.assertEqual(self.tools.ran("partx"), [["partx", "--add", "--nr", "3", "/dev/sdb"]])
+        self.assertEqual(self.tools.ran("mkfs.ext4"), [["mkfs.ext4", "-F", "-q", "-L", "persistence", "/dev/sdb3"]])
+        self.assertEqual(self.tools.ran("wipefs"), [])
+        self.assertIn("/home union", written["conf"])
+        self.assertIn("/etc/NetworkManager/system-connections union", written["conf"])
+
+    def test_enable_on_another_disk_erases_only_that_disk(self):
+        self.fake_format()
+        tables = {}
+
+        def label(args, script):
+            tables["/dev/sda"] = {"partitiontable": {"label": "dos", "sectorsize": 512, "partitions": [{"node": "/dev/sda1", "start": 2048, "size": 100, "type": "83"}]}}
+            return ""
+        self.tools.on(["wipefs"], "")
+        self.tools.on(["sfdisk", "--wipe", "always"], label)
+        self.tools.on(["partx"], "")
+        self.tools.on(["sfdisk", "--json", "/dev/sda"], lambda a, i: json.dumps(tables["/dev/sda"]))
+        self.assertEqual(host.enable_persistence("erase-disk", "/dev/sda", "/dev/sda"), "/dev/sda1")
+        self.assertEqual(self.tools.ran("wipefs"), [["wipefs", "--all", "/dev/sda"]])
+        self.assertEqual(self.tools.ran("mkfs.ext4")[0][-1], "/dev/sda1")
+
+    def test_enable_refuses_what_it_did_not_offer(self):
+        cases = [
+            (("free-space", "/dev/sdb", "/dev/sda"), 400),   # confirmation doesn't match
+            (("free-space", "/dev/sdb", None), 400),
+            (("format", "/dev/sdb", "/dev/sdb"), 400),
+            (("erase-disk", "/dev/sdb", "/dev/sdb"), 404),   # never erase the stick WOrS runs from
+            (("erase-disk", "/dev/sdc", "/dev/sdc"), 404),   # something on it is mounted
+            (("erase-disk", "/dev/sr0", "/dev/sr0"), 404),
+            (("free-space", "/dev/sda", "/dev/sda"), 404),
+        ]
+        for args, status in cases:
+            with self.assertRaises(host.HostError, msg=args) as e:
+                host.enable_persistence(*args)
+            self.assertEqual(e.exception.status, status, args)
+        for tool in ("mkfs.ext4", "wipefs", "partx"):
+            self.assertEqual(self.tools.ran(tool), [])
+        self.assertEqual([c for c in self.tools.calls if c[0][:2] != ["sfdisk", "--json"] and c[0][0] != "lsblk"], [])
+
+    def test_already_persistent_is_409(self):
+        self.mounts.append(("/dev/sdb3", "/run/live/persistence/sdb3"))
+        with self.assertRaises(host.HostError) as e:
+            host.enable_persistence("free-space", "/dev/sdb", "/dev/sdb")
+        self.assertEqual(e.exception.status, 409)
+
+
+# --------------------------------------------------------------------- HTTP
+
+class HttpTests(HostTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), host.Handler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        super().setUp()
+        self.tools.on(["nmcli", "-t", "-f", "CONNECTIVITY", "general"], "full\n")
+        self.tools.on(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"], DEVICES_WIRED)
+        self.tools.on(["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"], SAVED)
+
+    def call(self, method, path, body=None, headers=None):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(self.base + path, data=data, method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(r) as res:
+                return res.status, json.loads(res.read() or b"null")
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b"null")
+
+    H = {"X-WOrS-Host": "1"}
+
+    def test_header_guard(self):
+        self.assertEqual(self.call("GET", "/_host/info")[0], 404)
+        self.assertEqual(self.call("GET", "/_host/network")[0], 403)
+        self.assertEqual(self.call("GET", "/_host/storage")[0], 403)
+        self.assertEqual(self.call("POST", "/_host/network/connect", {"ssid": "x"})[0], 403)
+        self.assertEqual(self.call("POST", "/_host/storage/enable", {}, {**self.H, "Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.tools.calls, [])
+
+    def test_info_advertises_storage_and_network(self):
+        status, info = self.call("GET", "/_host/info", headers=self.H)
+        self.assertEqual(status, 200)
+        self.assertEqual((info["kind"], info["storage"], info["network"]), ("bare-metal", True, True))
+
+    def test_network_status(self):
+        status, body = self.call("GET", "/_host/network", headers=self.H)
+        self.assertEqual((status, body["state"]), (200, "wired"))
+
+    def test_errors_keep_their_status(self):
+        self.assertEqual(self.call("POST", "/_host/network/connect", b"not json", self.H), (400, {"error": "send a JSON object"}))
+        self.assertEqual(self.call("POST", "/_host/network/forget", {"ssid": "Cafe"}, self.H)[0], 404)
+        self.tools.on(["nmcli"], (8, "", "Error: NetworkManager is not running."))
+        self.assertEqual(self.call("GET", "/_host/network/wifi", headers=self.H), (503, {"error": "NetworkManager is not running."}))
+        self.assertEqual(self.call("GET", "/_host/nope", headers=self.H)[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

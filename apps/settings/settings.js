@@ -1,4 +1,5 @@
 import W, { fs, req, base, VERSION } from '../../os/sdk.js';
+import { loadNetwork, loadHostStorage } from './host.js';
 
 W.applyTheme('settings');
 const $ = (id) => document.getElementById(id);
@@ -9,7 +10,8 @@ document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click
   document.querySelectorAll('nav button, section').forEach((x) => x.classList.remove('active'));
   b.classList.add('active');
   $(b.dataset.tab).classList.add('active');
-  if (b.dataset.tab === 'storage') loadStorage();
+  if (b.dataset.tab === 'storage') { loadStorage(); loadHostStorage(); }
+  if (b.dataset.tab === 'network') loadNetwork();
   if (b.dataset.tab === 'updates') loadUpdates();
 }));
 if (W.args.tab) document.querySelector(`nav button[data-tab="${W.args.tab}"]`)?.click();
@@ -267,7 +269,7 @@ async function checkForUpdates() {
       ? 'This is WOrS Lite: it runs whatever the website serves, so "installing" just fetches the newest kernel from it.'
       : electron
         ? 'In the desktop app, updates are downloaded into the app data folder and used from the next reboot. This updates WOrS, not the Electron app around it.'
-        : 'On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off.';
+        : 'On bare metal, updates are downloaded into /var/lib/wors. On the live USB that lives in memory, so it lasts until you power off, unless Settings > Storage keeps your files.';
   } catch (e) {
     $('updateInfo').textContent = `Couldn't check: ${e.message}`;
   }
