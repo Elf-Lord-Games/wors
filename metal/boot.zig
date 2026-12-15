@@ -96,10 +96,12 @@ fn serial(text: []const u8) void {
 }
 
 fn checkStorage() !void {
-    var disk = block.Device.start(&serial) catch |err| {
+    var disk = block.Device.start(&frames, &serial) catch |err| {
         if (err == error.NoBlockDevice) return;
         return err;
     };
+    var line: [64]u8 = undefined;
+    serial(try std.fmt.bufPrint(&line, "WORS_METAL: block queue size {d}\r\n", .{disk.count}));
     const volume = fat.Volume.open(&disk) catch |err| {
         if (err == error.NotFat32) return;
         return err;

@@ -27,6 +27,7 @@ PAINTED = "WORS_METAL: framebuffer painted"
 TIMER = "WORS_METAL: timer interrupts verified"
 CLOCK = "WORS_METAL: UTC milliseconds "
 JS = "WORS_METAL: QuickJS evaluated JavaScript"
+QUEUE = "WORS_METAL: block queue size "
 STORED = "WORS_METAL: storage write verified"
 PERSISTED = "WORS_METAL: storage survived reboot"
 READY = "WORS_METAL: keyboard ready"
@@ -86,20 +87,25 @@ def set_space(stream, pressed):
     qmp_command(stream, "input-send-event", {"events": [event]})
 
 
-def check_boot(work, storage_marker, quickjs):
+def check_boot(work, reboot, quickjs):
     serial_path = work / "serial.log"
     boot_log = serial_path.read_text(errors="replace")
     markers = [line for line in boot_log.splitlines() if line.startswith("WORS_METAL:")]
     before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER]
-    after_clock = [JS, storage_marker, READY] if quickjs else [storage_marker, READY]
+    after_clock = [JS] if quickjs else []
+    after_queue = [PERSISTED if reboot else STORED, READY]
     clock_index = len(before_clock)
-    if (len(markers) != clock_index + 1 + len(after_clock) or markers[:clock_index] != before_clock or
-            not markers[clock_index].startswith(CLOCK) or markers[clock_index + 1:] != after_clock):
+    queue_index = clock_index + 1 + len(after_clock)
+    if (len(markers) != queue_index + 1 + len(after_queue) or markers[:clock_index] != before_clock or
+            not markers[clock_index].startswith(CLOCK) or markers[clock_index + 1:queue_index] != after_clock or
+            not markers[queue_index].startswith(QUEUE) or markers[queue_index + 1:] != after_queue):
         raise RuntimeError(f"Unexpected boot marker sequence: {markers}")
     epoch_ms = int(markers[clock_index].removeprefix(CLOCK))
     expected_ms = int(RTC_START.timestamp()) * 1000
     if not expected_ms <= epoch_ms <= expected_ms + 45_000:
         raise RuntimeError(f"Guest RTC time {epoch_ms} did not match the configured QEMU UTC clock")
+    if reboot and int(markers[queue_index].removeprefix(QUEUE)) < 1024:
+        raise RuntimeError("Cold reboot did not exercise a VirtIO queue of at least 1024 entries")
 
 
 def check_display_and_keyboard(stream, process, work):
@@ -139,7 +145,7 @@ def smoke_test(args, work, scratch, reboot=False):
         "-drive", f"if=pflash,format=raw,file={vars_path}",
         "-drive", f"if=ide,format=raw,snapshot=on,file={args.image.resolve()}",
         "-drive", f"if=none,format=raw,id=scratch,file={scratch}",
-        "-device", "virtio-blk-pci,drive=scratch,disable-modern=on",
+        "-device", f"virtio-blk-pci,drive=scratch,disable-modern=on,queue-size={1024 if reboot else 256}",
         "-boot", "order=c", "-vga", "std", "-display", "none", "-monitor", "none",
         "-serial", f"file:{serial_path}", "-qmp", f"unix:{qmp},server=on,wait=off",
         "-nic", "none", "-no-reboot",
@@ -148,7 +154,7 @@ def smoke_test(args, work, scratch, reboot=False):
     with (work / "qemu.log").open("wb") as log, subprocess.Popen(command, stderr=log) as process:
         try:
             wait_for_marker(process, serial_path, READY, timeout=45)
-            check_boot(work, PERSISTED if reboot else STORED, args.quickjs)
+            check_boot(work, reboot, args.quickjs)
             if reboot:
                 return
             with socket.socket(socket.AF_UNIX) as sock:
