@@ -246,7 +246,11 @@ $('openKernel').onclick = () => W.run('notepad', { path: '/boot/kernel.js' });
 
 /* ------------------------------------------- appearance, a11y, time, sound */
 
+// `edits` counts changes, so a loadLook() that started reading before one
+// doesn't put the old values back in the controls.
+let edits = 0;
 function editUserCss(fn) {
+  edits++;
   return serial(async () => {
     const css = await fs.read('/etc/user.css').catch(() => '');
     const next = fn(css);
@@ -292,18 +296,21 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $('textSize').append(o);
 }
-// Read the controls now, not when the queued write runs: by then a reload after the
-// previous write (loadLook on fs-change) may have reset them to the old values.
-const saveA11y = () => {
-  const a11y = { scale: +$('textSize').value, contrast: $('contrast').checked, motion: $('motion').checked };
-  return editUserCss((css) => setA11y(css, a11y));
-};
-$('textSize').onchange = saveA11y;
-$('contrast').onchange = saveA11y;
-$('motion').onchange = saveA11y;
+// Each control saves only its own setting, with the value it had when it
+// changed (not when the queued write runs, when a reload may have reset it),
+// on top of what user.css says: the other controls may still show their
+// defaults while the page loads, or old values from a reload.
+const saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
+$('textSize').onchange = () => saveA11y('scale', +$('textSize').value);
+$('contrast').onchange = () => saveA11y('contrast', $('contrast').checked);
+$('motion').onchange = () => saveA11y('motion', $('motion').checked);
 
 async function loadLook() {
-  const css = await fs.read('/etc/user.css').catch(() => '');
+  // Read after any edit still queued, and give up if another starts meanwhile:
+  // either way the controls would show a choice older than the user's last.
+  const before = edits;
+  const css = await serial(() => fs.read('/etc/user.css').catch(() => ''));
+  if (edits !== before) return;
   const t = readTheme(css);
   pressed($('modeSeg'), 'mode', t.mode);
   const accent = t.accent || ACCENTS[0][1];

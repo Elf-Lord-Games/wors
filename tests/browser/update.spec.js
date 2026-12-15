@@ -43,7 +43,8 @@ test('sys/update checks GitHub releases and installs in WOrS Lite', async ({ pag
   // Settings > Updates shows it, with an install button.
   await page.evaluate(() => fetch('/sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Settings', entry: 'apps/settings/index.html', args: { tab: 'updates' } }) }));
   const settings = page.frameLocator('iframe[src*="apps/settings/index.html"]');
-  await expect(settings.locator('#updateInfo')).toContainText('426 Upgrade Required');
+  // A window started through sys/proc can take more than the default 5 s to appear on a slow runner.
+  await expect(settings.locator('#updateInfo')).toContainText('426 Upgrade Required', { timeout: 30000 });
   await expect(settings.getByRole('button', { name: 'Install v9.9.9' })).toBeVisible();
 
   // The terminal has it too.

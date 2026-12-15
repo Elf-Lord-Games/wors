@@ -1690,7 +1690,9 @@ Executable support: ARMv4T Linux ELF (static or dynamic/PIE with an installed gu
 Everything is a web app. We took that literally.`;
 $("openHome").onclick = () => sdk_default.run("browser", { url: base + "os/home.html" });
 $("openKernel").onclick = () => sdk_default.run("notepad", { path: "/boot/kernel.js" });
+var edits = 0;
 function editUserCss(fn) {
+  edits++;
   return serial(async () => {
     const css = await fs.read("/etc/user.css").catch(() => "");
     const next = fn(css);
@@ -1735,15 +1737,14 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $("textSize").append(o);
 }
-var saveA11y = () => {
-  const a11y = { scale: +$("textSize").value, contrast: $("contrast").checked, motion: $("motion").checked };
-  return editUserCss((css) => setA11y(css, a11y));
-};
-$("textSize").onchange = saveA11y;
-$("contrast").onchange = saveA11y;
-$("motion").onchange = saveA11y;
+var saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
+$("textSize").onchange = () => saveA11y("scale", +$("textSize").value);
+$("contrast").onchange = () => saveA11y("contrast", $("contrast").checked);
+$("motion").onchange = () => saveA11y("motion", $("motion").checked);
 async function loadLook() {
-  const css = await fs.read("/etc/user.css").catch(() => "");
+  const before = edits;
+  const css = await serial(() => fs.read("/etc/user.css").catch(() => ""));
+  if (edits !== before) return;
   const t = readTheme(css);
   pressed($("modeSeg"), "mode", t.mode);
   const accent = t.accent || ACCENTS[0][1];
