@@ -32,6 +32,17 @@ The long-term plan is to drop Linux. A future host written for something else on
 | 504 | A tool took too long |
 
 - Unknown fields in answers are fine: WOrS ignores what it doesn't know. Add fields, don't rename them.
+- An unknown path under `/_host/` is **404**, with or without the header. So is a known one with the wrong method (**405** is fine too).
+- No answer ever carries an `Access-Control-Allow-*` header.
+
+## Static files
+
+Everything outside `/_host/` is WOrS itself, a static site, served from the host's WOrS folder to anyone, with no header or origin check:
+
+- `GET` and `HEAD`. `/` is `index.html`. The query string is ignored (WOrS adds `?v=` to bust caches).
+- `Cache-Control: no-cache` (or `no-store`) on every file, so an update shows up at the next load.
+- Content types by extension, at least: `.html` `text/html`, `.js` and `.mjs` `text/javascript`, `.css` `text/css`, `.json` `application/json`, `.svg` `image/svg+xml`, `.wasm` `application/wasm` (WebAssembly streaming compilation refuses anything else).
+- A missing file is **404**. Nothing outside the folder is ever served, whatever the path says (`..`, `%2e%2e`, `%2f`): **404**, **400** or **403**.
 
 ## `GET /_host/info`
 
@@ -53,6 +64,8 @@ What this host is and what it can do. WOrS calls it at boot, and only uses the o
 }
 ```
 
+- `linux`: the Linux kernel's release, on hosts that run on Linux. A host that doesn't leaves it out.
+- `fake`: `true` only in test mode (below). A real host leaves it out.
 - `kind`: `"bare-metal"` or `"electron"`. WOrS adds the `wors-bare-metal` or `wors-electron` class to the page.
 - `version`: the WOrS being served. `builtin`: the one the host shipped with. `updated`: they differ.
 - `update`, `storage`, `network`: feature flags for the sections below. Leave one out (or `false`) and WOrS hides that feature.
@@ -67,7 +80,7 @@ Answer **202** `{"ok": true, "action": "reboot"}` first, then do it half a secon
 
 ### `POST /_host/update`
 
-`{"tag": "v1.2.3"}`. Downloads that GitHub release of WOrS, unpacks it, and serves it instead of the built-in copy from the next reboot. **200** `{"ok": true, "installed": "v1.2.3", "version": "1.2.3"}`; **400** for a tag that doesn't look like `v1.2.3`; **409** while another install runs; **502** when the download fails. The kernel's `sys/update` is the only caller.
+`{"tag": "v1.2.3"}`. Downloads that GitHub release of WOrS, unpacks it, and serves it instead of the built-in copy from the next reboot. **200** `{"ok": true, "installed": "v1.2.3", "version": "1.2.3"}`; **400** for a body that isn't a JSON object, or a tag that isn't a string exactly like `v1.2.3`; **409** while another install runs; **502** when the download fails. The kernel's `sys/update` is the only caller.
 
 ### `POST /_host/rollback`
 
@@ -182,8 +195,59 @@ Leaves the current Wi-Fi network (it stays saved). **200** with the `GET /_host/
 
 `{"ssid": "Home"}`. Deletes the saved network. **200** `{"ok": true, "forgotten": 1}`. **404** nothing saved by that name.
 
+## Test mode
+
+Power, disks and Wi-Fi can't be used for real in CI, and nobody wants a test to erase their disk. So every host has a **test mode**: the same HTTP API, guard and static files, in front of a **fake machine** that never touches hardware, runs no tool, and behaves exactly as described here. Any host that implements the fake machine can be checked by the same conformance suite, [`tests/host-api/run.mjs`](../tests/host-api/run.mjs):
+
+```sh
+WORS_HOST_FAKE=1 WORS_PORT=8090 WORS_ROOT=. python3 boot/host/wors-host.py &
+node tests/host-api/run.mjs --base http://127.0.0.1:8090
+```
+
+- **Turning it on.** The environment variable `WORS_HOST_FAKE=1` when the host starts. A host that can't read environment variables (a kernel) finds its own way, such as a boot option. Nothing at run time turns it on or off.
+- **Saying so.** `GET /_host/info` adds `"fake": true`, with `kind` `"bare-metal"` and `update`, `storage` and `network` all `true`. The suite refuses to run against a host without it, unless it's given `--readonly`, which only checks the guard, static files and the shapes of `GET` answers.
+- Everything else (guard, origins, preflights, request bodies, static files) is exactly as on a real host.
+
+### Controlling the fake machine
+
+Two endpoints exist only in test mode (a real host answers **404**). They need the `X-WOrS-Host` header like the rest.
+
+- `POST /_host/fake/reset` `{"storage": "live", "network": "wifi", "disks": "original"}` puts the fake machine back as it started, in the scenario given. Every field is optional and defaults to the value shown. Any other field or value is **400**. **200** with the state below.
+- `GET /_host/fake` **200** `{"ok": true, "scenario": {...}, "power": ["reboot"]}`: the current scenario, and every power action asked for since the last reset, in order.
+
+| Field | Values |
+| --- | --- |
+| `storage` | `live`, `persistent`, `installed` |
+| `network` | `wifi`, `wired`, `no-wifi`, `no-networkmanager` |
+| `disks` | `original`, `swapped` |
+
+### The fake machine
+
+**Power.** `poweroff` and `reboot` answer **202** as usual, then only append `"poweroff"` or `"reboot"` to `power`.
+
+**Updates.** Nothing is downloaded, and the same files are still served. Each install takes about a second, so a second `POST /_host/update` meanwhile is **409**. Tag `v0.0.0` fails with **502**. Any other valid tag `vX.Y.Z` succeeds with version `X.Y.Z`: `info` then has `"version": "X.Y.Z"`, `"updated": true`, `builtin` unchanged. `rollback` undoes it. Reset forgets it.
+
+**Storage.** Sizes in bytes; GiB is 1024³.
+
+- The stick: `{"device": "/dev/sdb", "model": "WOrS Fake Stick", "size": 32 GiB, "removable": true, "transport": "usb"}`.
+- The SSD: `{"device": "/dev/sda", "model": "WOrS Fake SSD", "size": 512 GiB, "removable": false, "transport": "sata"}`. With `disks: swapped`, a different disk has taken its name: model `"WOrS Fake SSD (another one)"`, 256 GiB, so its `confirm_token` is different.
+- `storage: live`: `live` true, `medium` the stick, options in this order: `free-space` on the stick with `"free"` 30 GiB, then `erase-disk` on the SSD. Tokens are stable across listings and different for each option. Enabling either answers **202** with `device` `/dev/sdb3` (free space) or `/dev/sda1` (erased SSD); from then on `pending` is `{"device": that, "reboot": true}`, `options` is empty, and enabling again is **409**. The checks and statuses are the ones above: **400**, **404**, **409** in that order.
+- `storage: persistent`: `live` and `persistent` true, `medium` the stick, `persistence` `{"device": "/dev/sdb3", "size": 30 GiB, "free": 29 GiB}`, no options.
+- `storage: installed`: `live` and `persistent` false, `medium` null, no options.
+
+**Network.** Every secured network's password is `correct horse`.
+
+- In range, as `[ssid, signal, security]`: `Home` 72 `WPA2`, `Office` 55 `WPA2`, `Cafe` 40 open (`""`), `Faraway` 8 open. Saved: `Home` and `Old Place` (out of range). Connectivity is `full` while wired or on Wi-Fi, else `none`. The Wi-Fi device is `wlan0`.
+- `network: wifi`: connected to `Home`, no cable.
+- `network: wired`: a cable, `{"device": "eth0", "connection": "Wired connection 1"}`, and Wi-Fi not connected.
+- `network: no-wifi`: no Wi-Fi device, no cable, nothing saved or in range: `wifi` is `null`, and `wifi`, `connect`, `disconnect` and `forget` are **404**.
+- `network: no-networkmanager`: every network endpoint is **503** (after a valid body's **400** checks).
+- Connecting: an SSID not in range (`Old Place` included) is **404**. `Faraway` is **502**. A secured network with no password and none saved is **401** `"this network needs a password"`; a wrong one is **401** `"wrong password"`, and then nothing is saved and a saved password is kept as it was. Otherwise it connects, and the network is saved with that password.
+- Disconnecting leaves Wi-Fi not connected, even if it already wasn't. Forgetting deletes a saved network (in range or not), and forgetting the connected one disconnects too.
+
 ## Testing a host
 
-- [`boot/host/test_wors_host.py`](../boot/host/test_wors_host.py) runs wors-host's logic with `nmcli`, `lsblk`, `sfdisk` and friends faked: `python3 -m unittest discover -s boot/host -p 'test_*.py'`.
+- [`tests/host-api/run.mjs`](../tests/host-api/run.mjs) is the conformance suite: this whole document, checked over HTTP against a host in test mode. Node 18 or later, no dependencies. CI runs it against wors-host in test mode.
+- [`boot/host/test_wors_host.py`](../boot/host/test_wors_host.py) runs wors-host's real logic with `nmcli`, `lsblk`, `sfdisk` and friends faked: `python3 -m unittest discover -s boot/host -p 'test_*.py'`.
 - [`tests/browser/host.spec.js`](../tests/browser/host.spec.js) fakes the whole API in Playwright and drives Settings and the tray.
 - [`boot/test-boot.py`](../boot/test-boot.py) boots the real image in QEMU, written to a virtual USB stick: it keeps files, reboots twice, and checks they're still there.

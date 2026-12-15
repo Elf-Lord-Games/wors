@@ -634,11 +634,246 @@ def wifi_disconnect():
     if wifi["connected"]:
         nmcli("device", "disconnect", wifi["device"])
 
+# ------------------------------------------------------------- hardware
+
+
+class RealHardware:
+    """The machine itself: lsblk, sfdisk, nmcli and systemctl."""
+
+    fake = False
+
+    def versions(self):
+        root = served_root()
+        return version_of(root), version_of(ROOT), root != ROOT
+
+    def install(self, tag):
+        return install_release(tag)
+
+    def rollback(self):
+        try:
+            os.remove(os.path.join(STATE, "current"))
+        except OSError:
+            pass
+        return version_of(ROOT)
+
+    def power(self, action):
+        cmd = ["systemctl", action]
+        threading.Timer(0.5, lambda: subprocess.run(cmd, check=False)).start()
+
+    # Late-bound, so the unit tests can swap the module's functions.
+    def storage_status(self):
+        return storage_status()
+
+    def enable_persistence(self, mode, device, token):
+        return enable_persistence(mode, device, token)
+
+    def network_status(self):
+        return network_status()
+
+    def wifi_networks(self, rescan):
+        return wifi_networks(rescan)
+
+    def wifi_connect(self, ssid, password):
+        return wifi_connect(ssid, password)
+
+    def wifi_disconnect(self):
+        return wifi_disconnect()
+
+    def wifi_forget(self, ssid):
+        return wifi_forget(ssid)
+
+
+GiB = 1024 ** 3
+FAKE_PASSWORD = "correct horse"
+FAKE_SCENARIOS = {
+    "storage": ("live", "persistent", "installed"),
+    "network": ("wifi", "wired", "no-wifi", "no-networkmanager"),
+    "disks": ("original", "swapped"),
+}
+
+
+class FakeHardware:
+    """The fake machine of docs/host-api.md ("Test mode"): WORS_HOST_FAKE=1.
+
+    Nothing here touches a disk, a network or the power. Every host that
+    implements the contract implements this same fake world, so the
+    conformance suite in tests/host-api/ can check any of them.
+    """
+
+    fake = True
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset({})
+
+    # ----------------------------------------------------------- scenario
+    def reset(self, body):
+        scenario = {"storage": "live", "network": "wifi", "disks": "original"}
+        for key, value in body.items():
+            if key not in FAKE_SCENARIOS or value not in FAKE_SCENARIOS[key]:
+                raise HostError(400, f"unknown fake scenario {key}={value!r}")
+            scenario[key] = value
+        with self.lock:
+            self.scenario = scenario
+            self.power_log = []
+            self.installed = None
+            self.pending = None
+            net = scenario["network"]
+            self.wifi_device = None if net == "no-wifi" else "wlan0"
+            self.wired = {"device": "eth0", "connection": "Wired connection 1"} if net == "wired" else None
+            self.active = "Home" if net == "wifi" else None
+            # ssid: (signal, security); "Faraway" never connects.
+            self.in_range = {"Home": (72, "WPA2"), "Office": (55, "WPA2"), "Cafe": (40, ""), "Faraway": (8, "")} \
+                if self.wifi_device else {}
+            self.saved = {"Home": FAKE_PASSWORD, "Old Place": FAKE_PASSWORD} if self.wifi_device else {}
+        return self.state()
+
+    def state(self):
+        return {"ok": True, "scenario": dict(self.scenario), "power": list(self.power_log)}
+
+    # ----------------------------------------------------- power, updates
+    def versions(self):
+        builtin = version_of(ROOT)
+        return (self.installed or builtin), builtin, self.installed is not None
+
+    def install(self, tag):
+        time.sleep(1)  # long enough for the suite to see a second install get 409
+        if tag == "v0.0.0":
+            raise HostError(502, "there's no release v0.0.0")
+        self.installed = tag[1:]
+        return self.installed
+
+    def rollback(self):
+        self.installed = None
+        return version_of(ROOT)
+
+    def power(self, action):
+        self.power_log.append(action)
+
+    # ------------------------------------------------------------ storage
+    def _disks(self):
+        stick = {"device": "/dev/sdb", "model": "WOrS Fake Stick", "size": 32 * GiB, "removable": True, "transport": "usb"}
+        ssd = {"device": "/dev/sda", "model": "WOrS Fake SSD", "size": 512 * GiB, "removable": False, "transport": "sata"}
+        if self.scenario["disks"] == "swapped":
+            ssd = {**ssd, "model": "WOrS Fake SSD (another one)", "size": 256 * GiB}
+        return stick, ssd
+
+    def _token(self, mode, d):
+        return hashlib.sha256(json.dumps([mode, d["device"], d["model"], d["size"]]).encode()).hexdigest()[:20]
+
+    def storage_status(self):
+        stick, ssd = self._disks()
+        kind = self.scenario["storage"]
+        status = {"live": kind != "installed", "persistent": kind == "persistent",
+                  "medium": stick if kind != "installed" else None,
+                  "persistence": None, "pending": None, "options": []}
+        if kind == "persistent":
+            status["persistence"] = {"device": "/dev/sdb3", "size": 30 * GiB, "free": 29 * GiB}
+        elif self.pending:
+            status["pending"] = {"device": self.pending, "reboot": True}
+        elif kind == "live":
+            status["options"] = [
+                {**stick, "mode": "free-space", "free": 30 * GiB, "erases": False,
+                 "confirm_token": self._token("free-space", stick)},
+                {**ssd, "mode": "erase-disk", "erases": True, "confirm_token": self._token("erase-disk", ssd)},
+            ]
+        return status
+
+    def enable_persistence(self, mode, device, token):
+        if mode not in ("free-space", "erase-disk"):
+            raise HostError(400, 'mode must be "free-space" or "erase-disk"')
+        if not isinstance(device, str) or not isinstance(token, str) or not token:
+            raise HostError(400, "send the option's confirm_token, to show a person agreed to this")
+        with self.lock:
+            status = self.storage_status()
+            if status["persistent"] or status["pending"]:
+                raise HostError(409, "files are already kept" if status["persistent"] else "reboot to start keeping files")
+            option = next((o for o in status["options"] if o["device"] == device and o["mode"] == mode), None)
+            if not option:
+                raise HostError(404, f"{device} isn't offered for {mode}")
+            if option["confirm_token"] != token:
+                raise HostError(409, f"{device} isn't the disk you agreed to any more (was it swapped?). Look again and confirm.")
+            self.pending = device + ("3" if mode == "free-space" else "1")
+            return self.pending
+
+    # ------------------------------------------------------------ network
+    def _nm(self):
+        if self.scenario["network"] == "no-networkmanager":
+            raise HostError(503, "NetworkManager is not running.")
+
+    def _no_wifi(self):
+        if not self.wifi_device:
+            raise HostError(404, "this computer has no Wi-Fi")
+
+    def network_status(self):
+        self._nm()
+        wifi = None
+        if self.wifi_device:
+            wifi = {"device": self.wifi_device, "connected": self.active is not None, "ssid": None, "signal": None}
+            if self.active:
+                signal, security = self.in_range[self.active]
+                wifi.update(ssid=self.active, signal=signal, security=security)
+        online = self.wired or self.active
+        return {"state": "wired" if self.wired else "wifi" if self.active else "offline",
+                "connectivity": "full" if online else "none", "internet": bool(online),
+                "wired": self.wired, "wifi": wifi}
+
+    def wifi_networks(self, rescan):
+        self._nm()
+        self._no_wifi()
+        nets = [{"ssid": s, "signal": sig, "security": sec, "secure": bool(sec),
+                 "active": s == self.active, "saved": s in self.saved} for s, (sig, sec) in self.in_range.items()]
+        return sorted(nets, key=lambda n: (not n["active"], not n["saved"], -n["signal"], n["ssid"].lower()))
+
+    def wifi_connect(self, ssid, password):
+        ssid = clean_text(ssid, "ssid", 32)
+        password = clean_text(password, "password", 64) if password not in (None, "") else None
+        self._nm()
+        with self.lock:
+            self._no_wifi()
+            if ssid not in self.in_range:
+                raise HostError(404, f"No network with SSID '{ssid}' found.")
+            if ssid == "Faraway":
+                raise HostError(502, "Connection activation failed: the network didn't answer.")
+            secure = bool(self.in_range[ssid][1])
+            key = password if password is not None else self.saved.get(ssid)
+            if secure and key is None:
+                raise HostError(401, "this network needs a password")
+            if secure and key != FAKE_PASSWORD:
+                raise HostError(401, "wrong password")  # and the saved profile, if any, is untouched
+            self.saved[ssid] = key
+            self.active = ssid
+
+    def wifi_disconnect(self):
+        self._nm()
+        self._no_wifi()
+        self.active = None
+
+    def wifi_forget(self, ssid):
+        self._nm()
+        with self.lock:
+            if ssid not in self.saved:
+                raise HostError(404, f"no saved network called {ssid}")
+            del self.saved[ssid]
+            if self.active == ssid:
+                self.active = None
+            return 1
+
+
+FAKE = os.environ.get("WORS_HOST_FAKE") == "1"
+hardware = FakeHardware() if FAKE else RealHardware()
+
+if FAKE:
+    def run(args, timeout=60, input=None):  # noqa: F811: belt and braces, the fake never runs a tool
+        raise HostError(500, f"test mode: refusing to run {args[0]}")
 
 
 GET_ROUTES = ("/_host/info", "/_host/storage", "/_host/network", "/_host/network/wifi")
 POST_ROUTES = ("/_host/poweroff", "/_host/reboot", "/_host/update", "/_host/rollback", "/_host/storage/enable",
                "/_host/network/connect", "/_host/network/disconnect", "/_host/network/forget")
+if FAKE:
+    GET_ROUTES += ("/_host/fake",)
+    POST_ROUTES += ("/_host/fake/reset",)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -711,27 +946,32 @@ class Handler(SimpleHTTPRequestHandler):
             # info pretends not to exist, so a page can't even tell it's on WOrS.
             return self._json(404 if path == "/_host/info" else 403, {"error": "not found" if path == "/_host/info" else "forbidden"})
         if path == "/_host/info":
-            root = served_root()
-            return self._json(200, {
+            version, builtin, updated = hardware.versions()
+            info = {
                 "name": "WOrS Live",
                 "kind": "bare-metal",
                 "hostname": socket.gethostname(),
                 "linux": platform.release(),
                 "arch": platform.machine(),
-                "version": version_of(root),
-                "builtin": version_of(ROOT),
-                "updated": root != ROOT,
+                "version": version,
+                "builtin": builtin,
+                "updated": updated,
                 "update": True,
                 "storage": True,
                 "network": True,
-            })
+            }
+            if hardware.fake:
+                info["fake"] = True
+            return self._json(200, info)
         if path == "/_host/storage":
-            return self._call(storage_status)
+            return self._call(hardware.storage_status)
         if path == "/_host/network":
-            return self._call(network_status)
+            return self._call(hardware.network_status)
         if path == "/_host/network/wifi":
             rescan = "rescan=1" in query.split("&")
-            return self._call(lambda: {"networks": wifi_networks(rescan)})
+            return self._call(lambda: {"networks": hardware.wifi_networks(rescan)})
+        if path == "/_host/fake":
+            return self._json(200, hardware.state())
 
     def do_POST(self):
         action = self.path.split("?")[0]
@@ -742,47 +982,47 @@ class Handler(SimpleHTTPRequestHandler):
         if action == "/_host/update":
             return self._update()
         if action == "/_host/rollback":
-            try:
-                os.remove(os.path.join(STATE, "current"))
-            except OSError:
-                pass
-            return self._json(200, {"ok": True, "version": version_of(ROOT)})
+            return self._json(200, {"ok": True, "version": hardware.rollback()})
         if action == "/_host/storage/enable":
             def enable():
                 b = self._body()
-                part = enable_persistence(b.get("mode"), b.get("device"), b.get("confirm_token"))
+                part = hardware.enable_persistence(b.get("mode"), b.get("device"), b.get("confirm_token"))
                 return {"ok": True, "device": part, "reboot": True}
             return self._call(enable, 202)
         if action == "/_host/network/connect":
             def connect():
                 b = self._body()
-                wifi_connect(b.get("ssid"), b.get("password"))
-                return {"ok": True, **network_status()}
+                hardware.wifi_connect(b.get("ssid"), b.get("password"))
+                return {"ok": True, **hardware.network_status()}
             return self._call(connect)
         if action == "/_host/network/disconnect":
             def disconnect():
-                wifi_disconnect()
-                return {"ok": True, **network_status()}
+                hardware.wifi_disconnect()
+                return {"ok": True, **hardware.network_status()}
             return self._call(disconnect)
         if action == "/_host/network/forget":
-            return self._call(lambda: {"ok": True, "forgotten": wifi_forget(clean_text(self._body().get("ssid"), "ssid", 32))})
-        self._json(202, {"ok": True, "action": action.rsplit("/", 1)[1]})
-        cmd = ["systemctl", "poweroff" if action.endswith("poweroff") else "reboot"]
-        threading.Timer(0.5, lambda: subprocess.run(cmd, check=False)).start()
+            return self._call(lambda: {"ok": True, "forgotten": hardware.wifi_forget(clean_text(self._body().get("ssid"), "ssid", 32))})
+        if action == "/_host/fake/reset":
+            return self._call(lambda: hardware.reset(self._body()))
+        action = action.rsplit("/", 1)[1]
+        self._json(202, {"ok": True, "action": action})
+        hardware.power(action)
 
     def _update(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(min(length, 4096)) or b"{}")
         except ValueError:
+            body = None
+        if not isinstance(body, dict):
             return self._json(400, {"error": 'send JSON: {"tag": "v1.2.3"}'})
-        tag = str(body.get("tag", ""))
-        if not TAG_RE.match(tag):
+        tag = body.get("tag")
+        if not isinstance(tag, str) or not TAG_RE.fullmatch(tag):
             return self._json(400, {"error": "tag must look like v1.2.3"})
         if not update_lock.acquire(blocking=False):
             return self._json(409, {"error": "an update is already being installed"})
         try:
-            version = install_release(tag)
+            version = hardware.install(tag)
         except Exception as e:  # report it to WOrS rather than crash the host
             return self._json(502, {"error": f"couldn't install {tag}: {e}"})
         finally:
