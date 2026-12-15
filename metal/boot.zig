@@ -187,7 +187,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     while (timer.ticks() -% initial_tick < 3) timer.idle();
     serial("WORS_METAL: timer interrupts verified\r\n");
     try usermode.verify(&frames);
-    serial("WORS_METAL: user mode exit and supervisor page fault verified\r\n");
+    serial("WORS_METAL: user mode exit, supervisor page fault, and ELF load verified\r\n");
     const rtc = try clock.Clock.start();
     var line: [96]u8 = undefined;
     serial(try std.fmt.bufPrint(&line, "WORS_METAL: UTC milliseconds {d}\r\n", .{rtc.unixMillis()}));

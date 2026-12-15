@@ -1,10 +1,14 @@
 const cpu = @import("cpu.zig");
 const memory = @import("memory.zig");
 const timer = @import("timer.zig");
+const elf = @import("user-elf.zig");
 
 const page_size = memory.page_size;
 const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
-const stack_top = code_address + 2 * page_size;
+const image_pages = 16;
+const stack_index = image_pages + 1; // Leave an unmapped guard page below the stack.
+const stack_top = code_address + (stack_index + 1) * page_size;
+const demo = @embedFile(".cache/user-demo.elf");
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
 
@@ -50,9 +54,8 @@ fn supervisorFault() callconv(.naked) void {
         : .{ .memory = true });
 }
 
-fn enter(probe_address: usize) usize {
-    // Only the two built-in probes run here. Neither can leave background work
-    // behind or clobber kernel registers other than the declared scratch state.
+fn enter(entry: usize, probe_address: usize) usize {
+    // Only trusted boot fixtures run here and follow the trampoline's register contract.
     return asm volatile (
         \\pushfq
         \\cli
@@ -70,23 +73,31 @@ fn enter(probe_address: usize) usize {
         : [user_ss] "i" (cpu.user_data_selector),
           [stack] "r" (@as(usize, stack_top)),
           [user_cs] "i" (cpu.user_code_selector),
-          [entry] "r" (@as(usize, code_address)),
+          [entry] "r" (entry),
           [address] "{rdx}" (probe_address),
         : .{ .rcx = true, .memory = true });
 }
 
+fn flush(cr3: usize) void {
+    asm volatile ("mov %[base], %%cr3"
+        :
+        : [base] "r" (cr3),
+        : .{ .memory = true });
+}
+
 pub fn verify(frames: *memory.Frames) !void {
     const allocator = frames.allocator();
-    const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), 5 * page_size);
+    const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (4 + image_pages) * page_size);
     defer allocator.free(pages);
     @memset(pages, 0);
     const tables: *[3][512]u64 = @ptrCast(pages.ptr);
-    const code = pages[3 * page_size ..][0..page_size];
-    const stack = pages[4 * page_size ..][0..page_size];
+    const image = pages[3 * page_size ..][0 .. image_pages * page_size];
+    const code = image[0..page_size];
+    const stack = pages[(3 + image_pages) * page_size ..];
     tables[0][0] = @intFromPtr(&tables[1]) | user_writable;
     tables[1][0] = @intFromPtr(&tables[2]) | user_writable;
     tables[2][0] = @intFromPtr(code.ptr) | user_readonly;
-    tables[2][1] = @intFromPtr(stack.ptr) | user_writable;
+    tables[2][stack_index] = @intFromPtr(stack.ptr) | user_writable;
 
     const cr3 = asm volatile ("mov %%cr3, %[out]"
         : [out] "=r" (-> usize),
@@ -96,10 +107,7 @@ pub fn verify(frames: *memory.Frames) !void {
     root[1] = @intFromPtr(&tables[0]) | user_writable;
     defer {
         root[1] = 0;
-        asm volatile ("mov %[base], %%cr3"
-            :
-            : [base] "r" (cr3),
-            : .{ .memory = true });
+        flush(cr3);
     }
 
     const gates = timer.installUserProofGates(&userExit, &supervisorFault);
@@ -107,10 +115,16 @@ pub fn verify(frames: *memory.Frames) !void {
 
     // push $42; pop %rax; int $0x80; ud2
     @memcpy(code[0..7], &[_]u8{ 0x6a, 42, 0x58, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
-    if (enter(0) != 42) return error.UserProofExitFailed;
+    if (enter(code_address, 0) != 42) return error.UserProofExitFailed;
 
     // mov (%rdx),%rax; int $0x80; ud2. The physical alias of the same
     // code page is supervisor-only, even though its high alias is readable.
     @memcpy(code[0..7], &[_]u8{ 0x48, 0x8b, 0x02, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
-    if (enter(@intFromPtr(code.ptr)) != 5) return error.UserProofProtectionFailed;
+    if (enter(code_address, @intFromPtr(code.ptr)) != 5) return error.UserProofProtectionFailed;
+
+    tables[2][0] = 0;
+    @memset(image, 0);
+    const entry = try elf.load(demo, code_address, image, tables[2][0..image_pages]);
+    flush(cr3);
+    if (enter(entry, 0) != 42) return error.UserElfExitFailed;
 }

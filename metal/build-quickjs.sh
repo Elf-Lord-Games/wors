@@ -10,6 +10,7 @@ quickjs="$1"
 musl="$2"
 out=".cache/metal/runtime-build"
 mkdir -p "$out" metal/.cache
+bash metal/build-user-demo.sh
 if [[ $# == 3 ]]; then
     cp -- "$3/host/core/host.js" "$3/host/core/bytes.js" metal/.cache/
     cat > metal/.cache/host-smoke.zig <<'EOF'

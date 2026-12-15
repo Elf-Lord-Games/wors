@@ -13,11 +13,12 @@ The image is intended for QEMU with OVMF and standard VGA. The Linux-based
 desktop ISO is built separately.
 
 On Ubuntu, install Zig 0.16.0 and the `qemu-system-x86`, `ovmf`, `fdisk`, and
-`mtools` packages. Build and test from the repository root.
+`mtools` and `binutils` packages. Build and test from the repository root.
 
 ```sh
 mkdir -p .cache/metal
 zig test metal/memory.zig
+bash metal/build-user-demo.sh
 zig build-exe metal/boot.zig -target x86_64-uefi -O ReleaseSafe -femit-bin=.cache/metal/bootx64.efi
 bash metal/make-image.sh .cache/metal/bootx64.efi .cache/metal/wors-metal.img
 python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
@@ -26,11 +27,13 @@ python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
 The smoke test verifies the serial markers for the firmware handoff, memory,
 heap, and timer. The guest runs two built-in x86-64 user-mode probes. One
 returns a value to the kernel and the other verifies that the processor
-rejects a read through a supervisor-only page mapping. The test sends Space
+rejects a read through a supervisor-only page mapping.
+The kernel also loads a separately linked static ELF, verifies initialized
+data and zeroed BSS, and checks its exit value. The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
-via VirtIO. The kernel updates and flushes
-a preallocated test file, reads it again after a fresh QEMU boot, and the host
-checks its final contents. The guest also lists a nested directory and reads a
+via VirtIO. The kernel updates and flushes a preallocated test file, reads it
+again after a fresh QEMU boot, and the host checks its final contents. The
+guest also lists a nested directory and reads a
 fragmented, long-named asset whose directory records cross a sector boundary.
 FAT32 reads group adjacent clusters into a single device request. The test
 saves logs and screenshots in the output directory. Use `--ovmf-code` and
