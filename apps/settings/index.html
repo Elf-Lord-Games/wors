@@ -6,9 +6,33 @@
   <link rel="stylesheet" href="../../os/theme.css">
   <style>
     .layout { flex: 1; display: flex; min-height: 0; }
-    nav { width: 170px; flex: none; padding: 8px; border-right: 1px solid var(--wors-border); background: var(--wors-surface-2); display: flex; flex-direction: column; gap: 2px; }
+    nav { width: 190px; flex: none; padding: 8px; border-right: 1px solid var(--wors-border); background: var(--wors-surface-2); display: flex; flex-direction: column; gap: 2px; }
     nav button { text-align: left; border: 0 !important; background: none !important; padding: 8px 10px !important; }
-    nav button.active { background: color-mix(in srgb, var(--wors-accent) 30%, transparent) !important; }
+    nav button.active { background: var(--wors-selected) !important; }
+    nav button:hover:not(.active) { background: var(--wors-hover) !important; }
+    h3 { margin: 6px 0 0; font-size: 13px; font-weight: 600; }
+    .card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--wors-border); border-radius: 10px; background: var(--wors-surface-2); }
+    .setting { display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
+    .setting { flex-wrap: nowrap; }
+    .setting > span:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+    .setting > :not(:first-child) { flex: none; }
+    @media (max-width: 520px) { .setting { flex-wrap: wrap; } }
+    .setting small { color: var(--wors-muted); font-size: 12px; }
+    .seg { display: inline-flex; border: 1px solid var(--wors-border); border-radius: 8px; overflow: hidden; }
+    .seg button { border: 0 !important; border-radius: 0 !important; padding: 6px 14px !important; background: none !important; }
+    .seg button[aria-pressed="true"] { background: var(--wors-accent) !important; color: var(--wors-accent-fg); }
+    .swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+    .swatch { width: 28px; height: 28px; padding: 0 !important; border-radius: 50% !important; border: 2px solid var(--wors-surface) !important; box-shadow: 0 0 0 1px var(--wors-border); }
+    .swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--wors-fg); }
+    .switch { appearance: none; width: 38px; height: 22px; border-radius: 11px; background: var(--wors-border); position: relative; cursor: pointer; flex: none; transition: background .15s; border: 0; padding: 0; }
+    .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+    .switch:checked { background: var(--wors-accent); }
+    .switch:checked::after { transform: translateX(16px); }
+    dl.info { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: 13px; }
+    dl.info dt { color: var(--wors-muted); }
+    dl.info dd { margin: 0; user-select: text; overflow-wrap: anywhere; }
+    .preview { font-size: calc(14px * var(--scale, 1)); }
+    #defaultsList td:last-child { text-align: right; }
     section { flex: 1; display: none; flex-direction: column; gap: 10px; padding: 14px; overflow: auto; min-width: 0; }
     section.active { display: flex; }
     h2 { margin: 0; font-size: 18px; }
@@ -46,16 +70,28 @@
   <div class="layout">
     <nav>
       <button data-tab="appearance" class="active">🎨 Appearance</button>
+      <button data-tab="accessibility">♿ Accessibility</button>
+      <button data-tab="datetime">🕒 Date &amp; time</button>
+      <button data-tab="sound">🔔 Sound &amp; notifications</button>
+      <button data-tab="defaults">↪️ Default apps</button>
       <button data-tab="kernel">🧠 Kernel</button>
       <button data-tab="network" hidden>📶 Network</button>
       <button data-tab="storage">💾 Storage</button>
       <button data-tab="updates">⬆️ Updates</button>
-      <button data-tab="about">ℹ️ About</button>
+      <button data-tab="about">ℹ️ About this system</button>
     </nav>
 
     <section id="appearance" class="active">
       <h2>Appearance</h2>
-      <p>This is <code>/etc/user.css</code>. It is loaded into every part of WOrS, from the boot screen to the panic screen, and changes apply as you type.</p>
+      <div class="card">
+        <div class="setting"><span><b>Mode</b><small>Automatic follows your device's light or dark setting.</small></span>
+          <div class="seg" role="group" aria-label="Mode" id="modeSeg">
+            <button type="button" data-mode="dark" aria-pressed="false">🌙 Dark</button><button type="button" data-mode="light" aria-pressed="false">☀️ Light</button><button type="button" data-mode="auto" aria-pressed="false">🌓 Automatic</button>
+          </div></div>
+        <div class="setting"><span><b>Accent colour</b><small>Buttons, highlights and the start button.</small></span><div class="swatches" id="accents" role="group" aria-label="Accent colour"></div></div>
+      </div>
+      <h3>Themes</h3>
+      <p>Everything here is <code>/etc/user.css</code>. It is loaded into every part of WOrS, from the boot screen to the panic screen, and changes apply as you type.</p>
       <div class="presets" id="presets"></div>
       <div class="row">
         <button id="wallpaper">🖼️ Choose wallpaper…</button>
@@ -64,6 +100,48 @@
       </div>
       <textarea id="userCss" spellcheck="false" aria-label="/etc/user.css"></textarea>
       <div class="row"><span id="userSaved" class="saved"></span></div>
+    </section>
+
+    <section id="accessibility">
+      <h2>Accessibility</h2>
+      <div class="card">
+        <div class="setting"><span><b>Text size</b><small>Scales text and controls in every app and in the shell.</small></span>
+          <select id="textSize" aria-label="Text size"></select></div>
+        <div class="setting"><span><b>High contrast</b><small>Black, white and yellow, with heavy borders and focus outlines.</small></span>
+          <input type="checkbox" class="switch" id="contrast" aria-label="High contrast"></div>
+        <div class="setting"><span><b>Animations</b><small>Turn off to stop windows and menus moving. WOrS also follows your device's reduced-motion setting.</small></span>
+          <input type="checkbox" class="switch" id="motion" aria-label="Animations"></div>
+      </div>
+      <p>These are kept in <code>/etc/user.css</code>, between <code>/* wors:a11y */</code> markers. Every control in WOrS has a name a screen reader can read; if you find one that doesn't, that's a bug.</p>
+    </section>
+
+    <section id="datetime">
+      <h2>Date &amp; time</h2>
+      <div class="card">
+        <div class="setting"><span><b>Clock</b><small>How the taskbar, lock screen and phone show the time.</small></span>
+          <div class="seg" role="group" aria-label="Clock format" id="clockSeg"><button type="button" data-v="24h" aria-pressed="false">24-hour</button><button type="button" data-v="12h" aria-pressed="false">12-hour</button></div></div>
+        <div class="setting"><span><b>Show seconds</b></span><input type="checkbox" class="switch" id="clockSeconds" aria-label="Show seconds"></div>
+        <div class="setting"><span><b>Show the date in the taskbar</b></span><input type="checkbox" class="switch" id="clockDate" aria-label="Show the date in the taskbar"></div>
+        <div class="setting"><span><b>Time zone</b><small id="tzInfo"></small></span></div>
+      </div>
+      <p>The time comes from <code>GET /sys/time</code>, which asks your device. These settings are <code>--clock-format</code>, <code>--clock-seconds</code> and <code>--clock-date</code> in <code>/etc/kernel.css</code>.</p>
+    </section>
+
+    <section id="sound">
+      <h2>Sound &amp; notifications</h2>
+      <div class="card">
+        <div class="setting"><span><b>System sounds</b><small>Chimes for notifications, errors, lock and start-up.</small></span><input type="checkbox" class="switch" id="sounds" aria-label="System sounds"></div>
+        <div class="setting"><span><b>Volume</b></span><input type="range" id="volume" min="0" max="100" aria-label="Volume" style="flex: 1; max-width: 260px"></div>
+        <div class="setting"><span><b>Do not disturb</b><small>Notifications wait in the notification center instead of popping up.</small></span><input type="checkbox" class="switch" id="dnd" aria-label="Do not disturb"></div>
+      </div>
+      <div class="row"><button id="testSound">🔔 Send a test notification</button><span id="soundSaved" class="saved"></span></div>
+      <p>Click the clock or press Alt+N for the notification center and quick settings.</p>
+    </section>
+
+    <section id="defaults">
+      <h2>Default apps</h2>
+      <p>Which app opens a file when you double-click it. To change one, open a file's Properties (right-click it in Files or on the Desktop) and pick an app under <b>Opens with</b>. They're kept in <code>/etc/defaults.json</code>.</p>
+      <table><thead><tr><th>Type</th><th>Opens with</th><th></th></tr></thead><tbody id="defaultsList"></tbody></table>
     </section>
 
     <section id="kernel">
@@ -142,7 +220,8 @@
     </section>
 
     <section id="about">
-      <h2>About WOrS</h2>
+      <h2>About this system</h2>
+      <div class="card"><dl class="info" id="sysInfo"></dl></div>
       <p id="aboutText"></p>
       <div class="row">
         <button id="openHome">Open the WOrS home page</button>

@@ -46,6 +46,21 @@ Everything happens in the browser: the registry and its tarballs send CORS heade
 `os/npm.js` does the rest. It works the same in WOrS Lite, the desktop
 app and on bare metal.
 
+## Projects: `npm install` and `npm run`
+
+In a folder with a `package.json` (a clone of WOrS, say), `npm install` with no
+package names installs that project's dependencies into its own `node_modules/`,
+next to the `package.json`, rather than into `/node_modules`. It installs
+`dependencies` and `devDependencies` (`--omit=dev` or `--production` skips the
+second), skips `optionalDependencies` (they're nearly always native binaries),
+and doesn't touch `world.json` or the desktop. `npm ci` does the same.
+
+`npm run` lists the project's scripts, and `npm run <name> [-- args]`, `npm start`
+and `npm test` run one. WOrS has no shell to hand them to, so a script can be
+`node <file>` commands joined with `&&`, run by WOrS's own `node`, which is
+enough for `npm run build` in WOrS's own repository. See
+[self-hosting.md](self-hosting.md#4-building-npm-run-build).
+
 ## Errors are status codes
 
 | You did                             | WOrS says                      |
@@ -54,7 +69,7 @@ app and on bare metal.
 | `npm install left-pad@^99`          | 416 Range Not Satisfiable      |
 | a tarball that fails its integrity  | 422 Unprocessable Content      |
 | `npm install github:user/repo`      | 501 Not Implemented            |
-| `npm run build`                     | 501 Not Implemented (no Node)  |
+| `npm exec`, or a script with a pipe | 501 Not Implemented            |
 | the registry is down                | 503 Service Unavailable        |
 | `import 'pkg'` before installing it | 404, "Try: npm install pkg"    |
 

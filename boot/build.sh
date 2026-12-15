@@ -117,6 +117,10 @@ for g in audio video input render netdev; do
 done
 passwd -d user
 systemctl enable NetworkManager.service || true
+# Every folder persistence.conf lists (wors-host.py, PERSISTENCE_CONF) must exist
+# in the image: live-boot can't overlay a folder that isn't there, and drops to
+# an initramfs shell instead. /var/lib/wors is otherwise only made at runtime.
+install -d -m 0755 /var/lib/wors /etc/NetworkManager/system-connections
 # Chromium policy: no first-run nags, no default-browser prompts.
 mkdir -p /etc/chromium/policies/managed
 cat > /etc/chromium/policies/managed/wors.json <<'POL'

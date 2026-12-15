@@ -26,6 +26,8 @@ engine. A small host adapter supplies the browser's DOM, IndexedDB, network,
 events, and timers. Embedded websites and user-installed web apps still use
 the outer browser's engine.
 
+Terminal runs **WASI programs** (`.wasm` command-line tools) on the browser's
+own WebAssembly engine, with their file calls going through WOrS's HTTP syscalls.
 There is also an **ARMv4T Linux executable runner**. Its ARM/Thumb interpreter
 is JavaScript running inside QuickJS. Yes: ARM machine code → JavaScript →
 QuickJS → WebAssembly → the browser.
@@ -78,10 +80,10 @@ Installed apps are ordinary web pages served from your origin, so, like anything
 
 ## What's in the box
 
-- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
+- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code wasm node npm`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
 - **Files**: places sidebar, thumbnails, Open with, Trash (with restore), zip and unzip, upload or drag and drop, download, and install apps.
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
-- **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `hack` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
+- **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `npm install` and `npm run build` (esbuild-wasm, byte-identical to the Node build), `hack --bundles` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
 - **Photos** and **Media Player**: view images (zoom, rotate, set as wallpaper) and play audio and video, with seeking, served out of the filesystem by the kernel with real `206 Partial Content` responses.
 - **App Store**: see above. Every card says whether it **installs on your device** or **opens a website**.
 - **Calendar**: month and agenda views, repeating events, and your contacts' birthdays. Events live in `~/Calendar/calendar.ics`, which is plain iCalendar, so any other calendar can read it (and Calendar opens any `.ics` you give it).
@@ -90,21 +92,32 @@ Installed apps are ordinary web pages served from your origin, so, like anything
 - **Clock**: the time here and in other cities, alarms (that ring while Clock is open), a timer and a stopwatch. Settings in `~/.config/clock/clock.json`.
 - **Weather**: forecasts from [Open-Meteo](https://open-meteo.com) (no account, no key). Your places are in `~/.config/weather/places.json`, and the last forecast for each is kept in `~/.cache/weather/`, so it still says something when you're offline.
 - **Calculator**: a perfectly ordinary web app ([`examples/calculator`](examples/calculator)), installed on first boot.
-- **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs, back and forward, history, bookmarks and downloads, all kept in the WOrS filesystem (`~/.config/browser/`, `~/Downloads`). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) (change it with `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
+- **Browser**: a web browser that is a web app in a web OS in a web browser. Tabs you can drag, restore and middle-click open, an address bar that searches and suggests from history and bookmarks, a new-tab page, find in page, zoom per site, print, full screen, private windows, a choice of search engine and the usual shortcuts, with history, bookmarks, settings and tabs kept as documented JSON in the WOrS filesystem (`~/.config/browser/`) and downloads in `~/Downloads` (see [docs/browser.md](docs/browser.md)). Pages are iframes, and most big sites (Google, GitHub, Hacker News) refuse to be framed, so on its own the Browser is *chained*: those sites get a 403 page with a button to open them in a real tab, searches go to [Marginalia](https://search.marginalia.nu/) unless you pick an engine that allows framing (Browser settings, or `--browser-search` in `/etc/kernel.css`) and YouTube plays through the embeddable player. Install the [WOrS Unchained](extension) extension and it loads every site, follows you around inside pages, opens new-window links as tabs and saves downloads to `~/Downloads`. The bootable image has it built in, and the [desktop app](desktop) speaks the same protocol, so every site loads there too.
 - **Task Manager**: processes, fake memory usage, real disk usage, and every machine (kernel) that's running, including the ones apps left behind.
 - **Settings**: live theme editor with presets (WOrS 95, Phosphor, Comic Sans Enterprise, Frosted Glass), wallpaper, kernel config, storage, backup to .zip and restore, and factory reset.
 - **Assistant**: an AI agent that operates the OS for you. See [The Assistant](#the-assistant).
 
-The desktop has the things you'd expect: a start menu that searches apps and files, right-click menus, window snapping (drag to an edge, or Alt+arrows), and your windows come back after a reboot (`/var/lib/session.json`).
+The desktop has the things you'd expect from an operating system:
+
+- A start menu that searches apps, files, Settings pages and actions ("lock", "dark mode"), with account and power menus: Lock, Sleep, Sign out, Restart, Shut down.
+- A notification center with quick settings (click the clock, or Alt+N; on a phone, tap the status bar): dark mode, Do not disturb, sounds, volume, brightness, network and battery, a calendar, and the notifications you missed.
+- A lock screen (Alt+L). WOrS has no passwords, so it's a privacy screen, and it stays locked across a reload.
+- A window switcher (hold Alt, press `), and snapping to halves, quarters (drag to a corner) or the whole screen (drag to the top).
+- Right-click menus, Properties for any file, default apps per file type, Undo after Move to Trash, and drag and drop between Files and the Desktop.
+- Settings for appearance (dark, light or automatic, and an accent colour), accessibility (text size, high contrast, animations), date and time, and sounds, all written to `/etc/user.css` and `/etc/kernel.css`, plus a first-run setup that asks for the important ones.
+- Your windows come back after a reboot (`/var/lib/session.json`).
 
 | Hotkey | Does |
 | --- | --- |
 | Ctrl+Space | Open the start menu and search |
+| Alt+/ | Show every keyboard shortcut |
+| Alt+N | Notifications and quick settings |
+| Alt+L | Lock |
 | Alt+T / Alt+E | Terminal / Files |
 | Alt+A | Summon the Assistant |
 | Alt+Left / Right / Up / Down | Snap left / right, maximize, restore |
 | Alt+Q | Close the window |
-| Alt+` | Switch windows |
+| Alt+` (Alt+Shift+` backwards) | Switch windows. Alt+Tab belongs to your real OS. |
 
 ## The Assistant
 
@@ -262,7 +275,7 @@ npm run serve
 ```
 
 Then open `http://127.0.0.1:8000`. `npm run test:browser` exercises boot, OAuth,
-the desktop, ARM executables, pipes, redirects, cancellation, Files, Notepad, and the Assistant (in ELIZA mode, and against fake Claude, Pollinations and Gemini APIs, so no key or network is needed).
+the desktop, ARM executables, WASI programs, building WOrS inside WOrS, pipes, redirects, cancellation, Files, Notepad, and the Assistant (in ELIZA mode, and against fake Claude, Pollinations and Gemini APIs, so no key or network is needed).
 On Windows it uses installed Edge; elsewhere run `npx playwright install chromium`
 first. Nothing is downloaded by WOrS at runtime. The engine's WASM bytes are
 bundled locally, so GitHub Pages and the bootable image both work.
@@ -274,6 +287,26 @@ stays in the HTML for editing. Rebuild after changing app, kernel, or runtime co
 The build fingerprints the inner kernel in `sw.js` so service-worker updates
 also notice changes to the inner kernel. Third-party licenses are recorded in
 [`runtime/THIRD_PARTY_NOTICES.md`](runtime/THIRD_PARTY_NOTICES.md).
+
+## WASI programs
+
+```sh
+wasi-hello one "two words"
+cat WASI-demos.md | wasi-wc
+wasi-cp -u WASI-demos.md LOUD.md
+qjs -e "console.log(6 * 7)"      # QuickJS-ng's own WASI build, unmodified
+wasm ./program.wasm args...      # any wasm32-wasip1 program; ./program.wasm works too
+```
+
+Programs built for WASI preview 1 (Clang with wasi-libc, Rust's
+`wasm32-wasip1`, Go, Zig) run in a Web Worker on the browser's WebAssembly
+engine. Their file calls become WOrS's HTTP syscalls, with the current folder
+and your home preopened; stdin, stdout and stderr work with pipes and
+redirects; Ctrl+C, `kill` and Task Manager stop them. Unsupported calls
+(sockets, symlinks, timestamps) return `ENOSYS` and are listed when the program
+exits. How it works, why it still counts as a web app, and the full list of
+calls are in [docs/wasi.md](docs/wasi.md); the demos and their source are in
+[examples/wasi](examples/wasi/README.md).
 
 ## ARMv4T Linux programs
 

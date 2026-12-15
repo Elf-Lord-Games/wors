@@ -287,11 +287,11 @@ async function place(ctx, name, range, root, top) {
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
-    const topDir = `${ROOT}/${dep}`;
+    const topDir = `${ctx.root}/${dep}`;
     const claimed = ctx.claimed.get(topDir) || (await readPkg(topDir))?.version;
     if (claimed && satisfies(claimed, unalias(depRange)?.range || depRange)) continue;
     // Flat like npm 3+: at the top if that spot is free, nested if it's taken.
-    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ROOT, false);
+    await place(ctx, dep, depRange, claimed ? `${dir}/node_modules` : ctx.root, false);
   }
   return { name, version: v.version, dir, pkg, fresh: true };
 }
@@ -392,7 +392,7 @@ export async function install(specs, { log = () => {} } = {}) {
   if (typeof specs === 'string') specs = [specs];
   if (!specs.length) throw fail(400, 'usage: npm install <package>[@version] ...');
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: new Map(), claimed: new Map(), added: [], log };
+  const ctx = { registry: await registry(), packuments: new Map(), claimed: new Map(), added: [], log, root: ROOT };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
@@ -406,6 +406,30 @@ export async function install(specs, { log = () => {} } = {}) {
   await writeWorld(world);
   const secs = ((performance.now() - t0) / 1000).toFixed(1);
   log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? '' : 's'} in ${secs}s` : `up to date in ${secs}s`);
+  return { added: ctx.added, packages };
+}
+
+/**
+ * npm install, in a project: every dependency (and devDependency, unless dev is
+ * false) in <dir>/package.json, into <dir>/node_modules, as npm does. Nothing goes
+ * on the desktop and the world file isn't touched: the project owns these.
+ * Optional dependencies are skipped (they're mostly native binaries, which WOrS
+ * can't run), and so are install scripts, as everywhere in WOrS.
+ */
+export async function installProject(dir, { log = () => {}, dev = true } = {}) {
+  const pkg = await readPkg(dir);
+  if (!pkg) throw fail(404, `no package.json in ${dir}. Name a package to install it for everyone: npm install <pkg>`);
+  const t0 = performance.now();
+  const root = `${dir}/node_modules`;
+  const ctx = { registry: await registry(), packuments: new Map(), claimed: new Map(), added: [], log, root };
+  const wanted = { ...(pkg.dependencies || {}), ...(dev ? pkg.devDependencies || {} : {}) };
+  const packages = [];
+  for (const [name, range] of Object.entries(wanted)) {
+    const placed = await place(ctx, name, range, root, true);
+    packages.push({ name, version: placed.version, dir: placed.dir, fresh: placed.fresh });
+  }
+  const secs = ((performance.now() - t0) / 1000).toFixed(1);
+  log(ctx.added.length ? `added ${ctx.added.length} package${ctx.added.length === 1 ? '' : 's'} to ${root} in ${secs}s` : `up to date in ${secs}s`);
   return { added: ctx.added, packages };
 }
 
@@ -561,5 +585,5 @@ export async function importMap() {
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
 
-export const npm = { install, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+export const npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 export default npm;
