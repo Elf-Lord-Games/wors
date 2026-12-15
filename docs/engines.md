@@ -20,7 +20,7 @@ The engines are Chromium (the baseline), WPE WebKit (through cog), Servo and Lad
   1. It signs in through the OAuth page and waits for the desktop.
   2. It opens Terminal with Alt+T and runs `echo <token> > /home/user/probe.txt`.
   3. It reloads the page and checks that `cat` shows the token in a new Terminal.
-  4. The runner kills the engine and starts it again on the same profile, a reboot as far as the browser can tell, and the test runs `cat` once more. WOrS must not ask to sign in again.
+  4. The runner stops the engine and starts it again on the same profile, a reboot as far as the browser can tell, and the test runs `cat` once more. WOrS must not ask to sign in again. It stops the engine the way quitting it would: SIGTERM to the browser process alone, then up to 15 s for it to exit. Signalling every process at once instead loses Chromium's localStorage written in the last few seconds, because its storage is killed before it saves.
 - **[`serve.mjs`](../tests/engines/serve.mjs)** serves the checkout and adds `drive.js` to WOrS's own `index.html` and `os/oauth.html` while a test runs. Every other file is served unchanged. Each step is reported to the server, so a run that hangs still says how far it got. A heartbeat every 5 s says what the screen shows.
 - **[`run.mjs`](../tests/engines/run.mjs)** runs each engine headless, with a fresh profile and its own port. When the desktop and a Terminal are up, it samples the engine's processes, threads and memory. Results go to `.cache/engines/results.json` and a table.
 
