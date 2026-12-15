@@ -7,6 +7,7 @@ Hosts today:
 | Host | Where | Implements |
 | --- | --- | --- |
 | [`boot/host/wors-host.py`](../boot/host/wors-host.py) | Bare metal: the bootable image, Debian live underneath | everything below |
+| [`boot/stage2/host/wors-host.js`](../boot/stage2/host/wors-host.js) | The experimental stage-2 image ([stage2.md](stage2.md)), JavaScript on QuickJS-ng | everything below, in test mode; on the image, `info`, power and `rollback`, with `update`, `storage` and `network` reported as unavailable |
 | [`desktop/server.js`](../desktop/server.js) | The Electron app | `info`, `poweroff`, `reboot`, `update`, `rollback` |
 | none | WOrS Lite in a browser tab | nothing: `_host/info` doesn't answer, and WOrS knows it's in a tab |
 

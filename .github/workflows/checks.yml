@@ -24,10 +24,11 @@ jobs:
 
       - name: Python and shell syntax
         run: |
-          python3 -m py_compile boot/host/wors-host.py boot/host/test_wors_host.py boot/test-boot.py
-          for f in boot/build.sh boot/host/wors-session boot/host/wors-diag; do
+          python3 -m py_compile boot/host/wors-host.py boot/host/test_wors_host.py boot/test-boot.py boot/stage2/test-boot.py
+          for f in boot/build.sh boot/host/wors-session boot/host/wors-diag boot/stage2/host/build.sh; do
             [ -f "$f" ] && sh -n "$f"
           done
+          bash -n boot/stage2/build.sh
 
       - name: wors-host unit tests (nmcli, lsblk and sfdisk faked)
         run: python3 -m unittest discover -s boot/host -p 'test_*.py' -v

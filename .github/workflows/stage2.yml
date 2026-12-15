@@ -1,0 +1,104 @@
+name: Stage-2 image (experimental)
+
+# The image without a Linux distribution: kernel, init, the QuickJS host,
+# cage and Chromium in one initramfs (docs/stage2.md). The Debian ISO
+# (iso.yml) is still the one that ships.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'boot/stage2/**'
+      - 'tests/host-api/**'
+      - 'docs/host-api.md'
+      - '.github/workflows/stage2.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'boot/stage2/**'
+      - 'tests/host-api/**'
+      - '.github/workflows/stage2.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  host:
+    name: QuickJS host passes the host API suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build wors-qjs
+        run: sh boot/stage2/host/build.sh out/stage2/build
+      - name: Host API conformance (stage-2 host in test mode)
+        run: |
+          WORS_HOST_FAKE=1 WORS_PORT=8090 WORS_ROOT="$PWD" WORS_STATE="$RUNNER_TEMP/wors-state" \
+            out/stage2/build/wors-qjs boot/stage2/host/wors-host.js &
+          for i in $(seq 50); do
+            curl -sf -H 'X-WOrS-Host: 1' http://127.0.0.1:8090/_host/info >/dev/null && break
+            sleep 0.2
+          done
+          node tests/host-api/run.mjs --base http://127.0.0.1:8090
+
+  image:
+    name: Build and boot the stage-2 image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image (kernel + initramfs, parts from Debian)
+        run: docker run --rm -v "$PWD:/src" -w /src debian:bookworm bash boot/stage2/build.sh
+
+      - name: Fetch the latest Debian ISO from main, to compare against
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow iso.yml --branch main --status success -L 1 --json databaseId -q '.[0].databaseId')
+          if [ -n "$run" ] && gh run download "$run" -R "$GITHUB_REPOSITORY" -n wors-iso -D out/debian; then
+            ls -l out/debian
+          else
+            echo "No Debian ISO to compare with; the stage-2 image is still tested on its own."
+          fi
+
+      - name: Boot it in QEMU, measure, screenshot
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf imagemagick
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          sudo chown -R "$USER" out
+          compare=""
+          [ -f out/debian/wors.iso ] && compare="--compare out/debian/wors.iso"
+          python3 boot/stage2/test-boot.py out/stage2/wors-stage2.img out/stage2/screens $compare
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '## Stage-2 image'
+            echo '```'
+            cat out/stage2/sizes.txt 2>/dev/null
+            echo '```'
+            echo '```json'
+            cat out/stage2/screens/boot-times.json 2>/dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2-boot
+          path: |
+            out/stage2/screens/
+            out/stage2/sizes.txt
+
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: wors-stage2
+          path: out/stage2/wors-stage2.img

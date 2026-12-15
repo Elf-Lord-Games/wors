@@ -72,6 +72,7 @@ Linux stays, but only as the code that talks to hardware; there's no Debian left
 - Rewrite `wors-host` in JavaScript on a native QuickJS build. Then the only native code WOrS ships is QuickJS itself, and the host is written in the same language as the rest of the OS.
 - Drive the display directly (DRM/KMS) instead of through a Wayland compositor, and consider a smaller engine built for this (WPE WebKit) alongside Chromium.
 - Result: an image that's a kernel, one JavaScript runtime and one browser engine.
+- **Prototype:** [`docs/stage2.md`](stage2.md). An experimental image boots in CI to the WOrS desktop, with no Debian userland: the kernel, a 300-line C init, the host in JavaScript on QuickJS-ng, and cage with Chromium. Persistence, Wi-Fi, DHCP and updates aren't there yet.
 
 ### Stage 3: a WOrS kernel on the metal
 
