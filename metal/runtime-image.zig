@@ -7,8 +7,15 @@ const timer = @import("timer.zig");
 const javascript = @import("javascript.zig");
 const events = @import("events.zig");
 const fat = @import("fat.zig");
+const net = @import("net.zig");
+const fwcfg = @import("fwcfg.zig");
+const pool = @import("pool.zig");
 
 const image = @embedFile(".cache/quickjs-native.elf");
+/// The network system's ES modules, packed by metal/pack-js.py.
+const system_modules = @embedFile(".cache/wors-js.bin");
+const system_heap_size = 64 * 1024 * 1024;
+const sysv = javascript.sysv;
 const load_type = 1;
 const executable = 1;
 const ListName = *const fn (*anyopaque, [*]const u8, usize) callconv(javascript.sysv) c_int;
@@ -21,6 +28,7 @@ const FileEntry = extern struct {
         return .{ .cluster = self.cluster, .size = self.size, .directory = self.directory != 0 };
     }
 };
+/// The same layout as `struct wors_runtime_hooks` in wors_runtime.h.
 const Hooks = extern struct {
     allocator: javascript.SysV.Functions,
     heap: *Heap,
@@ -30,12 +38,25 @@ const Hooks = extern struct {
     lookup: *const fn (*boot.Storage, [*]const u8, usize, *FileEntry) callconv(javascript.sysv) c_int,
     read: *const fn (*boot.Storage, *const FileEntry, [*]u8) callconv(javascript.sysv) c_int,
     list: *const fn (*boot.Storage, *const FileEntry, ListName, *anyopaque) callconv(javascript.sysv) c_int,
+    modules: [*]const u8,
+    modules_size: usize,
+    system_allocator: javascript.SysV.Functions,
+    system_heap: *pool.Pool,
+    system_heap_size: usize,
+    monotonic_micros: *const fn () callconv(sysv) u64,
+    log: *const fn ([*]const u8, usize) callconv(sysv) void,
+    config: *const fn ([*]u8, usize) callconv(sysv) usize,
+    net_mac: *const fn (*[6]u8) callconv(sysv) c_int,
+    net_send: *const fn ([*]const u8, usize) callconv(sysv) c_int,
+    net_receive: *const fn ([*]u8, usize) callconv(sysv) usize,
 };
 const Session = opaque {};
 const Api = extern struct {
     open: *const fn ([*:0]const u8, usize, *const javascript.Modules, *?*Session, [*]u8, usize) callconv(javascript.sysv) c_int,
     call: *const fn (*Session, [*:0]const u8, i64, *i32, [*]u8, usize) callconv(javascript.sysv) c_int,
     close: *const fn (*Session) callconv(javascript.sysv) void,
+    start_system: *const fn () callconv(sysv) c_int,
+    step: *const fn () callconv(sysv) i64,
 };
 const Entry = *const fn (*const Hooks) callconv(javascript.sysv) *const Api;
 const sources = [_]javascript.Module{
@@ -45,6 +66,12 @@ const sources = [_]javascript.Module{
 const modules: javascript.Modules = .{ .entries = &sources, .count = sources.len };
 var runtime_clock: clock.Clock = undefined;
 var live: Live = undefined;
+var system_heap: pool.Pool = undefined;
+var system_step: *const fn () callconv(sysv) i64 = undefined;
+var nic: ?net.Device = null;
+var serial_log: *const fn ([]const u8) void = undefined;
+var tsc_start: u64 = 0;
+var tsc_per_100ms: u64 = 1;
 
 const Live = struct {
     api: *const Api,
@@ -164,6 +191,62 @@ fn list(storage: *boot.Storage, file: *const FileEntry, emit: ListName, state: *
     return 0;
 }
 
+fn readTsc() u64 {
+    var low: u32 = undefined;
+    var high: u32 = undefined;
+    asm volatile ("rdtsc"
+        : [low] "={eax}" (low),
+          [high] "={edx}" (high),
+    );
+    return (@as(u64, high) << 32) | low;
+}
+
+/// Time the TSC against ten PIT ticks, for clocks finer than the 10 ms tick.
+fn calibrateClock() void {
+    const first = timer.ticks();
+    while (timer.ticks() == first) timer.idle();
+    const start = timer.ticks();
+    tsc_start = readTsc();
+    while (timer.ticks() -% start < 10) timer.idle();
+    tsc_per_100ms = @max(1, readTsc() - tsc_start);
+}
+
+fn monotonicMicros() callconv(sysv) u64 {
+    const elapsed: u128 = readTsc() -% tsc_start;
+    return @intCast(elapsed * 100_000 / tsc_per_100ms);
+}
+
+fn logText(text: [*]const u8, length: usize) callconv(sysv) void {
+    serial_log(text[0..length]);
+}
+
+fn readConfig(out: [*]u8, capacity: usize) callconv(sysv) usize {
+    return (fwcfg.find("opt/wors/config", out[0..capacity]) catch return 0) orelse 0;
+}
+
+fn netMac(out: *[6]u8) callconv(sysv) c_int {
+    const device = nic orelse return 0;
+    out.* = device.mac;
+    return 1;
+}
+
+fn netSend(frame: [*]const u8, length: usize) callconv(sysv) c_int {
+    if (nic) |*device| {
+        device.send(frame[0..length]) catch return -1;
+        return 0;
+    }
+    return -1;
+}
+
+fn netReceive(out: [*]u8, capacity: usize) callconv(sysv) usize {
+    if (nic) |*device| return device.poll(out[0..capacity]);
+    return 0;
+}
+
+fn pollNetwork() i64 {
+    return system_step();
+}
+
 fn reportFailure(log: *const fn ([]const u8) void, diagnostic: []const u8) error{QuickJsBootstrapFailed} {
     log("WORS_METAL: QuickJS diagnostic: ");
     log(std.mem.sliceTo(diagnostic, 0));
@@ -173,7 +256,13 @@ fn reportFailure(log: *const fn ([]const u8) void, diagnostic: []const u8) error
 
 fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.Storage, fixture: bool, log: *const fn ([]const u8) void) !boot.RuntimeLoop {
     runtime_clock = rtc;
+    serial_log = log;
     const entry = try load(frames, image);
+    calibrateClock();
+    nic = net.Device.start(frames) catch |err| switch (err) {
+        error.NoNetworkDevice => null,
+        else => return err,
+    };
     const hooks: Hooks = .{
         .allocator = javascript.SysV.functions,
         .heap = heap,
@@ -183,6 +272,17 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         .lookup = &lookup,
         .read = &read,
         .list = &list,
+        .modules = system_modules.ptr,
+        .modules_size = system_modules.len,
+        .system_allocator = pool.functions,
+        .system_heap = &system_heap,
+        .system_heap_size = system_heap_size,
+        .monotonic_micros = &monotonicMicros,
+        .log = &logText,
+        .config = &readConfig,
+        .net_mac = &netMac,
+        .net_send = &netSend,
+        .net_receive = &netReceive,
     };
     const source =
         \\import {result} from './calculation.js';
@@ -271,7 +371,13 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         if (result == 1) log("WORS_METAL: QuickJS read WOrS desktop files from the boot disk\r\n");
     }
     live = .{ .api = api, .session = session, .log = log };
-    return .{ .state = &live, .dispatch = &Live.dispatch };
+    // The network system runs in its own QuickJS runtime on the pool heap.
+    if (nic == null) return .{ .state = &live, .dispatch = &Live.dispatch };
+    const arena = try frames.allocator().alignedAlloc(u8, .fromByteUnits(16), system_heap_size);
+    system_heap = .init(frames, arena);
+    if (api.start_system() != 0) return error.JavaScriptSystemFailed;
+    system_step = api.step;
+    return .{ .state = &live, .dispatch = &Live.dispatch, .poll = &pollNetwork };
 }
 
 pub fn main() void {

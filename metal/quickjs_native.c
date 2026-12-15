@@ -3,32 +3,10 @@
 #include <stdlib.h>
 #include <sys/time.h>
 #include <time.h>
-#include "quickjs_embed.h"
-
-struct file_entry {
-    uint32_t cluster;
-    uint32_t size;
-    uint32_t directory;
-};
-
-struct wors_runtime_hooks {
-    JSMallocFunctions allocator;
-    void *heap;
-    uint64_t (*utc_millis)(void);
-    uint64_t (*monotonic_millis)(void);
-    void *storage;
-    int (*lookup)(void *, const char *, size_t, struct file_entry *);
-    int (*read)(void *, const struct file_entry *, uint8_t *);
-    int (*list)(void *, const struct file_entry *, int (*)(void *, const char *, size_t), void *);
-};
-
-struct wors_runtime_api {
-    int (*open)(const char *, size_t, const struct wors_modules *, struct wors_session **, char *, size_t);
-    int (*call)(struct wors_session *, const char *, int64_t, int32_t *, char *, size_t);
-    void (*close)(struct wors_session *);
-};
+#include "wors_runtime.h"
 
 static struct wors_runtime_hooks host;
+const struct wors_runtime_hooks *wors_host = &host;
 static int platform_errno;
 
 /* Resolve dot segments within the FAT volume's root. The volume has no symlinks. */
@@ -204,7 +182,8 @@ static int open_session(const char *source, size_t length,
 
 const struct wors_runtime_api *wors_quickjs_entry(const struct wors_runtime_hooks *hooks)
 {
-    static const struct wors_runtime_api api = {open_session, wors_quickjs_call, wors_quickjs_close};
+    static const struct wors_runtime_api api = {open_session, wors_quickjs_call, wors_quickjs_close,
+                                                wors_system_start, wors_system_step};
     host = *hooks;
     return &api;
 }
@@ -241,4 +220,15 @@ struct tm *localtime_r(const time_t *restrict timestamp, struct tm *restrict res
     return gmtime_r(timestamp, result);
 }
 
-_Noreturn void abort(void) { __builtin_trap(); }
+_Noreturn void abort(void)
+{
+    /* Say where from before trapping: the kernel halts on the invalid opcode. */
+    static const char digits[] = "0123456789abcdef";
+    char line[] = "WORS_METAL: boot failed: 500 abort() called from 0x0000000000000000\r\n";
+    uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+    for (int i = 0; i < 16; ++i)
+        line[sizeof line - 4 - i] = digits[(caller >> (4 * i)) & 15];
+    if (host.log)
+        host.log(line, sizeof line - 1);
+    __builtin_trap();
+}

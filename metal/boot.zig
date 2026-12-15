@@ -21,6 +21,9 @@ var frames: memory.Frames = .{};
 pub const RuntimeLoop = struct {
     state: *anyopaque,
     dispatch: *const fn (*anyopaque, events.Event) anyerror!void,
+    /// One turn of the network system's loop. Returns the milliseconds until
+    /// it next has work, 0 to be called again at once, or -1 for nothing.
+    poll: ?*const fn () i64 = null,
 };
 const Runtime = *const fn (*memory.Frames, *heap.Heap, clock.Clock, ?*Storage, bool, *const fn ([]const u8) void) anyerror!RuntimeLoop;
 var runtime: ?Runtime = null;
@@ -189,7 +192,9 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     var pending: events.Queue = .{};
     var last_tick = timer.ticks();
     while (true) {
-        timer.idle();
+        // Sleep until the next interrupt unless the network has work now.
+        const delay = if (runtime_loop) |active| if (active.poll) |poll| poll() else -1 else -1;
+        if (delay != 0) timer.idle();
         if (runtime_loop != null) {
             const tick = timer.ticks();
             if (tick != last_tick) {

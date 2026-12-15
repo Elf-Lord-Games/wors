@@ -23,7 +23,7 @@ objects=()
     printf '%s\n' 'int main(void) { return 0; }' |
         zig cc "${base_flags[@]}" -static -x c - -o "$out/seed"
 
-    sources=(metal/quickjs_native.c metal/quickjs_embed.c "$quickjs/quickjs.c"
+    sources=(metal/quickjs_native.c metal/quickjs_system.c metal/quickjs_embed.c "$quickjs/quickjs.c"
              "$quickjs/dtoa.c" "$quickjs/libregexp.c" "$quickjs/libunicode.c")
     for file in "${sources[@]}"; do
         object="$out/$(basename "${file%.c}").o"
@@ -57,6 +57,8 @@ objects=()
         -o metal/.cache/quickjs-native.elf
 )
 
+# The kernel embeds its JavaScript system: the event loop and the network stack.
+python3 metal/pack-js.py metal/.cache/wors-js.bin metal/system metal/net
 zig build-exe metal/runtime-image.zig -target x86_64-uefi -O ReleaseSafe -femit-bin=.cache/metal/runtime.efi
 cp "$quickjs/LICENSE" "$out/QuickJS-NG-LICENSE.txt"
 cp "$musl/COPYRIGHT" "$out/musl-COPYRIGHT.txt"
