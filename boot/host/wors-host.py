@@ -230,17 +230,39 @@ def read_mounts(path="/proc/mounts"):
 
 
 def block_devices():
-    """Every block device lsblk knows about, flattened, keyed by path."""
+    """Every block device lsblk knows about, flattened, keyed by path.
+
+    Each one gets "_disks": the top-level disks it sits on. A device-mapper or
+    RAID volume appears under every disk it spans, so it lists all of them.
+    """
     out = run_ok(["lsblk", "-J", "-b", "-o",
-                  "NAME,PATH,PKNAME,TYPE,SIZE,RM,RO,MODEL,TRAN,LABEL,FSTYPE,MOUNTPOINT,LOG-SEC"])
+                  "NAME,PATH,PKNAME,TYPE,SIZE,RM,RO,MODEL,TRAN,LABEL,FSTYPE,MOUNTPOINT,MOUNTPOINTS,LOG-SEC"])
     devices = {}
 
-    def walk(nodes):
+    def walk(nodes, top):
         for d in nodes or []:
-            devices[d["path"]] = d
-            walk(d.get("children"))
-    walk(json.loads(out).get("blockdevices"))
+            d = devices.setdefault(d["path"], d)
+            disk = top or d["path"]
+            d.setdefault("_disks", set()).add(disk)
+            walk(d.get("children"), disk)
+    walk(json.loads(out).get("blockdevices"), None)
     return devices
+
+
+def active_swaps(path="/proc/swaps"):
+    try:
+        with open(path) as f:
+            return {line.split()[0] for line in f.readlines()[1:] if line.strip()}
+    except OSError:
+        return set()
+
+
+def busy(d, swaps):
+    """Mounted (anywhere), active swap, or a volume built on top (LUKS, LVM, RAID): hands off."""
+    points = [d.get("mountpoint"), *(d.get("mountpoints") or [])]
+    if any(points) or d["path"] in swaps:
+        return True
+    return d.get("type") in ("crypt", "lvm", "dm", "md", "mpath") or str(d.get("type", "")).startswith("raid")
 
 
 def flag(v):
@@ -250,9 +272,8 @@ def flag(v):
 def disk_of(devices, path):
     """The whole disk a partition (or disk) belongs to."""
     d = devices.get(path)
-    while d and d.get("type") == "part" and d.get("pkname"):
-        d = devices.get("/dev/" + d["pkname"])
-    return d
+    tops = sorted(d.get("_disks") or ()) if d else ()
+    return devices.get(tops[0]) if len(tops) == 1 else d
 
 
 def describe(d):
@@ -316,14 +337,15 @@ def storage_status():
         if fs_ and fs_[2] >= MIN_FREE:
             status["options"].append({**describe(medium), "mode": "free-space", "free": fs_[2], "erases": False})
     medium_path = medium["path"] if medium else None
+    swaps = active_swaps()
     for d in devices.values():
         if d.get("type") != "disk" or d["path"] == medium_path or flag(d.get("ro")):
             continue
         if re.match(r"^(loop|zram|ram|sr|fd)", d.get("name", "")) or int(d.get("size") or 0) < MIN_DISK:
             continue
-        family = [x for x in devices.values() if x is d or disk_of(devices, x["path"]) is d]
-        if any(x.get("mountpoint") for x in family):
-            continue  # something on it is in use
+        # Anything anywhere on it in use, at any depth, and it isn't offered.
+        if any(busy(x, swaps) for x in devices.values() if d["path"] in x.get("_disks", ())):
+            continue
         status["options"].append({**describe(d), "mode": "erase-disk", "erases": True})
     return status
 

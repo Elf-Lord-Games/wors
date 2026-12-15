@@ -48,11 +48,13 @@ class FakeTools:
 class HostTestCase(unittest.TestCase):
     def setUp(self):
         self.tools = FakeTools()
-        self._saved = {k: getattr(host, k) for k in ("run", "read_mounts", "wait_for")}
+        self._saved = {k: getattr(host, k) for k in ("run", "read_mounts", "wait_for", "active_swaps")}
         host.run = self.tools
         host.wait_for = lambda path, seconds=10: None
         self.mounts = []
         host.read_mounts = lambda path="/proc/mounts": list(self.mounts)
+        self.swaps = set()
+        host.active_swaps = lambda path="/proc/swaps": set(self.swaps)
 
     def tearDown(self):
         for k, v in self._saved.items():
@@ -342,6 +344,49 @@ class StorageTests(HostTestCase):
         for tool in ("mkfs.ext4", "wipefs", "partx"):
             self.assertEqual(self.tools.ran(tool), [])
         self.assertEqual([c for c in self.tools.calls if c[0][:2] != ["sfdisk", "--json"] and c[0][0] != "lsblk"], [])
+
+    # Volumes built on a disk sit below its partitions in lsblk's tree, and
+    # they're what carries the mountpoint. Any of them in use: hands off.
+    def offered(self, *devices):
+        self.devices = [STICK, *devices]
+        return [o["device"] for o in host.storage_status()["options"] if o["mode"] == "erase-disk"]
+
+    def test_luks_volume_mounted_is_not_offered(self):
+        crypt = {**part("luks-1234", None, 64 * GiB, fstype="ext4", mountpoint="/home"), "type": "crypt", "path": "/dev/mapper/luks-1234"}
+        luks = {**part("sda2", "sda", 64 * GiB, fstype="crypto_LUKS"), "children": [crypt]}
+        laptop = disk("sda", 128 * GiB, [part("sda1", "sda", 2 ** 30, fstype="vfat"), luks])
+        self.assertEqual(self.offered(laptop), [])
+
+    def test_lvm_root_mounted_is_not_offered(self):
+        root = {**part("vg-root", None, 100 * GiB, fstype="ext4"), "type": "lvm", "path": "/dev/mapper/vg-root",
+                "mountpoint": None, "mountpoints": ["/"]}
+        pv = {**part("nvme0n1p2", "nvme0n1", 100 * GiB, fstype="LVM2_member"), "children": [root]}
+        self.assertEqual(self.offered(disk("nvme0n1", 128 * GiB, [pv])), [])
+
+    def test_raid_spanning_two_disks_keeps_both(self):
+        md = {**part("md127", None, 500 * GiB, fstype="ext4", mountpoint="/srv"), "type": "raid1", "path": "/dev/md127"}
+        a = disk("sdc", 500 * GiB, [{**part("sdc1", "sdc", 500 * GiB, fstype="linux_raid_member"), "children": [md]}])
+        b = disk("sdd", 500 * GiB, [{**part("sdd1", "sdd", 500 * GiB, fstype="linux_raid_member"), "children": [json.loads(json.dumps(md))]}])
+        self.assertEqual(self.offered(a, b, INTERNAL), ["/dev/sda"])
+
+    def test_active_swap_is_not_offered(self):
+        swap = disk("sde", 8 * GiB, [part("sde1", "sde", 8 * GiB, fstype="swap")])
+        self.swaps = {"/dev/sde1"}
+        self.assertEqual(self.offered(swap), [])
+        self.swaps = set()
+        self.assertEqual(self.offered({**swap, "children": [part("sde1", "sde", 8 * GiB, fstype="swap", mountpoint="[SWAP]")]}), [])
+
+    def test_an_unmounted_volume_on_top_still_counts(self):
+        idle = {**part("vg-data", None, 10 * GiB, fstype="ext4"), "type": "lvm", "path": "/dev/mapper/vg-data"}
+        self.assertEqual(self.offered(disk("sdf", 16 * GiB, [{**part("sdf1", "sdf", 16 * GiB), "children": [idle]}])), [])
+
+    def test_erasing_a_busy_disk_is_refused(self):
+        root = {**part("vg-root", None, 100 * GiB, fstype="ext4", mountpoint="/"), "type": "lvm", "path": "/dev/mapper/vg-root"}
+        self.devices = [STICK, disk("sda", 128 * GiB, [{**part("sda1", "sda", 100 * GiB), "children": [root]}])]
+        with self.assertRaises(host.HostError) as e:
+            host.enable_persistence("erase-disk", "/dev/sda", "/dev/sda")
+        self.assertEqual(e.exception.status, 404)
+        self.assertEqual(self.tools.ran("wipefs"), [])
 
     def test_already_persistent_is_409(self):
         self.mounts.append(("/dev/sdb3", "/run/live/persistence/sdb3"))
