@@ -15,7 +15,8 @@ the Debian ISO, on the same machine, for comparison.
   /_host/info, which WOrS does once its shell has started.
 
 Then it signs in with the keyboard, as boot/test-boot.py does, and takes
-<outdir>/<name>-signed-in.png: the desktop. Writes <outdir>/<name>-desktop.png
+<outdir>/<name>-signed-in.png: the desktop. On the stage-2 image it then
+powers off from WOrS's Terminal (curl to /_host/poweroff), and QEMU must exit. Writes <outdir>/<name>-desktop.png
 (the settled screen: WOrS's sign-in), a few frames along the way, the serial
 logs, and <outdir>/boot-times.json. Fails if the stage-2 image doesn't show a
 settled, bright screen, or wors-host never saw WOrS ask for /_host/info.
@@ -38,6 +39,13 @@ kvm = os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
 print("KVM:", kvm, flush=True)
 LIMIT = 150 if kvm else 420       # seconds to watch a boot for
 STABLE = 25                        # a screen this long unchanged counts as settled
+
+
+# Keys for QEMU's send-key, for the characters that aren't plain letters or digits (as in boot/test-boot.py).
+KEYS = {
+    ":": ["shift", "semicolon"], " ": ["spc"], ".": ["dot"], "/": ["slash"], "-": ["minus"], "_": ["shift", "minus"],
+    "{": ["shift", "bracket_left"], "}": ["shift", "bracket_right"], "'": ["apostrophe"],
+}
 
 
 def ovmf():
@@ -149,6 +157,15 @@ class Machine:
         self.qmp("send-key", keys=[{"type": "qcode", "data": k} for k in keys])
         time.sleep(0.1)
 
+    def type_text(self, text):
+        for ch in text:
+            if ch in KEYS:
+                self.press(*KEYS[ch])
+            elif ch.isupper():
+                self.press("shift", ch.lower())
+            else:
+                self.press(ch)
+
     def quit(self):
         self.qmp("quit")
         self.qemu.wait(timeout=30)
@@ -161,7 +178,7 @@ def png(ppm, dest):
         shutil.copyfile(ppm, dest[:-4] + ".ppm")
 
 
-def watch(name, drive_args, marker=None):
+def watch(name, drive_args, marker=None, poweroff=False):
     """Boots, takes a frame a second, and returns the boot times."""
     m = Machine(name, drive_args)
     frames = []  # (seconds, sample)
@@ -225,7 +242,23 @@ def watch(name, drive_args, marker=None):
     png(tmp, os.path.join(outdir, f"{name}-signed-in.png"))
     os.remove(tmp)
     result["sign_in_changed_screen"] = round(differs(signed_in, final), 3)
-    m.quit()
+    if poweroff:
+        # Power off from WOrS: a Terminal (Alt+T) asks the host, the host asks init, and QEMU exits.
+        m.press("alt", "t")
+        time.sleep(10 * slow)
+        m.type_text("curl -H X-WOrS-Host:1 -d {} /_host/poweroff")
+        m.press("ret")
+        asked = time.time()
+        try:
+            m.qemu.wait(timeout=60 * slow)
+            result["poweroff_s"] = round(time.time() - asked, 1)
+        except subprocess.TimeoutExpired:
+            result["poweroff_s"] = None
+            m.screendump(tmp)
+            png(tmp, os.path.join(outdir, f"{name}-no-poweroff.png"))
+            m.quit()
+    else:
+        m.quit()
     print(name, json.dumps(result), flush=True)
     return result
 
@@ -234,7 +267,7 @@ results = {"kvm": kvm}
 size = os.path.getsize(image)
 results["stage2"] = {"image": os.path.basename(image), "bytes": size,
                      **watch("stage2", [*ovmf(), "-drive", f"file={image},format=raw,if=virtio,snapshot=on"],
-                             marker=r"WOrS asked for /_host/info")}
+                             marker=r"WOrS asked for /_host/info", poweroff=True)}
 if compare:
     results["debian"] = {"image": os.path.basename(compare), "bytes": os.path.getsize(compare),
                          **watch("debian", ["-cdrom", compare, "-boot", "d"])}
@@ -249,6 +282,8 @@ if s2["host_info_s"] is None:
     raise SystemExit("FAIL: WOrS never asked the stage-2 host for /_host/info")
 if s2["screen_settled_s"] is None:
     raise SystemExit("FAIL: the stage-2 screen never settled on something bright (see stage2-desktop.png)")
+if s2.get("poweroff_s") is None:
+    raise SystemExit("FAIL: POST /_host/poweroff from WOrS's Terminal didn't power the stage-2 image off")
 if s2["sign_in_changed_screen"] < 0.05:
     raise SystemExit("FAIL: signing in with the keyboard didn't change the screen (see stage2-signed-in.png): is input working?")
 print("done")
