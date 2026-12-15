@@ -531,16 +531,23 @@ async function seed(m) {
 }
 
 async function copyFromServer(m, onlyMissing = false) {
-  for (const [p, src] of COPIED_FILES) {
-    if (onlyMissing && (await idbGet('files', fkey(m, p)))) continue;
+  // Fetch them all at once (some are megabytes), then write them one at a time.
+  const wanted = [];
+  for (const [p, src] of COPIED_FILES) if (!onlyMissing || !(await idbGet('files', fkey(m, p)))) wanted.push([p, src]);
+  const fetched = await Promise.all(wanted.map(async ([p, src]) => {
     try {
       const r = await fetch(new URL(src, self.registration.scope), { cache: 'no-cache' });
       if (!r.ok) throw new Error(r.status);
-      const blob = await r.blob();
+      return [p, src, await r.blob()];
+    } catch (e) { return [p, src, null, e]; }
+  }));
+  for (const [p, src, blob, e] of fetched) {
+    try {
+      if (!blob) throw e;
       await mkdirp(m, parentOf(p));
       await writeNode(m, p, { type: 'file', data: blob, mime: '', size: blob.size, mtime: Date.now() });
-    } catch (e) {
-      klog(`could not copy ${src} -> ${p}: ${e.message}`);
+    } catch (err) {
+      klog(`could not copy ${src} -> ${p}: ${err.message}`);
     }
   }
 }

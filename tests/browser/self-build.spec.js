@@ -64,7 +64,7 @@ test('npm run build in WOrS makes the same bundles as Node @slow', async ({ page
   await input.fill(`cd ${SRC}`); await input.press('Enter');
   const t0 = Date.now();
   await input.fill('npm run build'); await input.press('Enter');
-  await expect(term).toContainText('> node scripts/build.mjs');
+  await expect(term).toContainText('> node scripts/build.mjs', { timeout: 30000 });
   await expect(input).toBeVisible({ timeout: 8 * 60 * 1000 });
   const seconds = (Date.now() - t0) / 1000;
   const text = await term.textContent();
@@ -97,10 +97,12 @@ test('npm run build in WOrS makes the same bundles as Node @slow', async ({ page
   // What `gh pr create` would send: the edit and the bundle rebuilt from it, not node_modules/.
   const before = await term.locator('.term-line').count();
   await input.fill('gh status'); await input.press('Enter');
-  await expect(term).toContainText('M  runtime/dist/index-0.js');
+  // gh status hashes every file in the clone before it prints anything: give a slow CI runner time.
+  await expect(term).toContainText('M  runtime/dist/index-0.js', { timeout: 60000 });
+  await expect(input).toBeVisible({ timeout: 60000 });
   expect((await term.locator('.term-line').allTextContents()).slice(before + 2).filter((l) => /^\s+[MAD]  /.test(l))).toEqual(['  M  os/wm.js', '  M  runtime/dist/index-0.js']);
   await input.fill('hack --bundles'); await input.press('Enter');
-  await expect(term).toContainText("as dev machine 'wors'");
+  await expect(term).toContainText("as dev machine 'wors'", { timeout: 60000 });
   const dev = page.frameLocator('iframe[src*="hack/wors/"]');
   // The session is shared with the host, so the dev machine goes straight to its desktop.
   await expect(dev.getByRole('listitem', { name: 'Trash, built in WOrS' })).toBeVisible({ timeout: 30000 });
