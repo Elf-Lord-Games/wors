@@ -125,6 +125,10 @@ test('Slides exports a .pptx, imports it again, and presents', async ({ page }) 
   await page.keyboard.press('Escape');
   await expect(slides.locator('#show')).toBeHidden();
 
+  // Close this window first: a second, maximized Slides window behind it can
+  // leave the new window's title bar covered, which made this test flaky on CI.
+  await page.locator('.wors-window[data-app="slides"] .wors-win-close').click();
+  await expect(page.locator('.wors-window[data-app="slides"]')).toHaveCount(0);
   const imported = await launch(page, 'slides', { path: '/home/user/Documents/Launch.pptx' });
   await expect(status(imported)).toContainText('Imported /home/user/Documents/Launch.pptx: 2 slides', { timeout: 60000 });
   await expect(imported.locator('.thumb')).toHaveCount(2);
