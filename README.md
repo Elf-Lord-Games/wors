@@ -26,6 +26,8 @@ engine. A small host adapter supplies the browser's DOM, IndexedDB, network,
 events, and timers. Embedded websites and user-installed web apps still use
 the outer browser's engine.
 
+Terminal runs **WASI programs** (`.wasm` command-line tools) on the browser's
+own WebAssembly engine, with their file calls going through WOrS's HTTP syscalls.
 There is also an **ARMv4T Linux executable runner**. Its ARM/Thumb interpreter
 is JavaScript running inside QuickJS. Yes: ARM machine code → JavaScript →
 QuickJS → WebAssembly → the browser.
@@ -78,10 +80,10 @@ Installed apps are ordinary web pages served from your origin, so, like anything
 
 ## What's in the box
 
-- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
+- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code wasm node npm`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
 - **Files**: places sidebar, thumbnails, Open with, Trash (with restore), zip and unzip, upload or drag and drop, download, and install apps.
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
-- **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `hack` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
+- **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `npm install` and `npm run build` (esbuild-wasm, byte-identical to the Node build), `hack --bundles` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
 - **Photos** and **Media Player**: view images (zoom, rotate, set as wallpaper) and play audio and video, with seeking, served out of the filesystem by the kernel with real `206 Partial Content` responses.
 - **App Store**: see above. Every card says whether it **installs on your device** or **opens a website**.
 - **Calendar**: month and agenda views, repeating events, and your contacts' birthdays. Events live in `~/Calendar/calendar.ics`, which is plain iCalendar, so any other calendar can read it (and Calendar opens any `.ics` you give it).
@@ -263,7 +265,7 @@ npm run serve
 ```
 
 Then open `http://127.0.0.1:8000`. `npm run test:browser` exercises boot, OAuth,
-the desktop, ARM executables, pipes, redirects, cancellation, Files, Notepad, and the Assistant (in ELIZA mode, and against fake Claude, Pollinations and Gemini APIs, so no key or network is needed).
+the desktop, ARM executables, WASI programs, building WOrS inside WOrS, pipes, redirects, cancellation, Files, Notepad, and the Assistant (in ELIZA mode, and against fake Claude, Pollinations and Gemini APIs, so no key or network is needed).
 On Windows it uses installed Edge; elsewhere run `npx playwright install chromium`
 first. Nothing is downloaded by WOrS at runtime. The engine's WASM bytes are
 bundled locally, so GitHub Pages and the bootable image both work.
@@ -275,6 +277,26 @@ stays in the HTML for editing. Rebuild after changing app, kernel, or runtime co
 The build fingerprints the inner kernel in `sw.js` so service-worker updates
 also notice changes to the inner kernel. Third-party licenses are recorded in
 [`runtime/THIRD_PARTY_NOTICES.md`](runtime/THIRD_PARTY_NOTICES.md).
+
+## WASI programs
+
+```sh
+wasi-hello one "two words"
+cat WASI-demos.md | wasi-wc
+wasi-cp -u WASI-demos.md LOUD.md
+qjs -e "console.log(6 * 7)"      # QuickJS-ng's own WASI build, unmodified
+wasm ./program.wasm args...      # any wasm32-wasip1 program; ./program.wasm works too
+```
+
+Programs built for WASI preview 1 (Clang with wasi-libc, Rust's
+`wasm32-wasip1`, Go, Zig) run in a Web Worker on the browser's WebAssembly
+engine. Their file calls become WOrS's HTTP syscalls, with the current folder
+and your home preopened; stdin, stdout and stderr work with pipes and
+redirects; Ctrl+C, `kill` and Task Manager stop them. Unsupported calls
+(sockets, symlinks, timestamps) return `ENOSYS` and are listed when the program
+exits. How it works, why it still counts as a web app, and the full list of
+calls are in [docs/wasi.md](docs/wasi.md); the demos and their source are in
+[examples/wasi](examples/wasi/README.md).
 
 ## ARMv4T Linux programs
 
