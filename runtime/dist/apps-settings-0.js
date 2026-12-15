@@ -1728,13 +1728,10 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $("textSize").append(o);
 }
-var saveA11y = () => {
-  const a = { scale: +$("textSize").value, contrast: $("contrast").checked, motion: $("motion").checked };
-  return editUserCss((css) => setA11y(css, a));
-};
-$("textSize").onchange = saveA11y;
-$("contrast").onchange = saveA11y;
-$("motion").onchange = saveA11y;
+var saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
+$("textSize").onchange = () => saveA11y("scale", +$("textSize").value);
+$("contrast").onchange = () => saveA11y("contrast", $("contrast").checked);
+$("motion").onchange = () => saveA11y("motion", $("motion").checked);
 async function loadLook() {
   const before = edits;
   const css = await userCssQueue.then(() => fs.read("/etc/user.css").catch(() => ""));

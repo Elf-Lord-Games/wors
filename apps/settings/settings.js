@@ -293,13 +293,12 @@ for (const [v, label] of TEXT_SIZES) {
   o.textContent = `${label} (${Math.round(v * 100)}%)`;
   $('textSize').append(o);
 }
-const saveA11y = () => {
-  const a = { scale: +$('textSize').value, contrast: $('contrast').checked, motion: $('motion').checked }; // as chosen, now
-  return editUserCss((css) => setA11y(css, a));
-};
-$('textSize').onchange = saveA11y;
-$('contrast').onchange = saveA11y;
-$('motion').onchange = saveA11y;
+// Each control changes only its own setting, on top of what user.css says:
+// the other controls may not show the saved values yet while the page loads.
+const saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
+$('textSize').onchange = () => saveA11y('scale', +$('textSize').value);
+$('contrast').onchange = () => saveA11y('contrast', $('contrast').checked);
+$('motion').onchange = () => saveA11y('motion', $('motion').checked);
 
 async function loadLook() {
   // Read after any edit still queued, and give up if another starts meanwhile:
