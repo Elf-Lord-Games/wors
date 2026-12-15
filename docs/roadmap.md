@@ -20,8 +20,8 @@ An operating system does two jobs. It gives programs a platform (processes, file
 | Filesystem | Persistent, in IndexedDB, over WebDAV, with permissions on system paths, trash and backup | Real |
 | Installing software | App Store, apps that install onto the device, `.wapp` files, npm as the package manager | Real |
 | Updating itself | From GitHub releases, with rollback on bare metal | Real |
-| Running other programs | Web apps natively; 32-bit ARM Linux programs in an interpreter | Real but narrow |
-| Developing itself | `gh repo clone`, Code, `hack` boots an edited copy, `gh pr create` ([self-hosting.md](self-hosting.md)) | Partial: no build step inside WOrS |
+| Running other programs | Web apps natively; WASI programs on the browser's WebAssembly engine ([wasi.md](wasi.md)); 32-bit ARM Linux programs in an interpreter | Real but narrow |
+| Developing itself | `gh repo clone`, Code, `npm run build` with esbuild-wasm, `hack` boots an edited copy, `gh pr create` ([self-hosting.md](self-hosting.md)) | Real |
 | CPU scheduling | The browser's. The CSS "scheduler" can suspend a process and set priority, but doesn't allot CPU time | Borrowed |
 | Memory management | The browser's, and Linux's under it | Borrowed |
 | Hardware drivers | Linux's, through Chromium | Borrowed |
@@ -48,7 +48,6 @@ An operating system does two jobs. It gives programs a platform (processes, file
 ### Platform
 
 - **One user.** No accounts, no per-user home folders, no switching users.
-- **No build inside WOrS.** esbuild doesn't run in WOrS yet, so a change made inside WOrS needs someone outside it to run `npm run build`.
 - **The Browser can't load every site in WOrS Lite.** Sites that refuse to be framed can't be shown in a browser tab. The desktop app and bare metal don't have this problem. This is Lite's limit, not WOrS's.
 - **Missing everyday apps:** email, and printing from any app.
 
@@ -105,7 +104,7 @@ Limits to plan around:
 - **Speed.** Roughly 1.2 to 2 times slower than native code. A browser engine compiled to WebAssembly would have to run JavaScript without a JIT, a trade WOrS already makes with QuickJS.
 - **Memory.** 32-bit WebAssembly can address 4 GB per program. 64-bit memory exists but not every runtime supports it.
 
-First steps: a WASI runner in the Terminal (`wasm ./program.wasm`, alongside the ARM runner) and `esbuild-wasm` for building WOrS inside WOrS.
+First steps, done: a WASI runner in the Terminal (`wasm ./program.wasm`, alongside the ARM runner; see [wasi.md](wasi.md)) and `esbuild-wasm` for building WOrS inside WOrS (`npm run build`; see [self-hosting.md](self-hosting.md#4-building-npm-run-build)).
 
 ## How we work through it
 

@@ -210,7 +210,7 @@ test('npm install, import, npx and uninstall from the Terminal', async ({ page, 
   await expect(out).toContainText('npm: 422 Unprocessable Content: tampered@1.0.0: integrity check failed');
   expect(await fsText('/fs/node_modules/tampered/package.json')).toBe('404');
   await run('npm run build');
-  await expect(out).toContainText('npm: 501 Not Implemented');
+  await expect(out).toContainText('npm: 404 Not Found: npm run: no package.json here or above');
 
   // npx launches it; the app imports its dependency through the import map.
   await run('npx wors-dice');
