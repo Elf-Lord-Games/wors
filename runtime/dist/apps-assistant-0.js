@@ -219,10 +219,10 @@ async function place(ctx, name, range, root, top) {
   if (alias) range = alias.range;
   const doc = await packument(ctx, alias ? alias.name : name);
   const v = pickVersion(doc, range);
-  const existing = await readPkg(dir);
-  if (existing && (existing.version === v.version || !top && satisfies(existing.version, range))) {
-    ctx.claimed.set(dir, existing.version);
-    return { name, version: existing.version, dir, pkg: existing, fresh: false };
+  const existing2 = await readPkg(dir);
+  if (existing2 && (existing2.version === v.version || !top && satisfies(existing2.version, range))) {
+    ctx.claimed.set(dir, existing2.version);
+    return { name, version: existing2.version, dir, pkg: existing2, fresh: false };
   }
   ctx.claimed.set(dir, v.version);
   const dist = v.dist || {};
@@ -231,7 +231,7 @@ async function place(ctx, name, range, root, top) {
   const tgz = await (await get(dist.tarball, `${name}@${v.version}`)).blob();
   const checked = await verify(tgz, dist, `${name}@${v.version}`);
   const files2 = await untgz(tgz);
-  if (existing) await fs.rm(dir, { recursive: true });
+  if (existing2) await fs.rm(dir, { recursive: true });
   let pkg = null;
   for (const f of files2) {
     const rel = f.name.replace(/^\/*[^/]+\//, "");
@@ -515,6 +515,65 @@ async function importMap() {
 var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
 
 // os/prefs.js
+var varRe = (name) => new RegExp(`(--${name}\\s*:\\s*)([^;]*)(;)`);
+function getCssVar(css, name, fallback = "") {
+  const m = String(css || "").match(varRe(name));
+  return m ? m[2].trim().replace(/^["']|["']$/g, "") : fallback;
+}
+var blockRe = (tag) => new RegExp(`/\\* wors:${tag} \\*/[\\s\\S]*?/\\* /wors:${tag} \\*/\\n?`);
+function getBlock(css, tag) {
+  const m = String(css || "").match(blockRe(tag));
+  return m ? m[0] : null;
+}
+function setBlock(css, tag, body, { before = [] } = {}) {
+  let t = String(css || "");
+  const block = body ? `/* wors:${tag} */
+${body.replace(/\n?$/, "\n")}/* /wors:${tag} */
+` : "";
+  if (blockRe(tag).test(t)) return t.replace(blockRe(tag), block);
+  if (!block) return t;
+  for (const b of before) {
+    const m = t.match(blockRe(b));
+    if (m) return t.slice(0, m.index) + block + t.slice(m.index);
+  }
+  return t + (t && !t.endsWith("\n") ? "\n" : "") + block;
+}
+function blockSettings(css, tag) {
+  const b = getBlock(css, tag);
+  const m = b && b.match(/^\/\* wors:[a-z0-9-]+ \*\/\n\/\* (\{.*\}) \*\//);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1]);
+  } catch {
+    return null;
+  }
+}
+var LIGHT = `--wors-bg: radial-gradient(1200px 700px at 20% 10%, #c9cdfb 0%, transparent 60%), radial-gradient(900px 600px at 90% 90%, #f3c8e6 0%, transparent 60%), #eef0f8;
+  --wors-fg: #1b1d30; --wors-muted: #5b5e78; --wors-surface: #f7f8fc; --wors-surface-2: #eceef6; --wors-border: rgba(24, 26, 56, .14);
+  --wors-window-bg: #fcfcff; --wors-titlebar-bg: #e3e6f3; --wors-titlebar-fg: #1b1d30; --wors-titlebar-inactive-bg: #f0f1f8;
+  --wors-taskbar-bg: rgba(246, 247, 252, .86); --wors-statusbar-bg: rgba(246, 247, 252, .7); --wors-navbar-bg: rgba(246, 247, 252, .92);
+  --wors-hover: rgba(24, 26, 56, .06); --wors-pressed: rgba(24, 26, 56, .12); --wors-input-bg: #fff; --wors-scrim: rgba(30, 32, 60, .25);
+  --wors-shadow: 0 18px 50px rgba(30, 32, 70, .18), 0 2px 8px rgba(30, 32, 70, .12); --wors-ok: #1f9d55; --wors-danger: #d93a4a;
+  --wors-icon-label-fg: #1b1d30; --wors-icon-label-shadow: 0 1px 2px rgba(255, 255, 255, .8);
+  color-scheme: light;`;
+function themeCss({ mode = "dark", accent = "" } = {}) {
+  const lines = [`/* ${JSON.stringify({ mode, accent })} */`];
+  if (mode === "light") lines.push(`:root {
+  ${LIGHT}
+}`);
+  if (mode === "auto") lines.push(`@media (prefers-color-scheme: light) {
+  :root {
+  ${LIGHT}
+  }
+}`);
+  if (accent) lines.push(`:root { --wors-accent: ${accent}; }`);
+  return lines.join("\n");
+}
+function readTheme(css) {
+  const s = blockSettings(css, "theme") || {};
+  return { mode: ["light", "dark", "auto"].includes(s.mode) ? s.mode : "dark", accent: s.accent || "" };
+}
+var setTheme = (css, opts) => setBlock(css, "theme", themeCss(opts), { before: ["a11y", "wallpaper"] });
 var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 var pad = (n) => String(n).padStart(2, "0");
@@ -538,6 +597,92 @@ function preferHandler(handlers2, defaults2, p) {
   const i = handlers2.findIndex(([n]) => n === want);
   return i <= 0 ? handlers2 : [handlers2[i], ...handlers2.slice(0, i), ...handlers2.slice(i + 1)];
 }
+var THEMES_DIR = "/etc/themes";
+var SNIPPETS_DIR = "/etc/user.d";
+var SHORTCUTS_FILE = "/etc/shortcuts.json";
+function themeSlug(name) {
+  return String(name || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "theme";
+}
+var themePath = (slug) => `${THEMES_DIR}/${slug}.css`;
+var activeRe = /\/\* wors:active-theme \*\/\n?@import url\("themes\/([a-z0-9-]+)\.css"\);\n?\/\* \/wors:active-theme \*\/\n?/;
+function activeTheme(userCss) {
+  const m = String(userCss || "").match(activeRe);
+  return m ? m[1] : "";
+}
+function setActiveTheme(userCss, slug) {
+  const t = String(userCss || "").replace(activeRe, "");
+  return slug ? `/* wors:active-theme */
+@import url("themes/${themeSlug(slug)}.css");
+/* /wors:active-theme */
+${t}` : t;
+}
+function themeMeta(css, slug = "") {
+  const m = String(css || "").match(/^\s*\/\* wors-theme (\{.*?\}) \*\//);
+  let meta = {};
+  if (m) {
+    try {
+      meta = JSON.parse(m[1]);
+    } catch {
+      meta = {};
+    }
+  }
+  return { ...meta, name: String(meta.name || slug || "Untitled") };
+}
+function setThemeMeta(css, meta) {
+  const body = String(css || "").replace(/^\s*\/\* wors-theme \{.*?\} \*\/\n?/, "");
+  return `/* wors-theme ${JSON.stringify(meta)} */
+${body}`;
+}
+function makeTheme(name, css = "", { mode = "dark", accent = "" } = {}) {
+  return setTheme(setThemeMeta(`${css}`.replace(/\n?$/, "\n"), { name }), { mode, accent });
+}
+function splitLegacy(userCss) {
+  let rest = String(userCss || "").replace(activeRe, "");
+  const theme = readTheme(rest);
+  const keep = ["a11y", "wallpaper", "shell"].map((t) => getBlock(rest, t)).filter(Boolean);
+  for (const t of ["theme", "a11y", "wallpaper", "shell"]) rest = setBlock(rest, t, "");
+  const own = rest.replace(/^\/\*[\s\S]*?\*\/\n*/, "").trim();
+  return { css: own, mode: theme.mode, accent: theme.accent, user: `/* /etc/user.css: your own rules. They load after the theme, everywhere. */
+${keep.length ? "\n" + keep.join("") : ""}` };
+}
+function comboName(e) {
+  const code = e.code || "";
+  let key = code.startsWith("Key") ? code.slice(3) : code.startsWith("Digit") ? code.slice(5) : { Space: "Space", Backquote: "`", Slash: "/", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Enter: "Enter", Escape: "Esc", Backspace: "Backspace", Delete: "Delete", Tab: "Tab" }[code] || (/^F\d+$/.test(code) ? code : "");
+  if (!key) return "";
+  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta"].filter(Boolean);
+  return [...mods, key].join("+");
+}
+function normalizeCombo(s) {
+  const parts = String(s).split("+").map((p) => p.trim()).filter(Boolean);
+  const order = ["Ctrl", "Alt", "Shift", "Meta"];
+  const mods = [];
+  let key = "";
+  for (const p of parts) {
+    const c = p[0].toUpperCase() + p.slice(1).toLowerCase();
+    const m = { Control: "Ctrl", Option: "Alt", Cmd: "Meta", Win: "Meta", Super: "Meta" }[c] || c;
+    if (order.includes(m)) mods.push(m);
+    else key = p.length === 1 ? p.toUpperCase() : { up: "Up", down: "Down", left: "Left", right: "Right", escape: "Esc", esc: "Esc", space: "Space" }[p.toLowerCase()] || c;
+  }
+  return [...order.filter((m) => mods.includes(m)), key].join("+");
+}
+function parseShortcuts(text) {
+  let j = {};
+  try {
+    j = JSON.parse(text || "{}");
+  } catch {
+    return {};
+  }
+  const out = {};
+  if (j && typeof j === "object" && !Array.isArray(j)) {
+    for (const [k, v] of Object.entries(j)) if (typeof v === "string") out[normalizeCombo(k)] = v.trim();
+  }
+  return out;
+}
+var ASK_LEVELS = ["everything", "destructive", "nothing"];
+var readAsk = (kernelCss) => {
+  const v = getCssVar(kernelCss, "assistant-ask", "destructive");
+  return ASK_LEVELS.includes(v) ? v : "destructive";
+};
 
 // os/sdk.js
 var VERSION = "0.5.0";
@@ -782,6 +927,83 @@ var defaults = {
 async function handlersForPreferred(p) {
   return preferHandler(handlersFor(p), await defaults.get(), p);
 }
+function lookChange(m) {
+  const paths = [m.path, m.to].filter(Boolean);
+  if (paths.some((p) => p === "/etc/user.css" || p === THEMES_DIR || p.startsWith(THEMES_DIR + "/"))) return "theme";
+  if (paths.some((p) => p === SNIPPETS_DIR || p.startsWith(SNIPPETS_DIR + "/"))) return "snippets";
+  return "";
+}
+var snippetLoads = 0;
+async function loadSnippets(doc = document) {
+  const mine = ++snippetLoads;
+  const has = (await fs.list("/etc").catch(() => [])).some((e) => e.name === "user.d");
+  const files2 = (has ? await fs.list(SNIPPETS_DIR).catch(() => []) : []).filter((e) => e.type !== "dir" && /\.css$/.test(e.name)).map((e) => e.name).sort();
+  if (mine !== snippetLoads) return;
+  const old = [...doc.querySelectorAll("link.wors-snippet")];
+  const t = Date.now();
+  let after = doc.getElementById("wors-user-css");
+  for (const name of files2) {
+    const link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.className = "wors-snippet";
+    link.dataset.snippet = name;
+    link.href = fs.url(`${SNIPPETS_DIR}/${name}`) + "?t=" + t;
+    if (after) after.after(link);
+    else doc.head.append(link);
+    after = link;
+  }
+  setTimeout(() => old.forEach((l) => l.remove()), 300);
+}
+var themes = {
+  dir: THEMES_DIR,
+  path: themePath,
+  async list() {
+    const out = [];
+    for (const e of await fs.list(THEMES_DIR).catch(() => [])) {
+      if (e.type === "dir" || !e.name.endsWith(".css")) continue;
+      const slug = e.name.slice(0, -4);
+      out.push({ slug, path: themePath(slug), ...themeMeta(await fs.read(themePath(slug)).catch(() => ""), slug) });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  },
+  async active() {
+    return activeTheme(await fs.read("/etc/user.css").catch(() => ""));
+  },
+  /** The file the mode and accent live in: the active theme's, or user.css when no theme is active. */
+  async lookFile() {
+    const a = await themes.active();
+    return a && await fs.exists(themePath(a)) ? themePath(a) : "/etc/user.css";
+  },
+  /** A slug for `name` that isn't taken yet. */
+  async freeSlug(name) {
+    const base2 = themeSlug(name);
+    let slug = base2;
+    for (let i = 2; await fs.exists(themePath(slug)); i++) slug = `${base2}-${i}`;
+    return slug;
+  },
+  /**
+   * Make `slug` the active theme ('' for none). The first switch moves what
+   * user.css had before themes (a preset, your own rules, the mode) into a
+   * theme called "My look", so nothing is lost. Returns the previous user.css,
+   * for Undo.
+   */
+  async switch(slug) {
+    const before = await fs.read("/etc/user.css").catch(() => "");
+    if (slug && !await fs.exists(themePath(slug))) throw new SysError({ status: 404, statusText: "Not Found" }, `no theme ${themePath(slug)}`);
+    let css = before;
+    if (!activeTheme(before)) {
+      const legacy = splitLegacy(before);
+      if (legacy.css || legacy.mode !== "dark" || legacy.accent) {
+        const mine = await themes.freeSlug("My look");
+        await fs.write(themePath(mine), makeTheme("My look", legacy.css, legacy), { parents: true });
+      }
+      css = legacy.user;
+    }
+    const next = setActiveTheme(css, slug);
+    if (next !== before) await fs.write("/etc/user.css", next);
+    return before;
+  }
+};
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
@@ -891,8 +1113,12 @@ function applyTheme(appName) {
     link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
   };
   reload();
+  loadSnippets(document);
   on((m) => {
-    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+    if (m.type !== "fs-change" || m.machine !== machine) return;
+    const kind = lookChange(m);
+    if (kind === "theme") reload();
+    if (kind === "snippets") loadSnippets(document);
   });
   on((m) => {
     if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
@@ -1022,7 +1248,24 @@ async function zip(files2) {
   end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
 }
+var userKeys = {};
+var loadKeys = () => fs.list("/etc").then((l) => l.some((e) => e.name === "shortcuts.json") ? fs.read(SHORTCUTS_FILE) : "{}").then((t) => {
+  userKeys = parseShortcuts(t);
+}, () => {
+  userKeys = {};
+});
+loadKeys();
+on((m) => {
+  if (m.type === "fs-change" && m.machine === machine && [m.path, m.to].includes(SHORTCUTS_FILE)) loadKeys();
+});
 function hotkeyName(e) {
+  return keyAction(comboName(e), builtinHotkey(e));
+}
+function keyAction(combo, builtin) {
+  if (combo && userKeys[combo]) return userKeys[combo] === "none" ? null : userKeys[combo];
+  return builtin || null;
+}
+function builtinHotkey(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
   if (e.code === "Backquote") return e.shiftKey ? "cycle-back" : "cycle";
@@ -1031,7 +1274,12 @@ function hotkeyName(e) {
 function forwardHotkeys() {
   if (window.parent === window) return;
   document.addEventListener("keydown", (e) => {
-    const name = hotkeyName(e);
+    let name;
+    try {
+      name = window.parent.wors && window.parent.wors.keyAction ? window.parent.wors.keyAction(comboName(e), builtinHotkey(e)) : hotkeyName(e);
+    } catch {
+      name = hotkeyName(e);
+    }
     if (!name) return;
     try {
       if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
@@ -1339,7 +1587,11 @@ var WOrS = {
   toast,
   properties,
   kindOf,
-  confirm: confirmDialog
+  confirm: confirmDialog,
+  themes,
+  loadSnippets,
+  lookChange,
+  keyAction
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -1891,10 +2143,23 @@ function eliza(history2) {
 var USER_GUIDES = "/home/user/.config/assistant/guides";
 var GUIDES = {
   theming: {
-    when: "before changing how WOrS looks: colors, fonts, themes, /etc/user.css",
+    when: "before changing how WOrS looks: colors, fonts, themes, layout, icons, sounds, /etc/themes, /etc/user.css",
     text: `# Theming WOrS
 
-/etc/user.css is loaded into every part of WOrS (boot screen, login, desktop, every window and app, the panic screen) after the base theme, and restyles it live when saved. Writing it needs sudo.
+Themes are files: /etc/themes/<name>.css, where <name> is lowercase letters, digits and dashes. The active theme is an @import between markers at the very top of /etc/user.css:
+
+/* wors:active-theme */
+@import url("themes/cyberpunk.css");
+/* /wors:active-theme */
+
+/etc/user.css (the user's own rules, the a11y, shell and wallpaper blocks) loads after the theme, into every part of WOrS (boot screen, login, desktop, every window and app, the panic screen), and everything restyles live when either file is saved. No sudo needed.
+
+When the user asks for a theme ("make me a cyberpunk theme"), don't overwrite another one: write a new /etc/themes/<name>.css (list_directory /etc/themes first; pick a free name), then call switch_theme with its name. To change "this theme", edit the active one (switch_theme's file, or the @import in /etc/user.css). Both can be undone, so just do it. A theme file starts with its details on the first line, then its CSS:
+
+/* wors-theme {"name": "Cyberpunk", "author": "Assistant"} */
+:root { ... }
+
+Settings > Appearance writes Dark/Light/Automatic mode and the accent colour between /* wors:theme */ markers in the active theme's file (in user.css when there is no theme). Dark means "the theme's own colours"; Light and Automatic swap in WOrS's light colours on top. So a new theme of any colour should have no wors:theme block, or mode "dark", and set color-scheme itself.
 
 The base theme (os/theme.css) only reads these custom properties. Set them in :root. Generic names like --accent, --primary or --background do nothing in WOrS.
 
@@ -1912,6 +2177,18 @@ Colors:
 - Desktop icon labels: --wors-icon-label-fg, --wors-icon-label-shadow.
 
 Shape and type: --wors-font, --wors-mono, --wors-radius, --wors-shadow, --wors-taskbar-height, --wors-statusbar-height, --wors-navbar-height, --wors-safe-top/right/bottom/left.
+
+Layout (the window manager reads these; a theme can set them, and Settings > Desktop & taskbar writes the user's choices into a /* wors:shell */ block in /etc/user.css, which wins):
+- --wors-taskbar-position: bottom | top. --wors-taskbar-height: e.g. 36px.
+- --wors-start-style: list | grid (the start menu's apps).
+- --wors-window-radius (window corners, defaults to --wors-radius), --wors-window-shadow (none, or a box-shadow).
+- --wors-title-buttons: the title-bar buttons in order, from minimize, maximize, close (e.g. close minimize maximize; leave one out to hide it). --wors-title-buttons-side: right | left.
+- --wors-desktop-icons: show | hide.
+
+Icons and sounds, also custom properties, so a theme can bundle them:
+- --wors-icon-<app>: "\u{1F41A}" (any text, usually an emoji) or "/etc/themes/<name>/terminal.png" (an image file). <app> is the app's name in lowercase with dashes: terminal, files, settings, calculator.
+- --wors-sound-<name>: "/etc/themes/<name>/ping.wav", or none for silence. Names: notify, error, startup, lock, unlock, tap.
+Paths in these are absolute WOrS paths. A theme's own files go in /etc/themes/<name>/; Settings exports and imports the theme and that folder together as a zip.
 Motion: --wors-ease (a timing function), --wors-speed (a duration). --wors-text-scale is set by Settings > Accessibility; don't set it by hand.
 
 The default theme is dark (color-scheme: dark). For a light theme, set color-scheme: light in :root too. Settings > Appearance writes Dark/Light/Automatic mode and the accent colour between /* wors:theme */ markers, and Settings > Accessibility writes text size, high contrast and motion between /* wors:a11y */ markers: leave those blocks alone unless asked, and don't put rules after them that undo them.
@@ -1920,7 +2197,28 @@ A theme the user can see changes several properties together. "Make it green" me
 
 Classes can be restyled too: .wors-window, .wors-panic, and body[data-app="<app>"] for one app (e.g. body[data-app="terminal"]). The Terminal also reads --term-bg, --term-fg, --term-prompt and --term-path.
 
-Read /etc/user.css first and keep what is already there (the wors:theme, wors:a11y and wallpaper blocks from Settings, the user's own rules) unless asked to replace it. Settings > Appearance has presets that write this file too.`
+Read /etc/user.css before writing it and keep what is already there (the active-theme, wors:a11y, wors:shell and wallpaper blocks, the user's own rules) unless asked to replace it. For a quick change to everything whatever the theme ("make the title bars taller"), a CSS snippet in /etc/user.d is tidier: see the customizing guide.`
+  },
+  customizing: {
+    when: "before changing shortcuts, startup apps, default apps, desktop icons, wallpaper, snippets in /etc/user.d, or what the Assistant asks before",
+    text: `# Customizing WOrS
+
+Everything here is a file. WOrS picks up changes as soon as they are saved.
+
+Keyboard shortcuts: /etc/shortcuts.json, an object of key combos to actions:
+{"Alt+B": "run browser", "Alt+K": "open /home/user/todo.txt", "Ctrl+Alt+W": "open https://example.com", "Alt+T": "none"}
+Combos are modifiers (Ctrl, Alt, Shift, Meta) plus a key (a letter, digit, F1-F12, Space, Enter, Esc, Up, Down, Left, Right, /, \`). Actions: "run <app>", "open <path or URL>", "none" (turns a built-in shortcut off), or a built-in action: launcher, close, minimize, maximize, snap-left, snap-right, terminal, files, assistant, cycle, cycle-back, shortcuts, notifications, lock. The user's shortcuts win over the built-in ones (Alt+/ lists those).
+
+Startup apps: /etc/startup.json, a list of app names, files or URLs opened at sign-in: ["clock", "/home/user/todo.txt"].
+
+Default apps: /etc/defaults.json maps a file extension to an app: {"md": "Writer", "png": "Photos"}.
+
+Desktop icons are the files in /home/user/Desktop plus the installed apps; --wors-desktop-icons: hide (theming guide) hides them all. Wallpaper: Settings writes a /* wors:wallpaper */ block in /etc/user.css setting --wors-bg to a picture's URL; to set one, write that block with url("<the file's fs URL>").
+
+Snippets: /etc/user.d/*.css are small stylesheets loaded after /etc/user.css everywhere. A snippet is on as name.css and off as name.css.off: rename it to switch it.
+/etc/user.d/*.js are JavaScript snippets. They are code, run in the WOrS shell with full access, and are off until the user turns them on in Settings > Desktop & taskbar, which asks them and records the file's SHA-256 in /etc/user.d/scripts.json. You may write a .js snippet if asked, but say it is code and that they turn it on in Settings; writing scripts.json yourself always asks them first. A snippet that changes after it was approved stops running.
+
+What the Assistant asks before: --assistant-ask in /etc/kernel.css: everything | destructive (default) | nothing. Settings > Assistant sets it. Only change it if the user asks.`
   },
   syscalls: {
     when: "before using the syscall tool, or for anything the other tools do not cover",
@@ -1950,8 +2248,38 @@ Prefer the file tools (read_file, write_file, list_directory) over cat and echo:
   }
 };
 var REQUIRES = [
-  { guide: "theming", path: /^\/etc\/user\.css$/ }
+  { guide: "theming", path: /^\/etc\/(user\.css$|themes\/)/ },
+  { guide: "customizing", path: /^\/etc\/(shortcuts\.json|startup\.json|defaults\.json|user\.d\/)/ }
 ];
+function askFor(name, input, wpath2, { safeCommand = () => false, exists = false } = {}) {
+  if (writtenPaths(name, input, wpath2).some((p) => p === "/etc/user.d/scripts.json")) return "code";
+  switch (name) {
+    case "list_directory":
+    case "read_file":
+    case "list_processes":
+    case "read_guide":
+    case "open":
+    case "launch_app":
+      return "none";
+    case "write_file":
+    case "make_directory":
+    case "switch_theme":
+      return "reversible";
+    case "move":
+      return exists ? "destructive" : "reversible";
+    case "run_command":
+      return safeCommand(input.command) ? "none" : "destructive";
+    case "syscall": {
+      const path = String(input.path).replace(/^\/+/, "");
+      if (input.sudo) return "destructive";
+      if (["GET", "HEAD"].includes(input.method) || input.method === "POST" && path === "sys/notify") return "none";
+      if (input.method === "PUT" && path.startsWith("fs/")) return "reversible";
+      return "destructive";
+    }
+    default:
+      return "destructive";
+  }
+}
 function writtenPaths(name, input, wpath2) {
   switch (name) {
     case "write_file":
@@ -2023,7 +2351,7 @@ var APPS2 = ["terminal", "files", "notepad", "code", "browser", "taskmgr", "sett
 var TOOLS = [
   { name: "list_directory", description: "List a directory (GET fs/<path>). Returns one line per entry: type, size, name.", input_schema: object({ path: PATH }) },
   { name: "read_file", description: "Read a text file (GET fs/<path>). Large files are cut off at 100,000 characters.", input_schema: object({ path: PATH }) },
-  { name: "write_file", description: "Create or replace a text file (PUT fs/<path>), creating parent directories. Replacing an existing file asks the user first.", input_schema: object({ path: PATH, content: str("The complete new contents of the file.") }) },
+  { name: "write_file", description: "Create or replace a text file (PUT fs/<path>), creating parent directories. The user can undo it.", input_schema: object({ path: PATH, content: str("The complete new contents of the file.") }) },
   { name: "make_directory", description: "Create a directory and its parents (MKCOL fs/<path>).", input_schema: object({ path: PATH }) },
   { name: "move", description: "Move or rename a file or directory (MOVE fs/<from>). Asks first if the destination exists.", input_schema: object({ from: PATH, to: PATH }) },
   { name: "delete", description: "Delete a file or directory. By default it goes to the Trash (MOVE to ~/.Trash); permanent: true sends a real DELETE. Always asks the user first.", input_schema: object({ path: PATH, permanent: { type: "boolean", description: "Skip the Trash. Default false." } }, ["path"]) },
@@ -2034,6 +2362,7 @@ var TOOLS = [
   { name: "run_command", description: "Run a wsh command line in a new Terminal window and return what it printed. Pipes, > and >> work. Commands that only look at things run at once; anything else asks the user first. Interactive commands time out after 90 s.", input_schema: object({ command: str('One wsh command line, e.g. "ls -l ~ | grep txt".'), cwd: str("Working directory. Default /home/user.") }, ["command"]) },
   { name: "syscall", description: 'Make any WOrS syscall: an HTTP request to a path relative to the OS, like "sys/uname" or "fs/etc/motd". GET and HEAD run at once; other methods and sudo ask the user first. Returns the status line and body.', input_schema: object({ method: { type: "string", enum: ["GET", "HEAD", "PUT", "POST", "PATCH", "DELETE", "MKCOL", "MOVE", "COPY"] }, path: str('Syscall path, e.g. "sys/proc" or "fs/home/user/notes.txt".'), body: str("Optional request body. JSON is sent as application/json."), headers: { type: "object", description: 'Optional extra request headers, e.g. {"Destination": "..."}.' }, sudo: { type: "boolean", description: "Add X-WOrS-Sudo: please. Needed for /etc, /boot, sys/update and sys/reset." } }, ["method", "path"]) },
   { name: "power", description: "Shut down or reboot WOrS. Always asks the user first.", input_schema: object({ action: { type: "string", enum: ["shutdown", "reboot"] } }) },
+  { name: "switch_theme", description: 'Switch WOrS to a saved theme (/etc/themes/<theme>.css) by rewriting the @import at the top of /etc/user.css. "" switches the theme off. Can be undone.', input_schema: object({ theme: str(`The theme's file name without .css, e.g. "cyberpunk", or "" for none.`) }) },
   { name: "read_guide", description: "Load one of the guides listed in the system prompt: reference text for a kind of task, kept out of the prompt until needed. Read it before the task it names; once per chat is enough.", input_schema: object({ topic: str('A guide name from the list, e.g. "theming".') }) }
 ];
 for (const tool of TOOLS) tool.eager_input_streaming = true;
@@ -2074,16 +2403,36 @@ function commandIsSafe(command) {
 }
 var trashName = (p) => p.split("/").pop();
 async function confirmation(name, input) {
+  const level = readAsk(await fs.read("/etc/kernel.css").catch(() => ""));
+  const kind = askFor(name, input, wpath, { safeCommand: commandIsSafe, exists: await existing(name, input) });
+  if (kind === "none") return null;
+  if (kind === "code") return codeConfirmation(name, input);
+  if (kind === "reversible" && level !== "everything") return null;
+  if (kind === "destructive" && level === "nothing") return null;
+  return describeConfirmation(name, input);
+}
+async function existing(name, input) {
+  if (name === "move") return fs.exists(wpath(input.to));
+  return false;
+}
+function codeConfirmation(name, input) {
+  return { title: "Turn on JavaScript? It is code, and it will run in the WOrS shell with full access.", requests: [`${name} ${describe(name, input)}`, input.content ? input.content.slice(0, 400) : ""].filter(Boolean) };
+}
+async function describeConfirmation(name, input) {
   switch (name) {
+    case "switch_theme":
+      return { title: input.theme ? `Switch to the ${input.theme} theme?` : "Switch the theme off?", requests: ["PUT fs/etc/user.css", `@import url("themes/${input.theme}.css")`] };
+    case "make_directory":
+      return { title: `Create ${wpath(input.path)}?`, requests: [`MKCOL fs${wpath(input.path)}`] };
     case "write_file": {
       const p = wpath(input.path);
-      if (!await fs.exists(p)) return null;
-      return { title: `Replace ${p}?`, requests: [`PUT fs${p}`, `(${input.content.length} characters, replacing what's there now)`] };
+      const there = await fs.exists(p);
+      return { title: there ? `Replace ${p}?` : `Create ${p}?`, requests: [`PUT fs${p}`, `(${input.content.length} characters${there ? ", replacing what's there now" : ""})`] };
     }
     case "move": {
       const to = wpath(input.to);
-      if (!await fs.exists(to)) return null;
-      return { title: `Move ${wpath(input.from)} over ${to}, which already exists?`, requests: [`MOVE fs${wpath(input.from)}`, `Destination: fs${to}`] };
+      const over = await fs.exists(to);
+      return { title: over ? `Move ${wpath(input.from)} over ${to}, which already exists?` : `Move ${wpath(input.from)} to ${to}?`, requests: [`MOVE fs${wpath(input.from)}`, `Destination: fs${to}`] };
     }
     case "delete": {
       const p = wpath(input.path);
@@ -2092,11 +2441,9 @@ async function confirmation(name, input) {
     case "kill_process":
       return { title: `Kill process ${input.pid}?`, requests: [`DELETE sys/proc/${input.pid}?signal=TERM`, ...input.pid === 1 ? ["(pid 1 is init. The kernel will panic.)"] : []] };
     case "run_command":
-      return commandIsSafe(input.command) ? null : { title: "Run this in Terminal?", requests: [`$ ${input.command}`] };
+      return { title: "Run this in Terminal?", requests: [`$ ${input.command}`] };
     case "syscall": {
       const path = String(input.path).replace(/^\/+/, "");
-      const reads = ["GET", "HEAD"].includes(input.method) || input.method === "POST" && path === "sys/notify";
-      if (reads && !input.sudo) return null;
       const lines = [`${input.method} ${path}`];
       for (const [k, v] of Object.entries(input.headers || {})) lines.push(`${k}: ${v}`);
       if (input.sudo) lines.push("X-WOrS-Sudo: please");
@@ -2226,6 +2573,15 @@ ${clip(result.output || "(no output)")}`;
     const text = method === "HEAD" ? lines.join("\n") : /^(text\/|application\/(json|javascript|xml))/.test(type) || !type ? await r.text() : `(${type}, ${r.blob.size} bytes)`;
     return { status: r.status, statusText: r.statusText, text: clip(text), error: !r.ok };
   },
+  async switch_theme({ theme }) {
+    const slug = String(theme || "").trim().replace(/\.css$/, "").replace(/^.*\//, "");
+    if (slug && !await fs.exists(sdk_default.themes.path(slug))) {
+      const have = (await sdk_default.themes.list()).map((t) => t.slug).join(", ");
+      throw new HttpError(404, `there is no ${sdk_default.themes.path(slug)}. Themes: ${have || "none yet"}. Write the file first.`);
+    }
+    await sdk_default.themes.switch(slug);
+    return { status: 200, statusText: "OK", text: slug ? `Switched to ${sdk_default.themes.path(slug)}. /etc/user.css now imports it; every window restyles live.` : "Switched the theme off. /etc/user.css no longer imports one." };
+  },
   async read_guide({ topic }) {
     const t = String(topic).trim().toLowerCase();
     if (GUIDES[t]) return { status: 200, statusText: "OK", text: GUIDES[t].text };
@@ -2267,9 +2623,72 @@ function describe(name, input) {
       return input.action;
     case "read_guide":
       return input.topic;
+    case "switch_theme":
+      return input.theme || "(none)";
     default:
       return "";
   }
+}
+var turnUndo = [];
+var undoneNotes = [];
+async function snapshot(p) {
+  const st = await fs.stat(p).catch(() => null);
+  if (!st) return { label: p, run: () => fs.rm(p, { recursive: true }).catch(() => {
+  }) };
+  if (st.type === "dir") return null;
+  const blob = await fs.readBlob(p);
+  return { label: p, run: () => fs.write(p, blob, { parents: true }) };
+}
+async function undoFor(name, input) {
+  switch (name) {
+    case "write_file":
+      return snapshot(wpath(input.path));
+    case "switch_theme":
+      return snapshot("/etc/user.css");
+    case "make_directory": {
+      const p = wpath(input.path);
+      if (await fs.exists(p)) return null;
+      return { label: p, run: async () => {
+        if (!(await fs.list(p).catch(() => [1])).length) await fs.rm(p).catch(() => {
+        });
+      } };
+    }
+    case "move": {
+      const a = wpath(input.from), b = wpath(input.to);
+      if (await fs.exists(b)) return null;
+      return { label: `${b} \u2192 ${a}`, run: () => fs.move(b, a) };
+    }
+    case "syscall": {
+      const m = String(input.path).replace(/^\/+/, "").match(/^fs(\/.*)$/);
+      if (m && input.method === "PUT") return snapshot(wpath(decodeURIComponent(m[1])));
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+function offerUndo() {
+  const steps = turnUndo.reverse();
+  turnUndo = [];
+  if (!steps.length) return;
+  const bar = document.createElement("div");
+  bar.className = "assistant-undo";
+  const text = document.createElement("span");
+  const files2 = [...new Set(steps.map((x) => x.label))];
+  text.textContent = `Changed ${files2.length === 1 ? files2[0] : `${files2.length} things`}.`;
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = "Undo";
+  b.onclick = async () => {
+    b.disabled = true;
+    for (const st of steps) await st.run().catch(() => {
+    });
+    text.textContent = `Undone: ${files2.join(", ")}.`;
+    b.remove();
+    undoneNotes.push(`(The user pressed Undo on your changes to ${files2.join(", ")}. They are back as they were.)`);
+  };
+  bar.append(text, b);
+  add(bar);
 }
 async function runTool(block, { truncated = false } = {}) {
   const line = addTool(`\u{1F527} ${block.name} ${block.invalid === void 0 ? describe(block.name, block.input || {}) : ""}`);
@@ -2293,7 +2712,9 @@ ${text}`.trim(), ...isError ? { is_error: true } : {} };
       return result(403, "The user declined. Nothing ran. Ask them what they want instead of trying again.", true);
     }
     if (controller.signal.aborted) return result(499, "The user stopped the Assistant. Nothing ran.", true);
+    const undo = await undoFor(block.name, block.input);
     const out = await IMPLEMENTATIONS[block.name](block.input, controller.signal);
+    if (undo && out.status < 400) turnUndo.push(undo);
     return result(out.status, out.text, out.error || out.status >= 400, out.statusText);
   } catch (e) {
     const h = toHttpError(e);
@@ -2304,16 +2725,16 @@ var PROMPT = `You are the Assistant, the AI agent built into WOrS, the Web Opera
 
 The filesystem:
 - /home/user (also ~) is the user's home: Desktop, Documents, Downloads, Pictures, Music, Videos, .Trash. Files on ~/Desktop show up on the desktop.
-- /etc/user.css restyles everything (boot screen, windows, taskbar, every app) live when saved. /etc/kernel.css holds kernel settings as CSS custom properties, each explained by a comment in the file. /etc/motd, /etc/hostname.
+- How WOrS looks is files: saved themes in /etc/themes/<name>.css, the active one @imported at the top of /etc/user.css (the user's own rules), CSS snippets in /etc/user.d. The shell's layout, icons and sounds are CSS custom properties too. Shortcuts, startup apps and default apps are JSON files in /etc. /etc/kernel.css holds kernel settings as CSS custom properties, each explained by a comment in the file. /etc/motd, /etc/hostname.
 - /apps/*.wapp are installed apps (JSON: name, icon, entry). /boot/kernel.js is the kernel's source. Never delete it.
-- Writing under /etc or /boot needs sudo: use the syscall tool with sudo: true, or "sudo" in run_command.
+- Writing under /boot needs sudo: use the syscall tool with sudo: true, or "sudo" in run_command. /etc does not.
 
 System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts, writer, sheets, slides. Notepad, code, writer (.docx), sheets (.xlsx, .csv) and slides (.pptx) take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: Unix-like, with pipes, > and >>.
 
 Guides: reference text you load with read_guide when a task needs it, instead of guessing. Load the one that fits before you start; you don't need to say so. Some writes answer 428 Precondition Required until you have read their guide.
 {{guides}}
 
-Some tools ask the user before they run: deleting, killing processes, replacing files, moving over files, sudo, syscalls other than GET and HEAD, Terminal commands that change things, and power. You don't need to ask in chat first; the confirmation card does that. If a result is 403 Forbidden because the user declined, don't try the same thing another way. Ask what they want instead.
+Changes that can be undone (writing files, switching themes, moving to a free name) just happen, and the user gets an Undo button for each reply's changes, so don't ask in chat before making them: do what was asked. Destructive things (deleting, killing processes, moving over files, sudo, other syscalls, Terminal commands that change things, power) may show the user a confirmation card first, depending on their Settings; turning on a JS snippet always does. You don't need to ask in chat first; the card does that. If a result is 403 Forbidden because the user declined, don't try the same thing another way. Ask what they want instead. If a message starts with a note that the user pressed Undo, take it as "not that": don't redo it unasked.
 
 Keep replies short: your window is small. Use plain text with the occasional \`code\` or **bold**. Match WOrS's tone: dry and a little jokey, but get the job done first. When you finish a task, say what you changed in one or two sentences.`;
 async function ownGuides() {
@@ -2402,7 +2823,11 @@ async function turn(text) {
   setBusy(true);
   const p = current();
   const before = history.length;
-  history.push({ role: "user", content: text });
+  history.push({ role: "user", content: undoneNotes.length ? `${undoneNotes.join("\n")}
+
+${text}` : text });
+  undoneNotes = [];
+  turnUndo = [];
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
       setStatus(p.kind === "eliza" ? "ELIZA is pattern-matching..." : `POST ${p.url} (${modelFor(p)})...`);
@@ -2444,6 +2869,7 @@ async function turn(text) {
     }
     showError(new HttpError(508, `that took more than ${MAX_STEPS} round trips, so I stopped. Say "continue" if you want me to keep going.`));
   } finally {
+    offerUndo();
     busy = false;
     controller = null;
     setBusy(false);

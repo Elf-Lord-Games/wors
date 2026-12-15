@@ -757,6 +757,114 @@ function preferHandler(handlers2, defaults2, p) {
   const i = handlers2.findIndex(([n]) => n === want);
   return i <= 0 ? handlers2 : [handlers2[i], ...handlers2.slice(0, i), ...handlers2.slice(i + 1)];
 }
+var THEMES_DIR = "/etc/themes";
+var SNIPPETS_DIR = "/etc/user.d";
+var SCRIPTS_FILE = "/etc/user.d/scripts.json";
+var SHORTCUTS_FILE = "/etc/shortcuts.json";
+var STARTUP_FILE = "/etc/startup.json";
+function themeSlug(name) {
+  return String(name || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "theme";
+}
+var themePath = (slug2) => `${THEMES_DIR}/${slug2}.css`;
+var activeRe = /\/\* wors:active-theme \*\/\n?@import url\("themes\/([a-z0-9-]+)\.css"\);\n?\/\* \/wors:active-theme \*\/\n?/;
+function activeTheme(userCss) {
+  const m = String(userCss || "").match(activeRe);
+  return m ? m[1] : "";
+}
+function setActiveTheme(userCss, slug2) {
+  const t = String(userCss || "").replace(activeRe, "");
+  return slug2 ? `/* wors:active-theme */
+@import url("themes/${themeSlug(slug2)}.css");
+/* /wors:active-theme */
+${t}` : t;
+}
+function themeMeta(css, slug2 = "") {
+  const m = String(css || "").match(/^\s*\/\* wors-theme (\{.*?\}) \*\//);
+  let meta = {};
+  if (m) {
+    try {
+      meta = JSON.parse(m[1]);
+    } catch {
+      meta = {};
+    }
+  }
+  return { ...meta, name: String(meta.name || slug2 || "Untitled") };
+}
+function setThemeMeta(css, meta) {
+  const body = String(css || "").replace(/^\s*\/\* wors-theme \{.*?\} \*\/\n?/, "");
+  return `/* wors-theme ${JSON.stringify(meta)} */
+${body}`;
+}
+function makeTheme(name, css = "", { mode = "dark", accent = "" } = {}) {
+  return setTheme(setThemeMeta(`${css}`.replace(/\n?$/, "\n"), { name }), { mode, accent });
+}
+function splitLegacy(userCss) {
+  let rest = String(userCss || "").replace(activeRe, "");
+  const theme = readTheme(rest);
+  const keep = ["a11y", "wallpaper", "shell"].map((t) => getBlock(rest, t)).filter(Boolean);
+  for (const t of ["theme", "a11y", "wallpaper", "shell"]) rest = setBlock(rest, t, "");
+  const own = rest.replace(/^\/\*[\s\S]*?\*\/\n*/, "").trim();
+  return { css: own, mode: theme.mode, accent: theme.accent, user: `/* /etc/user.css: your own rules. They load after the theme, everywhere. */
+${keep.length ? "\n" + keep.join("") : ""}` };
+}
+function titleButtons(value) {
+  const known = ["minimize", "maximize", "close"];
+  const list = String(value || "").replace(/["']/g, "").split(/[\s,]+/).filter((b) => known.includes(b));
+  const out = [...new Set(list)];
+  return out.length ? out : ["minimize", "maximize", "close"];
+}
+function assetValue(value) {
+  const v = String(value || "").trim().replace(/^["']|["']$/g, "");
+  if (!v) return null;
+  if (v === "none") return { none: true };
+  if (v.startsWith("/")) return { path: v };
+  return { text: v };
+}
+function comboName(e) {
+  const code = e.code || "";
+  let key = code.startsWith("Key") ? code.slice(3) : code.startsWith("Digit") ? code.slice(5) : { Space: "Space", Backquote: "`", Slash: "/", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Enter: "Enter", Escape: "Esc", Backspace: "Backspace", Delete: "Delete", Tab: "Tab" }[code] || (/^F\d+$/.test(code) ? code : "");
+  if (!key) return "";
+  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta"].filter(Boolean);
+  return [...mods, key].join("+");
+}
+function normalizeCombo(s) {
+  const parts = String(s).split("+").map((p) => p.trim()).filter(Boolean);
+  const order = ["Ctrl", "Alt", "Shift", "Meta"];
+  const mods = [];
+  let key = "";
+  for (const p of parts) {
+    const c = p[0].toUpperCase() + p.slice(1).toLowerCase();
+    const m = { Control: "Ctrl", Option: "Alt", Cmd: "Meta", Win: "Meta", Super: "Meta" }[c] || c;
+    if (order.includes(m)) mods.push(m);
+    else key = p.length === 1 ? p.toUpperCase() : { up: "Up", down: "Down", left: "Left", right: "Right", escape: "Esc", esc: "Esc", space: "Space" }[p.toLowerCase()] || c;
+  }
+  return [...order.filter((m) => mods.includes(m)), key].join("+");
+}
+function parseShortcuts(text) {
+  let j = {};
+  try {
+    j = JSON.parse(text || "{}");
+  } catch {
+    return {};
+  }
+  const out = {};
+  if (j && typeof j === "object" && !Array.isArray(j)) {
+    for (const [k, v] of Object.entries(j)) if (typeof v === "string") out[normalizeCombo(k)] = v.trim();
+  }
+  return out;
+}
+function parseStartup(text) {
+  try {
+    const j = JSON.parse(text || "[]");
+    return Array.isArray(j) ? j.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()).slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+async function sha256(text, subtle = globalThis.crypto && globalThis.crypto.subtle) {
+  const buf = await subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 // os/sdk.js
 var VERSION = "0.5.0";
@@ -1001,6 +1109,83 @@ var defaults = {
 async function handlersForPreferred(p) {
   return preferHandler(handlersFor(p), await defaults.get(), p);
 }
+function lookChange(m) {
+  const paths = [m.path, m.to].filter(Boolean);
+  if (paths.some((p) => p === "/etc/user.css" || p === THEMES_DIR || p.startsWith(THEMES_DIR + "/"))) return "theme";
+  if (paths.some((p) => p === SNIPPETS_DIR || p.startsWith(SNIPPETS_DIR + "/"))) return "snippets";
+  return "";
+}
+var snippetLoads = 0;
+async function loadSnippets(doc = document) {
+  const mine = ++snippetLoads;
+  const has = (await fs.list("/etc").catch(() => [])).some((e) => e.name === "user.d");
+  const files2 = (has ? await fs.list(SNIPPETS_DIR).catch(() => []) : []).filter((e) => e.type !== "dir" && /\.css$/.test(e.name)).map((e) => e.name).sort();
+  if (mine !== snippetLoads) return;
+  const old = [...doc.querySelectorAll("link.wors-snippet")];
+  const t = Date.now();
+  let after = doc.getElementById("wors-user-css");
+  for (const name of files2) {
+    const link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.className = "wors-snippet";
+    link.dataset.snippet = name;
+    link.href = fs.url(`${SNIPPETS_DIR}/${name}`) + "?t=" + t;
+    if (after) after.after(link);
+    else doc.head.append(link);
+    after = link;
+  }
+  setTimeout(() => old.forEach((l) => l.remove()), 300);
+}
+var themes = {
+  dir: THEMES_DIR,
+  path: themePath,
+  async list() {
+    const out = [];
+    for (const e of await fs.list(THEMES_DIR).catch(() => [])) {
+      if (e.type === "dir" || !e.name.endsWith(".css")) continue;
+      const slug2 = e.name.slice(0, -4);
+      out.push({ slug: slug2, path: themePath(slug2), ...themeMeta(await fs.read(themePath(slug2)).catch(() => ""), slug2) });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  },
+  async active() {
+    return activeTheme(await fs.read("/etc/user.css").catch(() => ""));
+  },
+  /** The file the mode and accent live in: the active theme's, or user.css when no theme is active. */
+  async lookFile() {
+    const a = await themes.active();
+    return a && await fs.exists(themePath(a)) ? themePath(a) : "/etc/user.css";
+  },
+  /** A slug for `name` that isn't taken yet. */
+  async freeSlug(name) {
+    const base2 = themeSlug(name);
+    let slug2 = base2;
+    for (let i = 2; await fs.exists(themePath(slug2)); i++) slug2 = `${base2}-${i}`;
+    return slug2;
+  },
+  /**
+   * Make `slug` the active theme ('' for none). The first switch moves what
+   * user.css had before themes (a preset, your own rules, the mode) into a
+   * theme called "My look", so nothing is lost. Returns the previous user.css,
+   * for Undo.
+   */
+  async switch(slug2) {
+    const before = await fs.read("/etc/user.css").catch(() => "");
+    if (slug2 && !await fs.exists(themePath(slug2))) throw new SysError({ status: 404, statusText: "Not Found" }, `no theme ${themePath(slug2)}`);
+    let css = before;
+    if (!activeTheme(before)) {
+      const legacy = splitLegacy(before);
+      if (legacy.css || legacy.mode !== "dark" || legacy.accent) {
+        const mine = await themes.freeSlug("My look");
+        await fs.write(themePath(mine), makeTheme("My look", legacy.css, legacy), { parents: true });
+      }
+      css = legacy.user;
+    }
+    const next = setActiveTheme(css, slug2);
+    if (next !== before) await fs.write("/etc/user.css", next);
+    return before;
+  }
+};
 var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
@@ -1110,8 +1295,12 @@ function applyTheme(appName) {
     link.href = fs.url("/etc/user.css") + "?t=" + Date.now();
   };
   reload();
+  loadSnippets(document);
   on((m) => {
-    if (m.type === "fs-change" && m.machine === machine && m.path === "/etc/user.css") reload();
+    if (m.type !== "fs-change" || m.machine !== machine) return;
+    const kind = lookChange(m);
+    if (kind === "theme") reload();
+    if (kind === "snippets") loadSnippets(document);
   });
   on((m) => {
     if (m.type === "signal" && m.machine === machine && m.pid === pid) window.dispatchEvent(new CustomEvent("wors-signal", { detail: m.signal }));
@@ -1241,7 +1430,24 @@ async function zip(files2) {
   end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
 }
+var userKeys = {};
+var loadKeys = () => fs.list("/etc").then((l) => l.some((e) => e.name === "shortcuts.json") ? fs.read(SHORTCUTS_FILE) : "{}").then((t) => {
+  userKeys = parseShortcuts(t);
+}, () => {
+  userKeys = {};
+});
+loadKeys();
+on((m) => {
+  if (m.type === "fs-change" && m.machine === machine && [m.path, m.to].includes(SHORTCUTS_FILE)) loadKeys();
+});
 function hotkeyName(e) {
+  return keyAction(comboName(e), builtinHotkey(e));
+}
+function keyAction(combo, builtin) {
+  if (combo && userKeys[combo]) return userKeys[combo] === "none" ? null : userKeys[combo];
+  return builtin || null;
+}
+function builtinHotkey(e) {
   if (e.ctrlKey && e.code === "Space") return "launcher";
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
   if (e.code === "Backquote") return e.shiftKey ? "cycle-back" : "cycle";
@@ -1250,7 +1456,12 @@ function hotkeyName(e) {
 function forwardHotkeys() {
   if (window.parent === window) return;
   document.addEventListener("keydown", (e) => {
-    const name = hotkeyName(e);
+    let name;
+    try {
+      name = window.parent.wors && window.parent.wors.keyAction ? window.parent.wors.keyAction(comboName(e), builtinHotkey(e)) : hotkeyName(e);
+    } catch {
+      name = hotkeyName(e);
+    }
     if (!name) return;
     try {
       if (window.parent.wors && window.parent.wors.hotkey && window.parent.wors.hotkey(name, pid)) {
@@ -1558,7 +1769,11 @@ var WOrS = {
   toast,
   properties,
   kindOf,
-  confirm: confirmDialog
+  confirm: confirmDialog,
+  themes,
+  loadSnippets,
+  lookChange,
+  keyAction
 };
 globalThis.WOrS = WOrS;
 var sdk_default = WOrS;
@@ -1798,7 +2013,8 @@ async function boot() {
     if (!r.ok) throw new Error(`POST /sys/boot -> ${r.status} ${r.statusText}`);
   });
   await step("Applying /etc/kernel.css", () => loadCss("wors-kernel-css", "/etc/kernel.css"));
-  await step("Applying /etc/user.css", () => loadCss("wors-user-css", "/etc/user.css"));
+  await step("Applying /etc/user.css and its theme", () => loadCss("wors-user-css", "/etc/user.css"));
+  await step("Applying /etc/user.d/*.css", () => sdk_default.loadSnippets(document));
   await step("Synchronising clock via GET /sys/time", async () => (await req("GET", "sys/time")).json());
   await step("Starting init (pid 1)", () => sleep(fastBoot ? 0 : 150));
   if (!fastBoot) await sleep(400);
@@ -1942,12 +2158,14 @@ var lastSound = 0;
 function playSound(name) {
   if (pref("system-sounds", "on") === "off") return;
   const vol = Math.max(0, Math.min(100, parseFloat(pref("volume", "60")) || 0)) / 100;
+  const own = assetValue(kernelVar(`--wors-sound-${name}`));
+  if (own && own.none) return;
   if (!vol || !SOUNDS[name] || Date.now() - lastSound < 120) return;
   lastSound = Date.now();
   try {
     if (!soundUrls[name]) soundUrls[name] = URL.createObjectURL(new Blob([wav(SOUNDS[name])], { type: "audio/wav" }));
     const a = document.createElement("audio");
-    a.src = soundUrls[name];
+    a.src = own && own.path ? fs.url(own.path) : soundUrls[name];
     a.volume = vol;
     const p = a.play();
     if (p && p.catch) p.catch(() => {
@@ -2128,6 +2346,7 @@ async function desktop() {
     if (!phone) for (const [, w] of wins) clampToScreen(w.el);
   }, 150));
   watchPhoneMode();
+  applyShell();
   tick();
   schedule();
   trayStatus();
@@ -2144,6 +2363,10 @@ async function desktop() {
   else if (!locked) playSound("startup");
   const restored = await restoreSession();
   if (HOST) storageNotice(toast2);
+  if (!locked) {
+    await startupItems();
+    runScripts();
+  }
   if (kernelVar("--wapp-mode") === "shared") {
     toast2("Shared kernel mode is on. Apps will share one copy of WOrS. This is efficient, sensible, and not the WOrS way.");
   }
@@ -2267,6 +2490,74 @@ async function refreshDesktopFiles() {
   renderIcons();
 }
 var FILE_ICONS = { dir: "\u{1F4C1}", wapp: "\u{1F680}", txt: "\u{1F4C4}", md: "\u{1F4C4}", css: "\u{1F3A8}", js: "\u{1F4DC}", json: "\u{1F9FE}", html: "\u{1F310}", png: "\u{1F5BC}\uFE0F", jpg: "\u{1F5BC}\uFE0F", jpeg: "\u{1F5BC}\uFE0F", gif: "\u{1F5BC}\uFE0F", svg: "\u{1F5BC}\uFE0F", webp: "\u{1F5BC}\uFE0F", mp3: "\u{1F3B5}", wav: "\u{1F3B5}", ogg: "\u{1F3B5}", flac: "\u{1F3B5}", m4a: "\u{1F3B5}", mp4: "\u{1F3AC}", webm: "\u{1F3AC}", mov: "\u{1F3AC}", zip: "\u{1F5DC}\uFE0F", pdf: "\u{1F4D5}" };
+function appGlyph(name, fallback = "\u{1F5D4}") {
+  const v = assetValue(kernelVar(`--wors-icon-${slug(name)}`));
+  if (!v || v.none) return fallback;
+  if (v.path) return h("img", { class: "wors-icon-img", src: fs.url(v.path), alt: "" });
+  return v.text;
+}
+function applyShell() {
+  const b = document.body.dataset;
+  b.taskbar = kernelVar("--wors-taskbar-position", "bottom") === "top" ? "top" : "bottom";
+  b.start = kernelVar("--wors-start-style", "list") === "grid" ? "grid" : "list";
+  b.titleButtonsSide = kernelVar("--wors-title-buttons-side", "right") === "left" ? "left" : "right";
+  b.desktopIcons = kernelVar("--wors-desktop-icons", "show") === "hide" ? "hide" : "show";
+  for (const [, w] of wins) orderButtons(w.el);
+  renderIcons();
+  for (const [, w] of wins) {
+    w.el.querySelector(".wors-title-icon").replaceChildren(appGlyph(w.proc.name, w.proc.icon || "\u{1F5D4}"));
+    w.task.querySelector(".wors-task-icon").replaceChildren(appGlyph(w.proc.name, w.proc.icon || "\u{1F5D4}"));
+  }
+}
+function orderButtons(el) {
+  const list = titleButtons(kernelVar("--wors-title-buttons"));
+  for (const name of ["minimize", "maximize", "close"]) {
+    const btn = el.querySelector(`.wors-win-${name === "minimize" ? "min" : name === "maximize" ? "max" : "close"}`);
+    if (!btn) continue;
+    const i = list.indexOf(name);
+    btn.hidden = i < 0;
+    btn.style.order = String(i);
+  }
+}
+async function startupItems() {
+  const items = parseStartup(await fs.read(STARTUP_FILE).catch(() => ""));
+  for (const it of items) {
+    const a = apps.find((x) => x.name.toLowerCase() === it.toLowerCase() || slug(x.name) === slug(it));
+    try {
+      if (a) launchApp(a);
+      else await sdk_default.open(it);
+    } catch (e) {
+      toast2(`${STARTUP_FILE}: ${it}: ${e.message}`, "wors-toast-error");
+    }
+  }
+}
+var ranScripts = /* @__PURE__ */ new Set();
+async function runScripts() {
+  let approved = {};
+  try {
+    approved = await fs.readJson(SCRIPTS_FILE);
+  } catch {
+    return;
+  }
+  for (const [file, hash] of Object.entries(approved || {})) {
+    if (!/^[\w.-]+\.js$/.test(file) || ranScripts.has(`${file}:${hash}`)) continue;
+    const text = await fs.read(`${SNIPPETS_DIR}/${file}`).catch(() => null);
+    if (text === null) continue;
+    if (await sha256(text) !== hash) {
+      toast2(`${SNIPPETS_DIR}/${file} changed since you turned it on, so it didn't run. Turn it on again in Settings.`, "wors-toast-error");
+      continue;
+    }
+    ranScripts.add(`${file}:${hash}`);
+    try {
+      (0, eval)(`(async () => {
+${text}
+})().catch((e) => console.error('${file}:', e));
+//# sourceURL=${file}`);
+    } catch (e) {
+      toast2(`${file}: ${e.message}`, "wors-toast-error");
+    }
+  }
+}
 function iconButton({ glyph, label, title, dataApp, open: open2, menu }) {
   const b = h(
     "button",
@@ -2344,7 +2635,7 @@ function longPress(el, fn) {
 function renderIcons() {
   if (!iconsEl) return;
   const appIcons = apps.map((a) => iconButton({
-    glyph: a.icon || "\u{1F5D4}",
+    glyph: appGlyph(a.name, a.icon || "\u{1F5D4}"),
     label: a.name,
     dataApp: slug(a.name),
     title: `${a.name}${a.bundled ? " (bundles its own WOrS, " + (a.size || "2.4 GB") + ")" : ""}`,
@@ -2634,7 +2925,7 @@ function toggleMenu() {
     powerMenu(r.right, r.top - 4);
   });
   const footer = h("div", { class: "wors-menu-footer" }, account, h("span", { class: "wors-grow" }), settingsBtn, power);
-  const renderApps = () => results.replaceChildren(...apps.map((a) => item(a.name, a.icon || "\u{1F5D4}", () => launchApp(a))));
+  const renderApps = () => results.replaceChildren(...apps.map((a) => item(a.name, appGlyph(a.name, a.icon || "\u{1F5D4}"), () => launchApp(a))));
   const doSearch = debounce(async () => {
     const raw = search2.value.trim();
     const q = raw.toLowerCase();
@@ -2642,7 +2933,7 @@ function toggleMenu() {
     const hits = [];
     const named = apps.filter((a) => matches(q, a.name.toLowerCase()));
     named.sort((a, b) => b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q) || a.name.localeCompare(b.name));
-    for (const a of named) hits.push(item(a.name, a.icon || "\u{1F5D4}", () => launchApp(a), "", "App"));
+    for (const a of named) hits.push(item(a.name, appGlyph(a.name, a.icon || "\u{1F5D4}"), () => launchApp(a), "", "App"));
     for (const [label, tab, icon, words] of SETTINGS_PAGES) {
       if (matches(q, `${label} ${words} settings`.toLowerCase())) hits.push(item(label, icon, () => sdk_default.run("settings", { tab }), "", "Settings"));
     }
@@ -2964,13 +3255,16 @@ function altUp() {
 }
 var themeMode = "dark";
 async function loadThemeState() {
-  themeMode = readTheme(await fs.read("/etc/user.css").catch(() => "")).mode;
+  themeMode = readTheme(await fs.read(await sdk_default.themes.lookFile()).catch(() => "")).mode;
   if (panelEl && !panelEl.hidden) renderPanel();
 }
 var isDark = () => themeMode === "auto" ? !matchMedia("(prefers-color-scheme: light)").matches : themeMode !== "light";
 async function toggleDark() {
   themeMode = isDark() ? "light" : "dark";
-  await editUserCss((css) => setTheme(css, { mode: themeMode, accent: readTheme(css).accent }));
+  const file = await sdk_default.themes.lookFile();
+  const css = await fs.read(file).catch(() => "");
+  const next = setTheme(css, { mode: themeMode, accent: readTheme(css).accent });
+  if (next !== css) await fs.write(file, next);
   if (panelEl && !panelEl.hidden) renderPanel();
 }
 async function toggleDnd() {
@@ -3551,8 +3845,14 @@ function hotkey(name, fromPid) {
     case "lock":
       lock();
       return true;
-    default:
-      return false;
+    default: {
+      const m = String(name).match(/^(run|open)\s+(.+)$/);
+      if (!m) return false;
+      const a = m[1] === "run" && apps.find((x) => x.name.toLowerCase() === m[2].toLowerCase() || slug(x.name) === slug(m[2]));
+      const go = a ? launchApp(a) : m[1] === "run" ? sdk_default.run(m[2]) : sdk_default.open(m[2]);
+      Promise.resolve(go).catch((e) => toast2(`${name}: ${e.message}`, "wors-toast-error"));
+      return true;
+    }
   }
 }
 function frameSrc(p) {
@@ -3617,7 +3917,7 @@ function openWindow(p) {
   const titlebar = h(
     "div",
     { class: "wors-titlebar" },
-    h("span", { class: "wors-title-icon" }, p.icon || "\u{1F5D4}"),
+    h("span", { class: "wors-title-icon" }, appGlyph(p.name, p.icon || "\u{1F5D4}")),
     h("span", { class: "wors-title" }, titleText, titleMeta),
     h(
       "div",
@@ -3660,7 +3960,7 @@ function openWindow(p) {
   const task = h(
     "button",
     { class: "wors-task", type: "button", "data-pid": p.pid, title: p.title || p.name },
-    h("span", { class: "wors-task-icon" }, p.icon || "\u{1F5D4}"),
+    h("span", { class: "wors-task-icon" }, appGlyph(p.name, p.icon || "\u{1F5D4}")),
     h("span", { class: "wors-task-label" }, p.title || p.name)
   );
   task.addEventListener("click", () => {
@@ -3696,6 +3996,7 @@ function openWindow(p) {
     e.preventDefault();
     task.dispatchEvent(new MouseEvent("contextmenu", { clientX: e.clientX, clientY: e.clientY, bubbles: true }));
   });
+  orderButtons(el);
   makeDraggable(w, titlebar);
   makeResizable(w, resize);
   if (KIOSK || p.args && p.args.maximized) el.classList.add("wors-maximized");
@@ -3932,12 +4233,16 @@ function onKernelMessage(msg) {
       const paths = [msg.path, msg.to].filter(Boolean);
       if (paths.some((p) => p === "/apps" || /^\/apps\/[^/]+\.wapp$/.test(p) || p === "/")) refreshApps();
       if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + "/") || DESKTOP_DIR.startsWith(p + "/"))) refreshDesktopFiles();
-      if (paths.includes("/etc/user.css")) {
-        loadCss("wors-user-css", "/etc/user.css");
+      const look = sdk_default.lookChange(msg);
+      if (look === "theme") {
+        loadCss("wors-user-css", "/etc/user.css").then(applyShell);
         loadThemeState();
       }
+      if (look === "snippets") sdk_default.loadSnippets(document).then(() => setTimeout(applyShell, 350));
+      if (paths.includes(SCRIPTS_FILE)) runScripts();
       if (paths.includes("/etc/kernel.css")) {
         loadCss("wors-kernel-css", "/etc/kernel.css").then(() => {
+          applyShell();
           for (const k of Object.keys(prefOverride)) delete prefOverride[k];
           applyPhoneMode();
           volumeIcon();
@@ -4047,6 +4352,7 @@ window.wors = {
   shutdown,
   reboot,
   hotkey,
+  keyAction: sdk_default.keyAction,
   snapTo,
   contextMenu,
   phone: () => phone,

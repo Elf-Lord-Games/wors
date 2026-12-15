@@ -42,6 +42,14 @@
   --wors-ease: cubic-bezier(.2, .8, .2, 1);
   --wors-speed: .16s;
   --wors-text-scale: 1;
+  /* The shell's layout. The window manager reads these, so a theme can move things around. */
+  --wors-taskbar-position: bottom;
+  --wors-start-style: list;
+  --wors-window-radius: var(--wors-radius);
+  --wors-window-shadow: var(--wors-shadow);
+  --wors-title-buttons: minimize maximize close;
+  --wors-title-buttons-side: right;
+  --wors-desktop-icons: show;
   color-scheme: dark;
 }
 
@@ -108,8 +116,8 @@ body.wors {
 
 .wors-window {
   position: absolute; display: flex; flex-direction: column; pointer-events: auto;
-  background: var(--wors-window-bg); border: 1px solid var(--wors-border); border-radius: var(--wors-radius);
-  box-shadow: var(--wors-shadow); overflow: hidden; min-width: 260px; min-height: 160px;
+  background: var(--wors-window-bg); border: 1px solid var(--wors-border); border-radius: var(--wors-window-radius);
+  box-shadow: var(--wors-window-shadow); overflow: hidden; min-width: 260px; min-height: 160px;
   animation: wors-pop var(--wors-speed) var(--wors-ease);
 }
 @keyframes wors-pop { from { opacity: 0; transform: scale(.96); } }
@@ -745,3 +753,23 @@ body.wors-app {
   .wors-app .toolbar input { min-width: 80px; }
   body.wors-app { touch-action: manipulation; }
 }
+
+/* ----------------------------------------------------- layout variables */
+/* The window manager turns --wors-taskbar-position and friends into these attributes on <body>. */
+
+body.wors[data-taskbar="top"]:not(.wors-phone) .wors-taskbar { top: 0; bottom: auto; border-top: 0; border-bottom: 1px solid var(--wors-border); }
+body.wors[data-taskbar="top"]:not(.wors-phone) .wors-desktop { inset: var(--wors-taskbar-height) 0 0 0; }
+body.wors[data-taskbar="top"]:not(.wors-phone) .wors-menu { top: calc(var(--wors-taskbar-height) + 8px); bottom: auto; transform-origin: top left; }
+body.wors[data-taskbar="top"]:not(.wors-phone) .wors-panel { top: calc(var(--wors-taskbar-height) + 8px); bottom: auto; }
+body.wors[data-taskbar="top"]:not(.wors-phone) .wors-toasts { top: calc(var(--wors-taskbar-height) + 12px); bottom: auto; flex-direction: column-reverse; }
+
+body.wors[data-start="grid"]:not(.wors-phone) .wors-menu { width: 520px; }
+body.wors[data-start="grid"]:not(.wors-phone) .wors-menu-apps { display: grid; grid-template-columns: repeat(4, 1fr); align-content: start; gap: 4px; }
+body.wors[data-start="grid"]:not(.wors-phone) .wors-menu-apps .wors-menu-item { flex-direction: column; text-align: center; gap: 4px; font-size: 12.5px; }
+body.wors[data-start="grid"]:not(.wors-phone) .wors-menu-apps .wors-menu-icon { width: auto; font-size: 26px; }
+body.wors[data-start="grid"]:not(.wors-phone) .wors-menu-apps .wors-menu-hint, body.wors[data-start="grid"] .wors-menu-apps .wors-menu-sub { display: none; }
+
+body.wors[data-title-buttons-side="left"] .wors-win-controls { order: -1; }
+body.wors[data-title-buttons-side="left"] .wors-titlebar { padding: 0 12px 0 6px; }
+body.wors[data-desktop-icons="hide"]:not(.wors-phone) .wors-icons { display: none; }
+.wors-icon-img { width: 1em; height: 1em; object-fit: contain; vertical-align: middle; }

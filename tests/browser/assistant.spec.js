@@ -256,7 +256,7 @@ test('the Assistant loads guides on demand, and has to read the theming guide be
   expect(results[1]).toMatch(/^200 OK\n# Theming WOrS/);
   expect(results[1]).toContain('--wors-surface-2');
   expect(results[2]).toMatch(/^2\d\d /);
-  expect(results[3]).toContain('Guides: theming, syscalls, terminal, backups');
+  expect(results[3]).toContain('Guides: theming, customizing, syscalls, terminal, backups');
 
   // The prompt carries only the index, with the user's own guide in it, not the guides themselves.
   const { system, tools } = requests[0].body;

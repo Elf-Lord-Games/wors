@@ -43,6 +43,17 @@
     label.opt { display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid var(--wors-border); border-radius: 8px; cursor: pointer; flex: 1; min-width: 200px; }
     label.opt small { display: block; color: var(--wors-muted); }
     .saved { font-size: 12px; color: var(--wors-ok); }
+    .themes, .snippets { display: flex; flex-direction: column; gap: 6px; }
+    .theme { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--wors-border); border-radius: 8px; background: var(--wors-surface); }
+    .theme[aria-current="true"] { border-color: var(--wors-accent); box-shadow: 0 0 0 1px var(--wors-accent); }
+    .theme-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .theme-name small { font-weight: 400; color: var(--wors-muted); margin-left: 6px; }
+    .theme button, .snippet button { padding: 4px 8px !important; font-size: 12.5px; }
+    .snippet { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--wors-border); border-radius: 8px; }
+    .snippet .theme-name { font-family: var(--wors-mono); font-weight: 400; font-size: 12.5px; }
+    .tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--wors-danger); color: #fff; }
+    .preview-bar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--wors-accent); }
+    #themeCss { min-height: 180px; }
     /* Network and "This computer" storage: only on bare metal (host.js). */
     .card { border: 1px solid var(--wors-border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
     .card[hidden] { display: none; }
@@ -70,10 +81,13 @@
   <div class="layout">
     <nav>
       <button data-tab="appearance" class="active">🎨 Appearance</button>
+      <button data-tab="themes">🖌️ Themes</button>
+      <button data-tab="shell">🧩 Desktop &amp; taskbar</button>
       <button data-tab="accessibility">♿ Accessibility</button>
       <button data-tab="datetime">🕒 Date &amp; time</button>
       <button data-tab="sound">🔔 Sound &amp; notifications</button>
       <button data-tab="defaults">↪️ Default apps</button>
+      <button data-tab="assistantPrefs">🤖 Assistant</button>
       <button data-tab="kernel">🧠 Kernel</button>
       <button data-tab="network" hidden>📶 Network</button>
       <button data-tab="storage">💾 Storage</button>
@@ -90,9 +104,9 @@
           </div></div>
         <div class="setting"><span><b>Accent colour</b><small>Buttons, highlights and the start button.</small></span><div class="swatches" id="accents" role="group" aria-label="Accent colour"></div></div>
       </div>
-      <h3>Themes</h3>
-      <p>Everything here is <code>/etc/user.css</code>. It is loaded into every part of WOrS, from the boot screen to the panic screen, and changes apply as you type.</p>
-      <div class="presets" id="presets"></div>
+      <p id="modeNote">Mode and accent belong to the theme you're using (<a href="#" id="toThemes">Themes</a>). With a theme, Dark shows the theme's own colours; Light and Automatic swap in WOrS's light colours.</p>
+      <h3>Your own CSS</h3>
+      <p>This is <code>/etc/user.css</code>. It loads after the theme, into every part of WOrS from the boot screen to the panic screen, and changes apply as you type.</p>
       <div class="row">
         <button id="wallpaper">🖼️ Choose wallpaper…</button>
         <button id="noWallpaper">Remove wallpaper</button>
@@ -100,6 +114,53 @@
       </div>
       <textarea id="userCss" spellcheck="false" aria-label="/etc/user.css"></textarea>
       <div class="row"><span id="userSaved" class="saved"></span></div>
+    </section>
+
+    <section id="themes">
+      <h2>Themes</h2>
+      <p>Each theme is a file in <code>/etc/themes/</code>. The one in use is an <code>@import</code> at the top of <code>/etc/user.css</code>, so your own CSS still wins. Switching is one PUT request, and it can be undone.</p>
+      <div class="row">
+        <button id="newTheme">＋ New theme</button>
+        <button id="importTheme">📥 Import…</button>
+        <input id="importInput" type="file" accept=".css,.zip,text/css" hidden>
+        <span id="themeSaved" class="saved" role="status"></span>
+      </div>
+      <div class="preview-bar" id="previewBar" hidden><span id="previewText" style="flex:1"></span><button id="keepPreview">Keep it</button><button id="endPreview">Go back</button></div>
+      <div class="themes" id="themeList" role="list" aria-label="Themes"></div>
+      <h3 id="themeEditTitle">Edit</h3>
+      <p>Changes save as you type. If it's the theme in use, everything restyles live.</p>
+      <textarea id="themeCss" spellcheck="false" aria-label="Theme CSS"></textarea>
+    </section>
+
+    <section id="shell">
+      <h2>Desktop &amp; taskbar</h2>
+      <p>These are CSS custom properties too. A theme can set them; what you choose here goes in a <code>/* wors:shell */</code> block in <code>/etc/user.css</code> and wins over the theme. "Theme's choice" removes yours.</p>
+      <div class="card" id="shellCard"></div>
+      <h3>Startup apps</h3>
+      <p>Apps (by name) or files and URLs to open when you sign in, one per line. Kept in <code>/etc/startup.json</code>.</p>
+      <textarea id="startup" spellcheck="false" aria-label="Startup apps" style="min-height: 70px; flex: none"></textarea>
+      <h3>Keyboard shortcuts</h3>
+      <p><code>/etc/shortcuts.json</code>: <code>{"Alt+B": "run browser", "Alt+K": "open /home/user/todo.txt", "Alt+T": "none"}</code>. An action is a built-in one (<code>terminal</code>, <code>files</code>, <code>assistant</code>, <code>lock</code>, <code>launcher</code>, …), <code>run &lt;app&gt;</code>, <code>open &lt;path or URL&gt;</code>, or <code>none</code> to turn a built-in shortcut off. Yours win.</p>
+      <textarea id="shortcuts" spellcheck="false" aria-label="/etc/shortcuts.json" style="min-height: 110px; flex: none"></textarea>
+      <span id="shellSaved" class="saved" role="status"></span>
+      <h3>Snippets</h3>
+      <p>Small files in <code>/etc/user.d/</code> you can switch on and off. A CSS snippet loads after <code>/etc/user.css</code> everywhere. <b>A JS snippet is code</b>: it runs in the shell with all of its power, so it is off until you turn it on here, which asks first, and it stops running if the file changes afterwards.</p>
+      <div class="row"><button id="newCssSnippet">＋ CSS snippet</button><button id="newJsSnippet">＋ JS snippet</button></div>
+      <div class="snippets" id="snippetList" role="list" aria-label="Snippets"></div>
+    </section>
+
+    <section id="assistantPrefs">
+      <h2>Assistant</h2>
+      <div class="card">
+        <div class="setting"><span><b>Ask before</b><small>Things that can be undone (themes, appearance, settings, editing files) just happen, with an Undo button in the chat. This decides what else the Assistant asks about first.</small></span></div>
+        <div class="row" role="radiogroup" aria-label="Ask before">
+          <label class="opt"><input type="radio" name="ask" value="everything"><span><b>Everything</b><small>Every change, even ones that can be undone.</small></span></label>
+          <label class="opt"><input type="radio" name="ask" value="destructive"><span><b>Destructive actions only</b><small>Deleting files, killing apps, power, factory reset, erasing a disk, installing or running code. The default.</small></span></label>
+          <label class="opt"><input type="radio" name="ask" value="nothing"><span><b>Nothing</b><small>It just does what you ask. Turning on a JS snippet still asks: that's code.</small></span></label>
+        </div>
+      </div>
+      <p>Kept as <code>--assistant-ask</code> in <code>/etc/kernel.css</code>.</p>
+      <span id="askSaved" class="saved" role="status"></span>
     </section>
 
     <section id="accessibility">

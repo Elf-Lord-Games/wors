@@ -11,6 +11,7 @@ import { watchNetwork, storageNotice, describeNetwork, networkGlyph } from './ho
 import {
   getCssVar, setCssVar, readTheme, setTheme, readA11y, setA11y, TEXT_SIZES, ACCENTS, formatTime, formatDate, ago,
   wav, SOUNDS, SHORTCUTS, snapZone, snapRect as zoneRect, MONTHS,
+  titleButtons, assetValue, parseStartup, STARTUP_FILE, SCRIPTS_FILE, SNIPPETS_DIR, sha256,
 } from './prefs.js';
 
 const qs = new URLSearchParams(location.search);
@@ -159,7 +160,8 @@ async function boot() {
     if (!r.ok) throw new Error(`POST /sys/boot -> ${r.status} ${r.statusText}`);
   });
   await step('Applying /etc/kernel.css', () => loadCss('wors-kernel-css', '/etc/kernel.css'));
-  await step('Applying /etc/user.css', () => loadCss('wors-user-css', '/etc/user.css'));
+  await step('Applying /etc/user.css and its theme', () => loadCss('wors-user-css', '/etc/user.css'));
+  await step('Applying /etc/user.d/*.css', () => W.loadSnippets(document));
   await step('Synchronising clock via GET /sys/time', async () => (await req('GET', 'sys/time')).json());
   await step('Starting init (pid 1)', () => sleep(fastBoot ? 0 : 150));
   if (!fastBoot) await sleep(400);
@@ -284,12 +286,15 @@ let lastSound = 0;
 function playSound(name) {
   if (pref('system-sounds', 'on') === 'off') return;
   const vol = Math.max(0, Math.min(100, parseFloat(pref('volume', '60')) || 0)) / 100;
+  // A theme or user.css can swap a sound: --wors-sound-notify: "/home/user/Music/ping.wav", or none.
+  const own = assetValue(kernelVar(`--wors-sound-${name}`));
+  if (own && own.none) return;
   if (!vol || !SOUNDS[name] || Date.now() - lastSound < 120) return;
   lastSound = Date.now();
   try {
     if (!soundUrls[name]) soundUrls[name] = URL.createObjectURL(new Blob([wav(SOUNDS[name])], { type: 'audio/wav' }));
     const a = document.createElement('audio');
-    a.src = soundUrls[name];
+    a.src = own && own.path ? fs.url(own.path) : soundUrls[name];
     a.volume = vol;
     const p = a.play();
     if (p && p.catch) p.catch(() => {}); // no user gesture yet: browsers keep quiet until there is one
@@ -420,6 +425,7 @@ async function desktop() {
   window.addEventListener('resize', debounce(() => { if (!phone) for (const [, w] of wins) clampToScreen(w.el); }, 150));
   watchPhoneMode();
 
+  applyShell();
   tick();
   schedule();
   trayStatus();
@@ -438,6 +444,7 @@ async function desktop() {
   else if (!locked) playSound('startup');
   const restored = await restoreSession();
   if (HOST) storageNotice(toast); // a live USB with nowhere to keep files says so
+  if (!locked) { await startupItems(); runScripts(); }
   if (kernelVar('--wapp-mode') === 'shared') {
     toast('Shared kernel mode is on. Apps will share one copy of WOrS. This is efficient, sensible, and not the WOrS way.');
   }
@@ -550,6 +557,77 @@ async function refreshDesktopFiles() {
 
 const FILE_ICONS = { dir: '📁', wapp: '🚀', txt: '📄', md: '📄', css: '🎨', js: '📜', json: '🧾', html: '🌐', png: '🖼️', jpg: '🖼️', jpeg: '🖼️', gif: '🖼️', svg: '🖼️', webp: '🖼️', mp3: '🎵', wav: '🎵', ogg: '🎵', flac: '🎵', m4a: '🎵', mp4: '🎬', webm: '🎬', mov: '🎬', zip: '🗜️', pdf: '📕' };
 
+/**
+ * An app's icon: its own, unless a theme or user.css says otherwise with
+ * --wors-icon-<app>: "🐚" (any text) or "/home/user/Pictures/shell.png" (an image).
+ */
+function appGlyph(name, fallback = '🗔') {
+  const v = assetValue(kernelVar(`--wors-icon-${slug(name)}`));
+  if (!v || v.none) return fallback;
+  if (v.path) return h('img', { class: 'wors-icon-img', src: fs.url(v.path), alt: '' });
+  return v.text;
+}
+
+/* ------------------------------------------------------------- the shell */
+
+/**
+ * Reads the layout variables (os/theme.css lists them) after a theme or
+ * user.css loads, and turns them into attributes CSS can select on, plus the
+ * order of the title-bar buttons.
+ */
+function applyShell() {
+  const b = document.body.dataset;
+  b.taskbar = kernelVar('--wors-taskbar-position', 'bottom') === 'top' ? 'top' : 'bottom';
+  b.start = kernelVar('--wors-start-style', 'list') === 'grid' ? 'grid' : 'list';
+  b.titleButtonsSide = kernelVar('--wors-title-buttons-side', 'right') === 'left' ? 'left' : 'right';
+  b.desktopIcons = kernelVar('--wors-desktop-icons', 'show') === 'hide' ? 'hide' : 'show';
+  for (const [, w] of wins) orderButtons(w.el);
+  renderIcons();
+  for (const [, w] of wins) {
+    w.el.querySelector('.wors-title-icon').replaceChildren(appGlyph(w.proc.name, w.proc.icon || '🗔'));
+    w.task.querySelector('.wors-task-icon').replaceChildren(appGlyph(w.proc.name, w.proc.icon || '🗔'));
+  }
+}
+function orderButtons(el) {
+  const list = titleButtons(kernelVar('--wors-title-buttons'));
+  for (const name of ['minimize', 'maximize', 'close']) {
+    const btn = el.querySelector(`.wors-win-${name === 'minimize' ? 'min' : name === 'maximize' ? 'max' : 'close'}`);
+    if (!btn) continue;
+    const i = list.indexOf(name);
+    btn.hidden = i < 0;
+    btn.style.order = String(i);
+  }
+}
+
+/** /etc/startup.json: apps and files to open when you sign in. */
+async function startupItems() {
+  const items = parseStartup(await fs.read(STARTUP_FILE).catch(() => ''));
+  for (const it of items) {
+    const a = apps.find((x) => x.name.toLowerCase() === it.toLowerCase() || slug(x.name) === slug(it));
+    try { if (a) launchApp(a); else await W.open(it); } catch (e) { toast(`${STARTUP_FILE}: ${it}: ${e.message}`, 'wors-toast-error'); }
+  }
+}
+
+/**
+ * JS snippets: /etc/user.d/*.js. Off unless /etc/user.d/scripts.json lists
+ * the file with the SHA-256 of the text you approved (Settings asks first),
+ * so a file that changes after you said yes doesn't run. They are code: they
+ * run in the shell with all of its power.
+ */
+const ranScripts = new Set();
+async function runScripts() {
+  let approved = {};
+  try { approved = await fs.readJson(SCRIPTS_FILE); } catch { return; }
+  for (const [file, hash] of Object.entries(approved || {})) {
+    if (!/^[\w.-]+\.js$/.test(file) || ranScripts.has(`${file}:${hash}`)) continue;
+    const text = await fs.read(`${SNIPPETS_DIR}/${file}`).catch(() => null);
+    if (text === null) continue;
+    if ((await sha256(text)) !== hash) { toast(`${SNIPPETS_DIR}/${file} changed since you turned it on, so it didn't run. Turn it on again in Settings.`, 'wors-toast-error'); continue; }
+    ranScripts.add(`${file}:${hash}`);
+    try { (0, eval)(`(async () => {\n${text}\n})().catch((e) => console.error('${file}:', e));\n//# sourceURL=${file}`); } catch (e) { toast(`${file}: ${e.message}`, 'wors-toast-error'); }
+  }
+}
+
 function iconButton({ glyph, label, title, dataApp, open, menu }) {
   const b = h('button', { class: 'wors-icon', type: 'button', role: 'listitem', 'data-app': dataApp, title },
     h('span', { class: 'wors-icon-glyph' }, glyph), h('span', { class: 'wors-icon-label' }, label));
@@ -609,7 +687,7 @@ function longPress(el, fn) {
 function renderIcons() {
   if (!iconsEl) return;
   const appIcons = apps.map((a) => iconButton({
-    glyph: a.icon || '🗔', label: a.name, dataApp: slug(a.name),
+    glyph: appGlyph(a.name, a.icon || '🗔'), label: a.name, dataApp: slug(a.name),
     title: `${a.name}${a.bundled ? ' (bundles its own WOrS, ' + (a.size || '2.4 GB') + ')' : ''}`,
     open: () => launchApp(a),
     menu: () => [
@@ -835,7 +913,7 @@ function toggleMenu() {
   });
   const footer = h('div', { class: 'wors-menu-footer' }, account, h('span', { class: 'wors-grow' }), settingsBtn, power);
 
-  const renderApps = () => results.replaceChildren(...apps.map((a) => item(a.name, a.icon || '🗔', () => launchApp(a))));
+  const renderApps = () => results.replaceChildren(...apps.map((a) => item(a.name, appGlyph(a.name, a.icon || '🗔'), () => launchApp(a))));
   const doSearch = debounce(async () => {
     const raw = search.value.trim();
     const q = raw.toLowerCase();
@@ -843,7 +921,7 @@ function toggleMenu() {
     const hits = [];
     const named = apps.filter((a) => matches(q, a.name.toLowerCase()));
     named.sort((a, b) => (b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name));
-    for (const a of named) hits.push(item(a.name, a.icon || '🗔', () => launchApp(a), '', 'App'));
+    for (const a of named) hits.push(item(a.name, appGlyph(a.name, a.icon || '🗔'), () => launchApp(a), '', 'App'));
     for (const [label, tab, icon, words] of SETTINGS_PAGES) {
       if (matches(q, `${label} ${words} settings`.toLowerCase())) hits.push(item(label, icon, () => W.run('settings', { tab }), '', 'Settings'));
     }
@@ -1090,13 +1168,17 @@ function altUp() { if (switcher) closeSwitcher(true); }
 
 let themeMode = 'dark';
 async function loadThemeState() {
-  themeMode = readTheme(await fs.read('/etc/user.css').catch(() => '')).mode;
+  themeMode = readTheme(await fs.read(await W.themes.lookFile()).catch(() => '')).mode;
   if (panelEl && !panelEl.hidden) renderPanel();
 }
 const isDark = () => (themeMode === 'auto' ? !matchMedia('(prefers-color-scheme: light)').matches : themeMode !== 'light');
 async function toggleDark() {
   themeMode = isDark() ? 'light' : 'dark';
-  await editUserCss((css) => setTheme(css, { mode: themeMode, accent: readTheme(css).accent }));
+  // The mode lives in the active theme's file, or in user.css when there is no theme.
+  const file = await W.themes.lookFile();
+  const css = await fs.read(file).catch(() => '');
+  const next = setTheme(css, { mode: themeMode, accent: readTheme(css).accent });
+  if (next !== css) await fs.write(file, next);
   if (panelEl && !panelEl.hidden) renderPanel();
 }
 async function toggleDnd() {
@@ -1532,7 +1614,15 @@ function hotkey(name, fromPid) {
     case 'shortcuts': if (overlayEl) closeOverlay(); else showShortcuts(); return true;
     case 'notifications': togglePanel(); return true;
     case 'lock': lock(); return true;
-    default: return false;
+    default: {
+      // From /etc/shortcuts.json: "run <app>" or "open <path or URL>".
+      const m = String(name).match(/^(run|open)\s+(.+)$/);
+      if (!m) return false;
+      const a = m[1] === 'run' && apps.find((x) => x.name.toLowerCase() === m[2].toLowerCase() || slug(x.name) === slug(m[2]));
+      const go = a ? launchApp(a) : m[1] === 'run' ? W.run(m[2]) : W.open(m[2]);
+      Promise.resolve(go).catch((e) => toast(`${name}: ${e.message}`, 'wors-toast-error'));
+      return true;
+    }
   }
 }
 
@@ -1594,7 +1684,7 @@ function openWindow(p) {
     return b;
   };
   const titlebar = h('div', { class: 'wors-titlebar' },
-    h('span', { class: 'wors-title-icon' }, p.icon || '🗔'),
+    h('span', { class: 'wors-title-icon' }, appGlyph(p.name, p.icon || '🗔')),
     h('span', { class: 'wors-title' }, titleText, titleMeta),
     h('div', { class: 'wors-win-controls' },
       btn('wors-win-min', 'Minimize (Alt+↓)', '–', () => minimize(p.pid)),
@@ -1622,7 +1712,7 @@ function openWindow(p) {
   Object.assign(el.style, { left: g.left + 'px', top: g.top + 'px', width: Math.min(g.width, DW) + 'px', height: Math.min(g.height, DH) + 'px' });
 
   const task = h('button', { class: 'wors-task', type: 'button', 'data-pid': p.pid, title: p.title || p.name },
-    h('span', { class: 'wors-task-icon' }, p.icon || '🗔'), h('span', { class: 'wors-task-label' }, p.title || p.name));
+    h('span', { class: 'wors-task-icon' }, appGlyph(p.name, p.icon || '🗔')), h('span', { class: 'wors-task-label' }, p.title || p.name));
   task.addEventListener('click', () => {
     const w = wins.get(p.pid);
     if (!w) return;
@@ -1652,6 +1742,7 @@ function openWindow(p) {
   el.addEventListener('pointerdown', () => focusWin(p.pid));
   titlebar.addEventListener('dblclick', () => toggleMax(p.pid));
   titlebar.addEventListener('contextmenu', (e) => { e.preventDefault(); task.dispatchEvent(new MouseEvent('contextmenu', { clientX: e.clientX, clientY: e.clientY, bubbles: true })); });
+  orderButtons(el);
   makeDraggable(w, titlebar);
   makeResizable(w, resize);
   if (KIOSK || (p.args && p.args.maximized)) el.classList.add('wors-maximized');
@@ -1856,9 +1947,13 @@ function onKernelMessage(msg) {
       // .wapp files only: installing an app writes hundreds of files into /apps/<name>/.
       if (paths.some((p) => p === '/apps' || /^\/apps\/[^/]+\.wapp$/.test(p) || p === '/')) refreshApps();
       if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + '/') || DESKTOP_DIR.startsWith(p + '/'))) refreshDesktopFiles();
-      if (paths.includes('/etc/user.css')) { loadCss('wors-user-css', '/etc/user.css'); loadThemeState(); }
+      const look = W.lookChange(msg);
+      if (look === 'theme') { loadCss('wors-user-css', '/etc/user.css').then(applyShell); loadThemeState(); }
+      if (look === 'snippets') W.loadSnippets(document).then(() => setTimeout(applyShell, 350));
+      if (paths.includes(SCRIPTS_FILE)) runScripts();
       if (paths.includes('/etc/kernel.css')) {
         loadCss('wors-kernel-css', '/etc/kernel.css').then(() => {
+          applyShell();
           for (const k of Object.keys(prefOverride)) delete prefOverride[k];
           applyPhoneMode(); volumeIcon();
           if (panelEl && !panelEl.hidden) renderPanel();
@@ -1954,7 +2049,7 @@ Press any key to reboot.`;
 }
 
 window.wors = {
-  wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, snapTo, contextMenu, phone: () => phone, home: () => phoneHome(), recents: () => openRecents(),
+  wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, keyAction: W.keyAction, snapTo, contextMenu, phone: () => phone, home: () => phoneHome(), recents: () => openRecents(),
   altUp, lock, unlock, sleep: sleepNow, signOut, openPanel, closePanel, shortcuts: showShortcuts, locked: () => locked, notifications: () => notes,
 };
 if (typeof __publish === 'function') __publish(window.wors);
