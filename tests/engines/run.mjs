@@ -6,7 +6,7 @@
 // The default is all of them; an engine that isn't installed is reported as
 // such (tests/engines/install.sh installs them on Debian). Each engine gets a
 // fresh profile and its own port, opens /tests/engines/probe.html, and reports
-// to the probe server. The boot test ends with a restart: the runner kills the
+// to the probe server. The boot test ends with a restart: the runner stops the
 // engine and starts it again on the same profile.
 //
 // Results: a JSON file (default .cache/engines/results.json) and a summary on
@@ -24,7 +24,9 @@ const flag = (name, fallback) => { const i = argv.indexOf(name); if (i < 0) retu
 const OUT = flag('--out', '.cache/engines/results.json');
 const TIMEOUT = Number(flag('--timeout', 300)) * 1000; // per launch
 const IDLE = 75000; // no report for this long: the page has stopped
-// WORS_ENGINES_SETTLE: ms to wait between the reload read-back and the kill (default 3000).
+// WORS_ENGINES_SETTLE: ms to wait between the reload read-back and the stop (default 3000).
+// How long an engine gets to quit on SIGTERM before everything left is killed.
+const STOP_MS = 15000;
 const BASE_PORT = Number(process.env.WORS_ENGINES_PORT || 47700); // never 8765 or 18080
 
 function which(names) {
@@ -141,13 +143,20 @@ function sessionPids(sid) {
   }
   return pids;
 }
+/**
+ * Stop an engine the way quitting it would: SIGTERM to the browser process
+ * alone, which then shuts its helpers down and saves what it hasn't yet.
+ * Signalling every process at once kills Chromium's storage before it
+ * flushes, losing localStorage written in the last few seconds (the sign-in,
+ * once, in CI). Whatever is still running after that is killed.
+ */
 async function stop(child) {
   const kill = (sig) => { for (const pid of sessionPids(child.pid)) try { process.kill(pid, sig); } catch { /* gone */ } };
-  kill('SIGTERM');
-  const done = await Promise.race([child.exited, new Promise((r) => setTimeout(() => r(null), 4000))]);
+  try { process.kill(child.pid, 'SIGTERM'); } catch { /* gone */ }
+  const done = await Promise.race([child.exited, new Promise((r) => setTimeout(() => r(null), STOP_MS))]);
   if (!done) { kill('SIGKILL'); await child.exited; }
   await new Promise((r) => setTimeout(r, 500));
-  kill('SIGKILL'); // helpers that outlived the main process
+  kill('SIGKILL'); // helpers that outlived the browser process
 }
 
 /** Run one launch until one of `until` steps arrives, the page goes quiet, or time runs out. */
