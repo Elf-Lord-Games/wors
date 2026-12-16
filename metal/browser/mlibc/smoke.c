@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <wors/memory.h>
 #include "user-api.h"
 
 static _Thread_local int counter = 41;
@@ -43,8 +44,11 @@ static int verify_file(void) {
 
 static int verify_mappings(void) {
     const size_t page = 4096;
+    const size_t initial = wors_resident_memory();
     char *area = mmap(NULL, 3 * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (area == MAP_FAILED || mprotect(area, 3 * page, PROT_READ | PROT_WRITE))
+    if (area == MAP_FAILED || wors_resident_memory() != initial
+        || mprotect(area, 3 * page, PROT_READ | PROT_WRITE)
+        || wors_resident_memory() != initial + 3 * page)
         return 1;
     if (area[0] || area[page] || area[2 * page])
         return 2;
@@ -65,7 +69,7 @@ static int verify_mappings(void) {
     char *replacement = mmap(area + page, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (replacement != area + page || replacement[0] || area[0] != 'a' || area[2 * page] != 'c')
         return 6;
-    return munmap(area, 3 * page) ? 7 : 0;
+    return munmap(area, 3 * page) || wors_resident_memory() != initial ? 7 : 0;
 }
 
 struct thread_test {

@@ -30,3 +30,24 @@ diff --git a/Source/WTF/wtf/PlatformOS.h b/Source/WTF/wtf/PlatformOS.h
      || defined(__unix)      \
      || defined(__unix__)
  #define WTF_OS_UNIX 1
+diff --git a/Source/WTF/wtf/generic/MemoryFootprintGeneric.cpp b/Source/WTF/wtf/generic/MemoryFootprintGeneric.cpp
+--- a/Source/WTF/wtf/generic/MemoryFootprintGeneric.cpp
++++ b/Source/WTF/wtf/generic/MemoryFootprintGeneric.cpp
+@@ -27,4 +27,7 @@
+ #include <bmalloc/bmalloc.h>
+ #include <wtf/AvailableMemory.h>
+ #include <wtf/MemoryFootprint.h>
++#if defined(__wors__)
++#include <wors/memory.h>
++#endif
+ #include <wtf/Platform.h>
+@@ -34,5 +37,9 @@
+ size_t memoryFootprint()
+ {
++#if OS(WORS)
++    return wors_resident_memory();
++#else
+     auto memoryUse = memoryStatus();
+     return memoryUse.memoryFootprint;
++#endif
+ }

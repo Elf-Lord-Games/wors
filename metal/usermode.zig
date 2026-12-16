@@ -652,6 +652,12 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             active_mappings.advise(address, length, destination != 0) catch |err| return mappingError(err);
             return 0;
         },
+        35 => {
+            const pages = active_pages orelse return -38;
+            var backed: usize = 0;
+            for (pages) |page| backed += @intFromBool(page & 0x000f_ffff_ffff_f000 != 0);
+            return @intCast(backed * page_size);
+        },
         else => return -38, // ENOSYS
     }
 }
