@@ -106,6 +106,10 @@ available. The QEMU entropy test uses the `max` CPU model.
 Call 37 reports the main thread's guarded two-megabyte stack range.
 mlibc exposes the stack bounds of the main thread and created threads through
 `pthread_getattr_np()`. File access checks use the boot filesystem's metadata.
+Calls 38–40 suspend a sibling thread, resume it, or copy its saved user
+registers while suspended. The scheduler preserves the thread's existing
+wait state. The mlibc fixture verifies that a stopped worker makes no progress,
+its saved stack pointer is in its pthread stack, and it resumes successfully.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

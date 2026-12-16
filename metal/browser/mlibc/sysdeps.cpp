@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <wors/thread.h>
 #include "user-api.h"
 
 namespace mlibc {
@@ -454,4 +455,25 @@ extern "C" int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr) {
     if (error)
         pthread_attr_destroy(attr);
     return error;
+}
+
+static int control_thread(pthread_t thread, enum wors_call operation, void *output) {
+    auto tcb = reinterpret_cast<Tcb *>(thread);
+    if (__atomic_load_n(&tcb->didExit, __ATOMIC_ACQUIRE))
+        return ESRCH;
+    auto result = wors_call(operation, __atomic_load_n(&tcb->tid, __ATOMIC_ACQUIRE),
+            reinterpret_cast<uintptr_t>(tcb), reinterpret_cast<uintptr_t>(output), 0);
+    return result < 0 ? -result : 0;
+}
+
+int wors_thread_suspend(pthread_t thread) {
+    return control_thread(thread, WORS_SUSPEND_THREAD, nullptr);
+}
+
+int wors_thread_resume(pthread_t thread) {
+    return control_thread(thread, WORS_RESUME_THREAD, nullptr);
+}
+
+int wors_thread_get_registers(pthread_t thread, struct wors_thread_registers *registers) {
+    return control_thread(thread, WORS_THREAD_REGISTERS, registers);
 }

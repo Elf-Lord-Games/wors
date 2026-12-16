@@ -18,6 +18,7 @@ pub const Thread = struct {
     frame: [saved_words]usize align(16) = undefined,
     fpu: [512]u8 align(16) = undefined,
     paused: bool = false,
+    suspended: bool = false,
     thread_pointer: usize = 0,
     wait: ?Wait = null,
 
@@ -52,7 +53,7 @@ pub const Group = struct {
         for (0..self.threads.len) |offset| {
             const index = (self.next + offset) % self.threads.len;
             const thread = &self.threads[index];
-            if (thread.entry == 0) continue;
+            if (thread.entry == 0 or thread.suspended) continue;
             if (thread.wait) |wait| {
                 if (now_ms < (wait.deadline_ms orelse continue)) continue;
                 thread.resumeFromWait(if (wait.address != null) -110 else 0);

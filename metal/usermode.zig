@@ -539,6 +539,47 @@ fn createThread(entry: usize, stack: usize, thread_pointer: usize, stack_info: u
     return @intCast(id);
 }
 
+fn controlThread(operation: usize, tid: usize, thread_pointer: usize, output: usize) isize {
+    const group = active_threads orelse return -38;
+    if (tid == 0 or tid > group.threads.len) return -3;
+    const index = tid - 1;
+    if (index == active_thread_index) return -22;
+    const thread = &group.threads[index];
+    if (thread.entry == 0 or thread.thread_pointer != thread_pointer) return -3;
+    switch (operation) {
+        38 => {
+            if (thread.suspended) return -16;
+            thread.suspended = true;
+        },
+        39 => {
+            if (!thread.suspended) return -22;
+            thread.suspended = false;
+        },
+        40 => {
+            if (!thread.suspended) return -22;
+            const Registers = extern struct {
+                stack_pointer: usize,
+                general: [15]usize,
+                instruction_pointer: usize,
+            };
+            if (!userWritable(output, @sizeOf(Registers))) return -14;
+            const registers: Registers = if (thread.paused) .{
+                // The interrupt frame follows the fifteen saved general registers.
+                .stack_pointer = thread.frame[18],
+                .general = thread.frame[0..15].*,
+                .instruction_pointer = thread.frame[15],
+            } else .{
+                .stack_pointer = thread.stack,
+                .general = @splat(0),
+                .instruction_pointer = thread.entry,
+            };
+            writeUser(output, std.mem.asBytes(&registers));
+        },
+        else => unreachable,
+    }
+    return 0;
+}
+
 fn waitWord(address: usize, expected: u32, milliseconds: usize, timed: bool) isize {
     const threads = active_threads orelse return -38;
     if (address % @sizeOf(u32) != 0) return -22;
@@ -698,6 +739,7 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             writeUser(address, std.mem.asBytes(&bounds));
             return 0;
         },
+        38, 39, 40 => return controlThread(number, address, length, destination),
         else => return -38, // ENOSYS
     }
 }

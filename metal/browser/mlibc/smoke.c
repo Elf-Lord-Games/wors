@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <wors/memory.h>
+#include <wors/thread.h>
 #include "user-api.h"
 
 static _Thread_local int counter = 41;
@@ -144,6 +145,52 @@ static void *write_pipe(void *argument) {
     return (void *)(intptr_t)(write(fd, "glib", 4) == 4 ? 0 : 1);
 }
 
+struct suspend_test {
+    int count;
+    int stop;
+};
+
+static void *count_until_stopped(void *argument) {
+    struct suspend_test *test = argument;
+    while (!__atomic_load_n(&test->stop, __ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&test->count, 1, __ATOMIC_RELEASE);
+        wors_call(WORS_YIELD, 0, 0, 0, 0);
+    }
+    return argument;
+}
+
+static int verify_suspension(void) {
+    struct suspend_test test = {0};
+    pthread_t worker;
+    if (wors_thread_suspend(pthread_self()) != EINVAL ||
+            pthread_create(&worker, NULL, count_until_stopped, &test))
+        return 1;
+    while (!__atomic_load_n(&test.count, __ATOMIC_ACQUIRE))
+        wors_call(WORS_YIELD, 0, 0, 0, 0);
+    struct wors_thread_registers registers;
+    if (wors_thread_get_registers(worker, &registers) != EINVAL ||
+            wors_thread_suspend(worker) || wors_thread_get_registers(worker, &registers))
+        return 2;
+    pthread_attr_t attr;
+    void *base;
+    size_t size;
+    if (pthread_getattr_np(worker, &attr) || pthread_attr_getstack(&attr, &base, &size) ||
+            (uintptr_t)registers.stackPointer < (uintptr_t)base ||
+            (uintptr_t)registers.stackPointer - (uintptr_t)base >= size || !registers.instructionPointer)
+        return 3;
+    pthread_attr_destroy(&attr);
+    int count = __atomic_load_n(&test.count, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < 4; ++i)
+        wors_call(WORS_YIELD, 0, 0, 0, 0);
+    if (count != __atomic_load_n(&test.count, __ATOMIC_ACQUIRE) || wors_thread_resume(worker))
+        return 4;
+    while (count == __atomic_load_n(&test.count, __ATOMIC_ACQUIRE))
+        wors_call(WORS_YIELD, 0, 0, 0, 0);
+    __atomic_store_n(&test.stop, 1, __ATOMIC_RELEASE);
+    void *result;
+    return pthread_join(worker, &result) || result != &test ? 5 : 0;
+}
+
 static int verify_pipe(void) {
     int fds[2];
     if (pipe2(fds, O_CLOEXEC | O_NONBLOCK))
@@ -226,6 +273,10 @@ int main(void) {
     int entropy_result = verify_entropy();
     if (entropy_result)
         return 50 + entropy_result;
+    int suspension_result = verify_suspension();
+    if (suspension_result)
+        return 60 + suspension_result;
+    puts("WORS_THREAD_SUSPEND_VERIFIED");
     puts("mlibc guest passed");
     free(buffer);
     return fflush(stdout) == EOF ? 4 : 0;
