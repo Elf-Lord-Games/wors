@@ -20,7 +20,7 @@ const entries_per_table = 512;
 const image_tables = 64;
 const image_pages = image_tables * entries_per_table;
 const stack_index = image_pages + 1; // Leave an unmapped guard page below the stack.
-const stack_pages = 64;
+const stack_pages = 512;
 const stack_base = code_address + stack_index * page_size;
 const stack_top = stack_base + stack_pages * page_size;
 const heap_index = stack_index + stack_pages + 1;
@@ -691,6 +691,13 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             return @intCast(backed * page_size);
         },
         36 => return readEntropy(address, length),
+        37 => {
+            if (active_threads == null or active_thread_index != 0) return -38;
+            const bounds = [2]usize{ stack_base, stack_pages * page_size };
+            if (!userWritable(address, @sizeOf(@TypeOf(bounds)))) return -14;
+            writeUser(address, std.mem.asBytes(&bounds));
+            return 0;
+        },
         else => return -38, // ENOSYS
     }
 }

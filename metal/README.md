@@ -103,6 +103,9 @@ and its access permissions.
 Call 35 counts the process’s backed user pages. Call 36 and
 `/dev/urandom` supply bytes from the CPU’s RDRAND instruction when
 available. The QEMU entropy test uses the `max` CPU model.
+Call 37 reports the main thread's guarded two-megabyte stack range.
+mlibc exposes the stack bounds of the main thread and created threads through
+`pthread_getattr_np()`. File access checks use the boot filesystem's metadata.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

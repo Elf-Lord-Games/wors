@@ -51,3 +51,29 @@ diff --git a/Source/WTF/wtf/generic/MemoryFootprintGeneric.cpp b/Source/WTF/wtf/
      return memoryUse.memoryFootprint;
 +#endif
  }
+diff --git a/Source/WTF/wtf/InlineASM.h b/Source/WTF/wtf/InlineASM.h
+--- a/Source/WTF/wtf/InlineASM.h
++++ b/Source/WTF/wtf/InlineASM.h
+@@ -71,4 +71,5 @@
+     || OS(NETBSD)              \
+     || OS(OPENBSD)             \
++    || OS(WORS)                \
+     || OS(QNX)
+     // ELF platform
+@@ -90,5 +91,6 @@
+     || OS(HURD)                \
+     || OS(NETBSD)              \
++    || OS(WORS)                \
+     || OS(QNX)                 \
+     || OS(WINDOWS)
+     // GNU as-compatible syntax.
+diff --git a/Source/JavaScriptCore/heap/BlockDirectory.cpp b/Source/JavaScriptCore/heap/BlockDirectory.cpp
+--- a/Source/JavaScriptCore/heap/BlockDirectory.cpp
++++ b/Source/JavaScriptCore/heap/BlockDirectory.cpp
+@@ -69,5 +69,5 @@
+     // FIXME: We should figure out a solution for Windows and PlayStation.
+     // QNX doesn't have mincore(), though the information can be had. But since all mapped
+     // pages are resident, does it matter?
+-#if OS(UNIX) && !PLATFORM(PLAYSTATION) && !OS(QNX) && !OS(HAIKU)
++#if OS(UNIX) && !PLATFORM(PLAYSTATION) && !OS(QNX) && !OS(HAIKU) && !OS(WORS)
+     size_t pageSize = WTF::pageSize();

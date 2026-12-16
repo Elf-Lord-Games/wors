@@ -33,8 +33,10 @@ The CMake toolchain selects freestanding x86-64 and restricts target dependency
 lookups to the WOrS sysroot. The WPE engine test currently runs on Linux. The
 standalone guest runs the framebuffer adapter compiled against the WOrS ABI.
 The cross-configure recognizes WOrS and finds the native GLib, HarfBuzz,
-ICU, and JPEG packages in the target sysroot. The next WPE dependency
-is Epoxy.
+ICU, JPEG, Epoxy, LibGcrypt, libsoup, LibTASN1, libxkbcommon, libxml2,
+PNG, SQLite and WebP packages in the target sysroot. The initial native
+build uses the low-level JavaScript interpreter and disables the optional
+sampling profiler and JIT while native machine-context support is developed.
 
 ## Build the WOrS mlibc sysroot
 

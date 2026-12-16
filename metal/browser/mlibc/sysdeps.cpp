@@ -4,9 +4,11 @@
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
 #include <poll.h>
+#include <pthread_np.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "user-api.h"
 
 namespace mlibc {
@@ -64,8 +66,18 @@ void Sysdeps<LibcPanic>::operator()() {
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {
-    static_cast<Tcb *>(pointer)->tid = sysdep<GetTid>();
-    return -wors_call(WORS_SET_THREAD_POINTER, reinterpret_cast<uintptr_t>(pointer), 0, 0, 0);
+    auto tcb = static_cast<Tcb *>(pointer);
+    tcb->tid = sysdep<GetTid>();
+    auto result = wors_call(WORS_SET_THREAD_POINTER, reinterpret_cast<uintptr_t>(pointer), 0, 0, 0);
+    if (result < 0)
+        return -result;
+    if (tcb->tid == 1 && (!tcb->stackAddr || !tcb->stackSize)) {
+        int error = sysdep<GetCurrentStackInfo>(&tcb->stackAddr, &tcb->stackSize);
+        if (error)
+            return error;
+        tcb->guardSize = 4096;
+    }
+    return 0;
 }
 
 pid_t Sysdeps<GetTid>::operator()() {
@@ -79,6 +91,22 @@ pid_t Sysdeps<GetPid>::operator()() {
 int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {
     auto result = wors_call(WORS_GET_ENTROPY, reinterpret_cast<uintptr_t>(buffer), length, 0, 0);
     return result < 0 ? -result : 0;
+}
+
+int Sysdeps<GetCurrentStackInfo>::operator()(void **base, size_t *size) {
+    auto tcb = get_current_tcb();
+    if (tcb->stackAddr && tcb->stackSize) {
+        *base = tcb->stackAddr;
+        *size = tcb->stackSize;
+        return 0;
+    }
+    uintptr_t bounds[2];
+    auto result = wors_call(WORS_GET_MAIN_STACK, reinterpret_cast<uintptr_t>(bounds), 0, 0, 0);
+    if (result < 0)
+        return -result;
+    *base = reinterpret_cast<void *>(bounds[0]);
+    *size = bounds[1];
+    return 0;
 }
 
 void Sysdeps<ThreadExit>::operator()() {
@@ -115,7 +143,7 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *argument,
     auto top = (reinterpret_cast<uintptr_t>(base) + *guard + *size) & ~uintptr_t{15};
     auto record = reinterpret_cast<ThreadBootstrap *>(top) - 1;
     *record = {entry, argument, reinterpret_cast<uintptr_t>(base), owned_length};
-    *stack_base = base;
+    *stack_base = static_cast<char *>(base) + *guard;
     *stack = record;
     return 0;
 }
@@ -185,6 +213,20 @@ int Sysdeps<Isatty>::operator()(int fd) {
     if (result < 0)
         return -result;
     return info.kind == WORS_CONSOLE ? 0 : ENOTTY;
+}
+
+int Sysdeps<Access>::operator()(const char *path, int mode) {
+    if (mode & ~(R_OK | W_OK | X_OK))
+        return EINVAL;
+    struct stat info;
+    int error = sysdep<Stat>(fsfd_target::path, -1, path, 0, &info);
+    if (error)
+        return error;
+    if (((mode & R_OK) && !(info.st_mode & S_IRUSR)) ||
+            ((mode & W_OK) && !(info.st_mode & S_IWUSR)) ||
+            ((mode & X_OK) && !(info.st_mode & S_IXUSR)))
+        return EACCES;
+    return 0;
 }
 
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int origin, off_t *out) {
@@ -403,3 +445,13 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *seconds, long *nanoseconds)
 }
 
 } // namespace mlibc
+
+extern "C" int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr) {
+    int error = pthread_attr_init(attr);
+    if (error)
+        return error;
+    error = pthread_attr_get_np(thread, attr);
+    if (error)
+        pthread_attr_destroy(attr);
+    return error;
+}

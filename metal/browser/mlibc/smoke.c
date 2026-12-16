@@ -19,6 +19,11 @@ static int verify_file(void) {
     struct stat info;
     if (stat("/wors", &info) || !S_ISDIR(info.st_mode))
         return 1;
+    if (access("/wors", R_OK | X_OK) || access("/wors/os/kernel.js", F_OK | R_OK)
+        || access("/wors/os/kernel.js", W_OK) != -1 || errno != EACCES
+        || access("/wors/nonexistent-file", F_OK) != -1 || errno != ENOENT
+        || access("/wors", 8) != -1 || errno != EINVAL)
+        return 7;
     int descriptor = open("/wors/os/kernel.js", O_RDONLY);
     if (descriptor < 0)
         return 2;
@@ -78,10 +83,21 @@ struct thread_test {
     int complete;
 };
 
+static int stack_bounds(void) {
+    pthread_attr_t attr;
+    void *base;
+    size_t size;
+    int local;
+    if (pthread_getattr_np(pthread_self(), &attr) || pthread_attr_getstack(&attr, &base, &size))
+        return 1;
+    pthread_attr_destroy(&attr);
+    return (uintptr_t)&local < (uintptr_t)base || (uintptr_t)&local - (uintptr_t)base >= size;
+}
+
 static void *thread_entry(void *argument) {
     struct thread_test *test = argument;
     pthread_mutex_lock(&test->mutex);
-    test->complete = counter == 41 ? 1 : -1;
+    test->complete = counter == 41 && !stack_bounds() ? 1 : -1;
     counter = 100;
     errno = EINVAL;
     pthread_cond_signal(&test->condition);
@@ -92,7 +108,7 @@ static void *thread_entry(void *argument) {
 static int verify_threads(void) {
     struct thread_test test = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
     pthread_t thread;
-    if (pthread_mutex_lock(&test.mutex) || pthread_create(&thread, NULL, thread_entry, &test))
+    if (stack_bounds() || pthread_mutex_lock(&test.mutex) || pthread_create(&thread, NULL, thread_entry, &test))
         return 1;
     while (!test.complete) {
         if (pthread_cond_wait(&test.condition, &test.mutex))
