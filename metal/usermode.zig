@@ -15,12 +15,12 @@ const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
 const entries_per_table = 512;
 const image_tables = 16;
 const image_pages = image_tables * entries_per_table;
-const table_count = image_tables + 1; // The last table holds the stack and heap.
 const stack_index = image_pages + 1; // Leave an unmapped guard page below the stack.
 const stack_pages = 64;
 const stack_base = code_address + stack_index * page_size;
 const stack_top = stack_base + stack_pages * page_size;
 const heap_index = stack_index + stack_pages + 1;
+const table_count = std.math.divCeil(usize, heap_index + user_heap.page_count, entries_per_table) catch unreachable;
 const heap_base = code_address + heap_index * page_size;
 const demo = @embedFile(".cache/user-demo.elf");
 const max_disk_program_size = 8 * 1024 * 1024;
@@ -36,6 +36,28 @@ var display: Display = undefined;
 var scanline: [4096]u8 = undefined;
 var active_heap: *user_heap.Heap = undefined;
 var active_endpoint: ?ipc.Endpoint = null;
+var active_thread_pointer: usize = 0;
+const fs_base_msr: u32 = 0xc0000100;
+
+fn readThreadPointer() usize {
+    var low: u32 = undefined;
+    var high: u32 = undefined;
+    asm volatile ("rdmsr"
+        : [low] "={eax}" (low),
+          [high] "={edx}" (high),
+        : [msr] "{ecx}" (fs_base_msr),
+    );
+    return (@as(usize, high) << 32) | low;
+}
+
+fn writeThreadPointer(value: usize) void {
+    asm volatile ("wrmsr"
+        :
+        : [msr] "{ecx}" (fs_base_msr),
+          [low] "{eax}" (@as(u32, @truncate(value))),
+          [high] "{edx}" (@as(u32, @truncate(value >> 32))),
+        : .{ .memory = true });
+}
 
 pub const Display = struct {
     surface: Surface,
@@ -234,6 +256,12 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         },
         10 => return sendMessage(address, length),
         11 => return receiveMessage(address, length),
+        12 => {
+            if (address != 0 and !userWritable(address, @sizeOf(usize))) return -14;
+            active_thread_pointer = address;
+            writeThreadPointer(address);
+            return 0;
+        },
         else => return -38, // ENOSYS
     }
 }
@@ -350,6 +378,9 @@ fn userPageFault() callconv(.naked) void {
 }
 
 fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
+    const kernel_thread_pointer = readThreadPointer();
+    writeThreadPointer(active_thread_pointer);
+    defer writeThreadPointer(kernel_thread_pointer);
     // Only trusted boot fixtures run here and follow the trampoline's register contract.
     return asm volatile (
         \\pushfq
@@ -519,6 +550,7 @@ pub const Program = struct {
     frame: [saved_user_words]usize align(16) = undefined,
     fpu: [512]u8 align(16) = undefined,
     paused: bool = false,
+    thread_pointer: usize = 0,
 
     pub fn open(frames: *memory.Frames, storage: Storage, path: []const u8) !?Program {
         const file = try storage.volume.lookup(storage.disk, path) orelse return null;
@@ -551,7 +583,10 @@ pub const Program = struct {
         timer.preemptUserWith(&wors_user_suspend);
         defer timer.preemptUserWith(null);
         wors_user_fault_code = 0;
+        active_thread_pointer = self.thread_pointer;
         const result = enter(self.entry, 0, false);
+        self.thread_pointer = active_thread_pointer;
+        active_thread_pointer = 0;
         self.paused = wors_paused_stack != 0;
         return if (self.paused) null else result;
     }

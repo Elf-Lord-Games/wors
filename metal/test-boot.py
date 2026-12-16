@@ -306,6 +306,9 @@ def smoke_test(args, work, scratch=None, reboot=False):
                         check_network_host(port, args.image.resolve())
                 if args.worker_program:
                     wait_for_marker(process, serial_path, WORKER_EXITED)
+                if args.mlibc:
+                    wait_for_marker(process, serial_path, "mlibc guest passed")
+                    wait_for_marker(process, serial_path, DISK_PROGRAM_EXITED)
                 if args.user_program:
                     if DISK_PROGRAM_EXITED in serial_path.read_text(errors="replace"):
                         raise RuntimeError("The disk program exited before it received input")
@@ -378,13 +381,17 @@ def main():
     parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
     parser.add_argument("--packaged-assets", action="store_true", help="boot only the VirtIO disk and check its desktop files")
-    parser.add_argument("--user-program", action="store_true", help="require the disk-loaded user program demo")
+    startup = parser.add_mutually_exclusive_group()
+    startup.add_argument("--user-program", action="store_true", help="require the disk-loaded user program demo")
+    startup.add_argument("--mlibc", action="store_true", help="require the disk-loaded mlibc smoke test")
     parser.add_argument("--worker-program", action="store_true", help="require the disk-loaded background program demo")
     parser.add_argument("--host-core", action="store_true", help="also require the WOrS HTTP host check")
     parser.add_argument("--network", action="store_true", help="use a QEMU VirtIO NIC with loopback-only forwarding")
     args = parser.parse_args()
     if args.user_program and not args.packaged_assets:
         parser.error("--user-program requires --packaged-assets")
+    if args.mlibc and not args.packaged_assets:
+        parser.error("--mlibc requires --packaged-assets")
     if args.worker_program and not args.packaged_assets:
         parser.error("--worker-program requires --packaged-assets")
     if args.host_core and not args.packaged_assets:
@@ -403,6 +410,8 @@ def main():
                     for source in work.glob(pattern):
                         shutil.copyfile(source, args.artifacts / source.name)
         print("QuickJS read the WOrS desktop files from the standalone VirtIO boot disk.")
+        if args.mlibc:
+            print("The standalone guest ran the statically linked mlibc program to completion.")
         if args.network and args.host_core:
             print("The standalone host served the WOrS desktop files and host info over TCP.")
         return

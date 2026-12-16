@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    echo "Usage: bash metal/browser/mlibc/build.sh MLIBC_ARCHIVE OUTPUT_DIRECTORY" >&2
+    exit 2
+fi
+
+port="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+archive="$(realpath "$1")"
+mkdir -p "$2"
+output="$(cd "$2" && pwd)"
+version=7.0.0
+checksum=56d62366a6a15bc3fd8741bebcb311ca543553f7b734b1e780aeae33691bd621
+printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+tar -xf "$archive" -C "$work"
+source="$work/mlibc-$version"
+
+# Reuse the upstream demo port's POSIX ABI headers and startup entry routine.
+cp -a "$source/sysdeps/demo" "$source/sysdeps/wors"
+cp "$port/sysdeps.cpp" "$port/crt1.S" "$port/../../user-api.h" "$source/sysdeps/wors/"
+sed -i "/'syscall.cpp',/d" "$source/sysdeps/wors/meson.build"
+sed -i "/^elif host_machine.system() == 'demo'/i elif host_machine.system() == 'wors'\n\tsubdir('sysdeps/wors')" "$source/meson.build"
+
+meson setup "$work/build" "$source" --cross-file "$port/cross.ini" \
+    --prefix=/usr --libdir=lib -Ddefault_library=static -Dbuildtype=release \
+    -Duse_freestnd_hdrs=enabled -Dlibgcc_dependency=false
+meson compile -C "$work/build"
+DESTDIR="$output/sysroot" meson install -C "$work/build" --no-rebuild
+sysroot="$output/sysroot"
+clang --target=x86_64-unknown-none-elf --sysroot="$sysroot" \
+    -isystem "$sysroot/usr/include" -fno-stack-protector -fno-pie -mcmodel=large \
+    -c "$port/smoke.c" -I"$port/../.." -o "$work/smoke.o"
+ld.lld -static -z max-page-size=4096 -T "$port/user.ld" -u frg_panic \
+    "$sysroot/usr/lib/crt1.o" "$work/smoke.o" "$sysroot/usr/lib/libc.a" \
+    -o "$output/mlibc-smoke.elf"

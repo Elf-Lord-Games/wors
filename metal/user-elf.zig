@@ -39,7 +39,8 @@ pub fn load(allocator: std.mem.Allocator, image: []const u8, base: usize, pages:
         const header = image[first + index * 56 ..][0..56];
         switch (get(u32, header, 0)) {
             1 => {},
-            2, 3, 7 => return error.UnsupportedUserElf, // Dynamic linking, interpreter, TLS.
+            2, 3 => return error.UnsupportedUserElf, // Dynamic linking and interpreter.
+            // Static libc reads its TLS template from the mapped ELF image.
             else => continue,
         }
         const flags = get(u32, header, 4);
@@ -89,7 +90,7 @@ test "load a static image and reject truncated and writable code segments" {
     try std.testing.expectError(error.InvalidUserElf, load(allocator, fixture[0..512], base, &pages));
     var malformed = fixture[0..fixture.len].*;
     const first = get(u64, &malformed, 32);
-    std.mem.writeInt(u32, malformed[first + 56 + 4 ..][0..4], 7, .little);
+    std.mem.writeInt(u32, malformed[first + 56 + 4 ..][0..4], 3, .little);
     try std.testing.expectError(error.InvalidUserElf, load(allocator, &malformed, base, &pages));
     try std.testing.expectEqual([_]u64{0} ** pages.len, pages);
 }

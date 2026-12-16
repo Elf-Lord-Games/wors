@@ -2,7 +2,7 @@ const std = @import("std");
 const page_size = @import("memory.zig").page_size;
 const no_execute = @import("cpu.zig").no_execute;
 
-pub const page_count = 64;
+pub const page_count = 2048;
 const user_writable = 0x07;
 const address_mask = 0x000f_ffff_ffff_f000;
 
@@ -10,7 +10,7 @@ pub const Heap = struct {
     allocator: std.mem.Allocator,
     base: usize,
     entries: *[page_count]u64,
-    runs: [page_count]u8 = @splat(0),
+    runs: [page_count]u16 = @splat(0),
 
     pub fn allocate(self: *Heap, size: usize) !usize {
         if (size == 0 or size > page_count * page_size) return error.InvalidSize;

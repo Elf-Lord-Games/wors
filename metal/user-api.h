@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 enum wors_call {
+    WORS_EXIT = 0,
     WORS_WRITE_SERIAL = 1,
     WORS_MONOTONIC_MS = 2,
     WORS_READ_FILE = 3,
@@ -16,6 +17,7 @@ enum wors_call {
     WORS_YIELD = 9,
     WORS_SEND = 10,
     WORS_RECEIVE = 11,
+    WORS_SET_THREAD_POINTER = 12,
 };
 
 enum wors_input_kind { WORS_KEY = 1, WORS_POINTER = 2 };

@@ -34,5 +34,29 @@ lookups to the WOrS sysroot. The WPE engine test currently runs on Linux. The
 standalone guest runs the framebuffer adapter compiled against the WOrS ABI.
 The current cross-configure recognizes the WOrS target and passes compiler
 checks. It stops when WPE looks for target GLib 2.70 or newer. The kernel's
-existing C syscall wrapper is the starting point for the libc and POSIX
-services required by that library.
+existing C syscall wrapper supplies the first libc services for the mlibc
+port below.
+
+## Build the WOrS mlibc sysroot
+
+Use a Linux build environment with Clang, LLD, binutils, Meson, Ninja, and
+Git. The build uses a verified mlibc 7.0.0 source archive and fetches the
+dependencies pinned in that release. From the repository root:
+
+```sh
+mkdir -p .cache/metal
+curl -fL https://codeload.github.com/managarm/mlibc/tar.gz/refs/tags/v7.0.0 \
+    -o .cache/metal/mlibc-7.0.0.tar.gz
+bash metal/browser/mlibc/build.sh .cache/metal/mlibc-7.0.0.tar.gz .cache/metal/mlibc
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-mlibc.img . \
+    --user-program .cache/metal/mlibc/mlibc-smoke.elf
+python3 metal/test-boot.py .cache/metal/wors-mlibc.img .cache/metal/mlibc-smoke \
+    --packaged-assets --mlibc
+```
+
+Build `runtime.efi` with the QuickJS build in [the boot image
+instructions](../README.md) before making the disk image. The guest test
+checks memory allocation, console output, monotonic time, and thread-local
+storage across a scheduler yield. The sysroot contains the static C library
+and headers. GLib still needs further kernel support, including file
+descriptors, memory mapping, and threads.

@@ -47,8 +47,9 @@ freestanding C fixture against the framebuffer screenshot. The input call
 ready and one when it writes an event to a 16-byte aligned buffer.
 The C fixture redraws after receiving keyboard and mouse events
 from QEMU. Guest C code can use the syscall wrapper in `metal/user-api.h`.
-Memory calls (7 and 8) allocate zeroed, page-aligned ranges from a 256 KiB user
-heap and release them by base address. The fixture checks allocation across
+Memory calls (7 and 8) allocate zeroed, page-aligned ranges from an 8 MiB user
+heap and release them by base address. Physical pages are allocated on demand.
+The fixture checks allocation across
 two pages, invalid releases, and zeroing on reuse.
 The x86-64 transition preserves the kernel's general registers and x87/SSE
 state. The fixture begins with zeroed vector registers and checks that a
