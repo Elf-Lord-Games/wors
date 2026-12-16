@@ -105,3 +105,26 @@ bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-cxx.img . \
 python3 metal/test-boot.py .cache/metal/wors-cxx.img .cache/metal/cxx-smoke \
     --packaged-assets --program-marker WORS_CXX_SMOKE_PASSED
 ```
+
+## Build the text libraries
+
+The text SDK combines the WOrS GLib sysroot and C++ runtime with ICU 77.1,
+FreeType 2.13.3, and HarfBuzz 10.4.0. The guest fixture checks case
+conversion, Swedish collation, HarfBuzz’s ICU integration, and FreeType
+initialization.
+
+```sh
+mkdir -p .cache/metal/text-archives
+curl -fL https://github.com/unicode-org/icu/releases/download/release-77-1/icu4c-77_1-src.tgz \
+    -o .cache/metal/text-archives/icu4c-77_1-src.tgz
+curl -fL https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz \
+    -o .cache/metal/text-archives/freetype-2.13.3.tar.xz
+curl -fL https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz \
+    -o .cache/metal/text-archives/harfbuzz-10.4.0.tar.xz
+bash metal/browser/text/build.sh .cache/metal/text-archives .cache/metal/glib/sysroot \
+    .cache/metal/cxx .cache/metal/text
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-text.img . \
+    --user-program .cache/metal/text/text-smoke.elf
+python3 metal/test-boot.py .cache/metal/wors-text.img .cache/metal/text-smoke \
+    --packaged-assets --program-marker WORS_TEXT_SMOKE_PASSED
+```
