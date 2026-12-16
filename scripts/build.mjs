@@ -11,7 +11,7 @@ await mkdir(out, { recursive: true });
 await build({ entryPoints: ['runtime/browser.js'], bundle: true, format: 'esm', platform: 'browser', target: 'es2022', outfile: `${out}/browser.js` });
 await build({ entryPoints: ['runtime/worker.js'], bundle: true, format: 'iife', platform: 'browser', target: 'es2022', outfile: `${out}/worker.js` });
 
-const pages = ['index.html', ...['terminal','files','browser','settings','notepad','code','photos','media','taskmgr','store','assistant','calendar','clock','weather','contacts','writer','sheets','slides'].map(name => `apps/${name}/index.html`), 'os/oauth.html', 'os/home.html', 'os/blocked.html'];
+const pages = ['index.html', ...['terminal','files','browser','settings','notepad','code','photos','media','taskmgr','store','assistant','calendar','clock','weather','contacts','chat','writer','sheets','slides'].map(name => `apps/${name}/index.html`), 'os/oauth.html', 'os/home.html', 'os/blocked.html'];
 for (const page of pages) {
   let html = await readFile(page, 'utf8');
   const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
@@ -47,5 +47,6 @@ const notices = [
   ['quickjs-emscripten-core', 'node_modules/quickjs-emscripten-core/LICENSE'],
   ['QuickJS WebAssembly', 'node_modules/@jitl/quickjs-singlefile-browser-release-sync/LICENSE'],
   ['gba.js ARM7TDMI interpreter', 'vendor/gbajs/COPYING'],
+  ['nostr-tools and the cryptography it uses', 'os/chat/vendor/LICENSES.md'],
 ];
 await writeFile('runtime/THIRD_PARTY_NOTICES.md', (await Promise.all(notices.map(async ([name, file]) => `## ${name}\n\n${await readFile(file, 'utf8')}`))).join('\n\n'));

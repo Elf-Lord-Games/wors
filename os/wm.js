@@ -455,7 +455,43 @@ async function desktop() {
   if (!NESTED && machine === 'main') {
     setTimeout(autoUpdate, 20000);
     setInterval(autoUpdate, 24 * 3600 * 1000);
+    startChat();
   }
+}
+
+/* ------------------------------------------------------------------ chat */
+
+const CHAT_ENTRY = 'apps/chat/index.html';
+let chat = null; // the chat service (os/chat.js), once Chat has been set up
+let chatStarting = null;
+
+/** Starts the chat service if Chat has ever been turned on. Before that none of its code runs. */
+function startChat() {
+  if (KIOSK || NESTED || machine !== 'main') return null;
+  return (chatStarting ||= (async () => {
+    // Listed from the top, so a machine without Chat doesn't log a 404.
+    for (const [dir, name] of [['/home/user', '.config'], ['/home/user/.config', 'chat']]) {
+      if (!(await fs.list(dir)).some((e) => e.name === name)) { chatStarting = null; return; }
+    }
+    const [{ createChat }, { default: backends }] = await Promise.all([import('./chat.js'), import('./chat/backends.js')]);
+    chat = createChat({
+      fs, backends, WebSocket, fetch, log: (e) => console.error('chat:', e),
+      isLocked: () => locked,
+      isWatching: (person) => !document.hidden && !locked && [...wins.values()].some((w) => w.proc.entry === CHAT_ENTRY && w.el.classList.contains('wors-focused') && w.titleText.textContent === `Chat: ${person.name}`),
+      notify: ({ title, body, person }) => toast(body, 'wors-toast-chat', title, { notification: { title, icon: '💬' }, icon: '💬', actions: locked ? [] : [{ label: 'Open', action: () => openChat(person) }] }),
+    });
+    addEventListener('online', () => chat.wake());
+    await chat.start();
+  })().catch((e) => { chatStarting = null; console.error('chat:', e); }));
+}
+
+/** Brings up a conversation, in the Chat window that's already open if there is one. */
+async function openChat(person) {
+  const open = [...wins].find(([, w]) => w.proc.entry === CHAT_ENTRY);
+  if (!open) { await W.run('chat', { person: person.key }); return; }
+  restore(open[0]);
+  focusWin(open[0]);
+  open[1].el.querySelector('iframe').contentWindow.postMessage({ wors: 'chat-open', person: person.key }, location.origin);
 }
 
 /* -------------------------------------------------------------- updates */
@@ -1944,6 +1980,7 @@ function onKernelMessage(msg) {
     }
     case 'fs-change': {
       const paths = [msg.path, msg.to].filter(Boolean);
+      if (chat) chat.changed(...paths); else if (paths.some((p) => p.startsWith('/home/user/.config/chat/'))) startChat();
       // .wapp files only: installing an app writes hundreds of files into /apps/<name>/.
       if (paths.some((p) => p === '/apps' || /^\/apps\/[^/]+\.wapp$/.test(p) || p === '/')) refreshApps();
       if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + '/') || DESKTOP_DIR.startsWith(p + '/'))) refreshDesktopFiles();

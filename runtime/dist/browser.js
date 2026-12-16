@@ -4032,7 +4032,8 @@ for (const name of [
   "AbortController",
   "Image",
   "FileReader",
-  "Intl"
+  "Intl",
+  "WebSocket"
 ]) if (name in window) bindings[name] = window[name];
 for (const name of [
   "fetch",

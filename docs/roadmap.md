@@ -49,7 +49,8 @@ An operating system does two jobs. It gives programs a platform (processes, file
 
 - **One user.** No accounts, no per-user home folders, no switching users.
 - **The Browser can't load every site in WOrS Lite.** Sites that refuse to be framed can't be shown in a browser tab. The desktop app and bare metal don't have this problem. This is Lite's limit, not WOrS's.
-- **Missing everyday apps:** email, printing from any app, and messaging other people ([a design for chat](chat.md)).
+- **Missing everyday apps:** email, and printing from any app.
+- **More ways to chat:** Chat only speaks Nostr so far. [The design](chat.md) has room for a relay of your own, Matrix and, on a phone, text messages.
 
 ## The plan to drop Linux
 

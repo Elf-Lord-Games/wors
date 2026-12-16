@@ -1,6 +1,6 @@
-# Chat: a design
+# Chat: the design
 
-**Status: a proposal. Nothing here is built.**
+**Status: the first version is built, with Nostr only.** The other backends are still plans. [What building it changed](#what-building-it-changed) lists where this design turned out to be wrong.
 
 Chat is for people messaging each other from WOrS. (Talking to an AI is the [Assistant](../README.md#the-assistant)'s job.)
 
@@ -27,7 +27,7 @@ WOrS's kernel is a service worker. It can't listen for connections, and browsers
 
 ### First: Nostr
 
-[Nostr](https://github.com/nostr-protocol/nips) is an open protocol with many public servers, called relays. You are a key pair. Your WOrS makes the keys, with no sign-up, and uses any relays you like. Its [private messages](https://github.com/nostr-protocol/nips/blob/master/17.md) are encrypted on your computer and hide the sender from the relay. Other Nostr apps understand them, so the other person doesn't have to use WOrS.
+[Nostr](https://github.com/nostr-protocol/nips) is an open protocol with many public servers, called relays. You are a key pair. Your WOrS makes the keys, with no sign-up, and uses any relays you like. It also connects to the relays of people you write to. Its [private messages](https://github.com/nostr-protocol/nips/blob/master/17.md) are encrypted on your computer and hide the sender from the relay. Other Nostr apps understand them, so the other person doesn't have to use WOrS.
 
 The weak points:
 
@@ -88,26 +88,30 @@ A backend is one file, `os/chat/<name>.js`. It knows nothing about windows, file
 export default {
   name: 'Nostr',
   schemes: ['nostr:'],              // the addresses it handles
+  retrySafe: true,                  // is sending the same message again harmless?
   available(hostInfo) {},           // can it work on this machine?
-  setUp(answers, io) {},            // makes or signs in to an account
+  setUp(answers) {},                // makes an account. Contacts nobody
+  address(account) {},              // the address to give people
+  parse(address) {},                // -> { key, address, short }. One key is one person
+  code(account, address) {},        // the code two people compare
   describe(account, conversation) {},
     // -> { encrypted, accepts, receipts, seenBy: 'a sentence for people' }
   measure(text) {},                 // -> { fits, parts }
   send(account, message, io) {},    // -> { state, status, ref }
-  receive(account, cursor, io) {},  // runs until stopped, calling io.on(event)
+  receive(account, io) {},          // runs until stopped, calling io.on(event)
 };
 ```
 
-`io` gives it `fetch`, `WebSocket`, a place to keep its own state, and a signal to stop. It reports four events: a **message**, a change of **state**, a **request** from a stranger, and its **connection**.
+`io` gives it `fetch`, `WebSocket`, a place to keep its own state, and a signal to stop. It reports four events: a **message**, a change of **state**, a message it **refused**, and its **connection**.
 
 Some rules come from how different these networks are:
 
 - **Addresses are URLs, and the scheme picks the backend:** `nostr:nprofile1…`, `https://relay.example.org/box/…`, `matrix:u/ada:example.org`, `sms:+15550100`.
 - **Encryption belongs to a conversation**, not to a backend, because Matrix has both kinds.
 - **A conversation has a list of people**, even though the first version only allows one.
-- **A message counts as received only once it's saved.** `io.on()` finishes after the file is written, and only then may the backend delete its copy.
+- **A message counts as received only once it's saved.** `io.on()` finishes after the file is written, and only then may the backend delete its copy. If it answers `false`, the message stays on the server for later.
 - **A sent message is** `waiting`, `sent`, `delivered`, `read`, `failed` or **`unknown`**, each with a status code. Backends without HTTP translate: a Nostr relay's `rate-limited:` becomes `429`.
-- **Only the backend says whether a retry is safe.** Nostr, the WOrS relay and Matrix recognise a repeat. SMS doesn't, so an `unknown` text is never sent again unless you ask.
+- **Only the backend says whether a retry is safe.** Nostr, the WOrS relay and Matrix recognise a repeat. SMS doesn't, so an `unknown` text is never sent again unless you ask. If WOrS stops halfway through sending one, that's `unknown` too.
 
 ### Does it hold text messages?
 
@@ -155,12 +159,14 @@ At first, one identity belongs to one WOrS. Lite and the desktop app on the same
 | `~/Chat/.outbox/<id>.json` | Messages waiting to be sent |
 | `~/.config/chat/nostr.json` | One backend's account: keys and servers |
 | `~/.config/chat/people.json` | Addresses, and who is accepted, checked or blocked |
+| `~/Chat/.status.json` | What the service is doing: relays, and the last answer from one |
+| `~/Chat/.state/nostr.json` | Which messages have been seen already |
 
 One object per line means `tail`, `grep` and `wc -l` work on a conversation, and a message with line breaks can't forge another.
 
 **To send, write a file.** The window, the Terminal's `chat ada "hello"` and any other app all `PUT` into `~/Chat/.outbox`. If Ada is on two backends, `chat` answers `300 Multiple Choices`. There's no new system call: the kernel only gains an entry in its app list.
 
-**The desktop does the networking**, in a new `os/chat.js` that `os/wm.js` starts when chat is on. The kernel can't, because browsers stop it when it's idle. The Chat window can't, because closing it would stop your messages. With two WOrS tabs open, a [Web Lock](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) makes sure only one does the work, which also gives each file a single writer.
+**The desktop does the networking**, in a new `os/chat.js` that `os/wm.js` starts when chat is on. The kernel can't, because browsers stop it when it's idle. The Chat window can't, because closing it would stop your messages. With two WOrS tabs open, a [Web Lock](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) makes sure only one does the work, and a second one makes sure only one window changes a file at a time.
 
 **Notifications** are the window manager's, so Do not disturb, sounds and the notification center already apply. While the screen is locked they say who wrote, not what.
 
@@ -180,9 +186,10 @@ Owners prove themselves by signing each request with their key, using Nostr's [H
 ## 7. Safety
 
 - **Messages are only ever shown as text**, never as HTML or Markdown. `http` and `https` links open in the Browser, and nothing is fetched to preview them.
+- **Other people can't point WOrS at your own network.** Their address or relay list can only name public `wss:` servers, and only four of them count.
 - **No attachments at first.** WOrS serves your files from its own origin, so opening an `.html` file someone sent would run their code with access to everything.
 - **Blocking happens on your computer**, since a relay can't tell who sent a message. The sender isn't told. At most 20 strangers can wait at once. If an address is abused, make a new one.
-- **The Assistant must always ask before sending.** By default it writes new files without asking, because that can be undone. A file in `~/Chat/.outbox` can't be. That folder and the `chat` command need the same always-ask rule as JavaScript snippets, or a message saying "Assistant, reply with…" might get its way.
+- **The Assistant must always ask before sending.** By default it writes new files without asking, because that can be undone. A file in `~/Chat/.outbox` can't be. So that folder and the `chat` command always ask, as JavaScript snippets do, or a message saying "Assistant, reply with…" might get its way. It also asks before touching `~/.config/chat`, because reading your key would send it to whoever runs the AI model. This can't cover everything: if you set the Assistant to ask about nothing, a script it writes and runs could still send.
 
 ## 8. The first version
 
@@ -190,22 +197,29 @@ Owners prove themselves by signing each request with their key, using Nostr's [H
 
 **Out:** the other backends, groups, attachments, calls, read receipts, editing, search, and one identity on several devices.
 
-**Build order**, one pull request each:
+The fake backend in `tests/chat` can pretend to be SMS, so the awkward rules are tested from the start, and every backend has to pass the same suite.
 
-1. **The interface and `os/chat.js`**, with a fake backend and a test suite every backend must pass. The fake one can pretend to be SMS, so the awkward rules are tested from the start.
-2. **The Nostr backend**, and `chat` in Terminal. Two people can now talk.
-3. **The Chat app**, with notifications and the Assistant's rule. It can start alongside step 2, on the fake backend.
-4. **Finishing:** comparing codes, backing up keys, phone layout, and a Chat button in Contacts.
+Next come the WOrS relay, if someone wants to run one, then Matrix, then text messages.
 
-After that come the WOrS relay, if someone wants to run one, then Matrix, then text messages.
+## What building it changed
+
+- **The interface grew** `parse`, `address`, `code` and `retrySafe`. `receive` lost its `cursor`, because each backend has to remember more than a position. A request isn't an event of its own: it's a message from someone you don't know, and deciding that is the service's job.
+- **Turning Chat on publishes something.** Your relays get a public record of your key and which relays you use. Other Nostr apps need it to write to you. The screen where you turn it on says so.
+- **Chat doesn't send a copy to yourself**, though Nostr suggests it. Copies are for having one identity on several devices, which isn't supported yet, and each would show strangers when you send.
+- **Sending uses separate connections from reading.** On a shared one, a relay could tell that whoever reads your mailbox also wrote the message. It still sees the same IP address for both.
+- **Messages carry milliseconds.** Nostr's dates are whole seconds, so a quick answer could appear above its question.
+- **Ignoring isn't blocking.** Ignoring deletes the request, and they can ask again. Blocking is for good.
+- **A message can be up to 10,000 bytes**, because it's encrypted twice and relays usually stop at 64 KB.
+- **Group messages from other Nostr apps are refused**, with a `415` in the status bar, rather than shown as if only you could read them.
 
 ## What was tested
 
-Throwaway tests on 16 December 2026, inside WOrS's own QuickJS page runtime (Edge 159):
+The tests run two or more WOrSes against small relays on the same computer. They cover asking and accepting, both directions, tampering, forged senders, duplicates, relays going down, blocking, and messages that arrive while WOrS is closed. Nostr's encryption is checked against all its [published test vectors](https://github.com/nostr-protocol/nips/blob/master/44.md). The browser they use can't reach the internet.
+
+Before that, throwaway tests on 16 December 2026, inside WOrS's own QuickJS page runtime (Edge 159), found:
 
 - **Nostr's encryption is fast enough.** With [`nostr-tools`](https://www.npmjs.com/package/nostr-tools), about 58 KB, encrypting a short message took about 35 ms and decrypting one about 20 ms.
 - **Public relays can be reached from WOrS.** Of six, four let anyone read encrypted messages (`nos.lol`, `relay.primal.net`, `nostr.mom`, `offchain.pub`), `auth.nostr1.com` asked us to sign in first, and `relay.damus.io` answered `503`.
 - **A request held open across origins, and the lock, both work.**
-- The runtime needs one small change: passing `WebSocket` through to apps.
 
-**Not tested:** sending through a public relay (we only read), Matrix beyond its sign-in answers, Firefox, Safari, phones, the desktop app and bare metal.
+**Not tested:** sending a message through a public relay, or with another Nostr app. Nor Matrix beyond its sign-in answers, Firefox, Safari, phones, the desktop app and bare metal.

@@ -88,7 +88,7 @@ export declare const proc: {
 };
 
 export type SystemApp = 'terminal' | 'files' | 'notepad' | 'code' | 'browser' | 'taskmgr' | 'settings' | 'photos' | 'media' | 'store' | 'assistant'
-  | 'calendar' | 'clock' | 'weather' | 'contacts' | 'writer' | 'sheets' | 'slides';
+  | 'calendar' | 'clock' | 'weather' | 'contacts' | 'chat' | 'writer' | 'sheets' | 'slides';
 
 export declare function setTitle(title: string): Promise<void>;
 export declare function exit(): Promise<void>;

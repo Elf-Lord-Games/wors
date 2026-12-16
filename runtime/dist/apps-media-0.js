@@ -850,6 +850,7 @@ var SYSTEM = {
   clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
   weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
   contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" },
+  chat: { name: "Chat", icon: "\u{1F4AC}", entry: "apps/chat/index.html" },
   writer: { name: "Writer", icon: "\u{1F4D8}", entry: "apps/writer/index.html" },
   sheets: { name: "Sheets", icon: "\u{1F4D7}", entry: "apps/sheets/index.html" },
   slides: { name: "Slides", icon: "\u{1F4D9}", entry: "apps/slides/index.html" }

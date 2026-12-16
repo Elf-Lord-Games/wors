@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat</title>
+  <link rel="stylesheet" href="../../os/theme.css">
+  <style>
+    /* Every class starts with chat-, so /etc/user.css can restyle any of it. */
+    [hidden] { display: none !important; }
+    .chat-main { flex: 1; display: flex; min-height: 0; }
+    .chat-people { width: 250px; flex: none; border-right: 1px solid var(--wors-border); padding: 6px; overflow: auto; }
+    .chat-heading { font-size: 11.5px; font-weight: 700; color: var(--wors-muted); padding: 10px 8px 4px; }
+    .chat-person { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .chat-person:hover { background: var(--wors-hover); filter: none; }
+    .chat-person.sel { background: var(--wors-selected); }
+    .chat-avatar { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #fff; }
+    .chat-who { min-width: 0; flex: 1; }
+    .chat-name, .chat-people .chat-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chat-sub { font-size: 12px; color: var(--wors-muted); }
+    .chat-unread { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--wors-accent); color: var(--wors-accent-fg); font: 700 11px/18px var(--wors-font); text-align: center; }
+    .chat-talk { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .chat-head { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px solid var(--wors-border); }
+    .chat-log { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; user-select: text; }
+    .chat-day { align-self: center; font-size: 12px; color: var(--wors-muted); margin: 8px 0 6px; }
+    .chat-msg { align-self: flex-start; max-width: 72%; padding: 7px 11px; border-radius: 12px; background: var(--wors-surface-2); line-height: 1.4; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .chat-msg a { color: inherit; text-decoration: underline; }
+    .chat-mine { align-self: flex-end; background: var(--wors-selected); }
+    .chat-meta { font-size: 11.5px; color: var(--wors-muted); margin: 0 4px 8px; }
+    .chat-mine-meta { align-self: flex-end; text-align: right; }
+    .chat-meta button { font-size: 11.5px; padding: 1px 7px; margin-left: 4px; }
+    .chat-warning { display: flex; gap: 8px; padding: 8px 14px; border-top: 2px solid #ffb347; background: color-mix(in srgb, #ffb347 14%, transparent); font-size: 13px; }
+    .chat-compose { display: flex; gap: 8px; align-items: flex-end; padding: 10px 14px; border-top: 1px solid var(--wors-border); }
+    .chat-compose textarea { flex: 1; min-width: 0; height: 36px; max-height: 120px; resize: none; padding: 8px 10px; font-size: 14px; }
+    .chat-compose button { height: 36px; padding: 0 16px; }
+    .chat-page { flex: 1; overflow: auto; padding: 18px 22px; }
+    .chat-page > * { max-width: 560px; }
+    .chat-page h1 { margin: 0 0 8px; font-size: 20px; }
+    .chat-page h2 { margin: 22px 0 6px; font-size: 14px; }
+    .chat-page p { margin: 0 0 10px; line-height: 1.45; }
+    .chat-page label { display: flex; flex-direction: column; gap: 3px; margin: 0 0 12px; font-size: 12.5px; color: var(--wors-muted); }
+    .chat-page label.chat-check { flex-direction: row; gap: 8px; align-items: baseline; font-size: 14px; color: inherit; margin: 0 0 8px; }
+    .chat-page textarea { min-height: 64px; resize: vertical; }
+    .chat-notice { margin: 14px 0; padding: 10px 14px; border: 1px solid var(--wors-border); border-left: 3px solid #ffb347; border-radius: 8px; }
+    .chat-notice ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.5; }
+    .chat-address { padding: 10px 12px; border-radius: 8px; background: var(--wors-input-bg); font: 12.5px/1.5 var(--wors-mono); overflow-wrap: anywhere; user-select: all; }
+    .chat-code { font: 600 22px/1.6 var(--wors-mono); letter-spacing: .04em; user-select: text; }
+    .chat-buttons { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+    .chat-error { color: var(--wors-danger); }
+    .chat-empty { margin: 14vh auto 0; text-align: center; color: var(--wors-muted); }
+    .chat-page.chat-setup { display: flex; flex-direction: column; align-items: center; }
+    .chat-page.chat-setup > * { width: 100%; }
+    #back { display: none; }
+    @media (max-width: 640px) {
+      .chat-people { width: auto; flex: 1; border-right: 0; }
+      .chat-main.showing .chat-people, .chat-main:not(.showing) .chat-talk { display: none; }
+      .chat-main.showing ~ .statusbar { display: none; }
+      .chat-msg { max-width: 86%; }
+      .chat-page { padding: 14px; }
+      #back { display: inline-block; }
+      body.chat-off #back { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar" id="bar" hidden>
+    <button id="back" aria-label="Back to the list" hidden>◀</button>
+    <button id="add" class="primary">+ Add someone</button>
+    <button id="me">My address</button>
+    <span class="grow"></span>
+    <span class="pill" id="pill" role="status"></span>
+  </div>
+  <div class="chat-main" id="main">
+    <div class="chat-people" id="people" hidden></div>
+    <div class="chat-talk" id="talk"></div>
+  </div>
+  <div class="statusbar" id="status">Ready.</div>
+  <input type="file" id="pick" accept=".json,application/json" hidden>
+  <script type="application/wors" src="../../runtime/dist/apps-chat-0.js" data-source="chat.js"></script>
+  <script type="module" src="../../runtime/dist/browser.js"></script>
+</body>
+</html>

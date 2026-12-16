@@ -2,12 +2,13 @@
 // os/os/oauth.html.js
 var qs = new URLSearchParams(location.search);
 var redirect = qs.get("redirect_uri");
-var client = qs.get("client_id") === "wors-desktop" ? "WOrS Desktop" : qs.get("client_id") || "An unknown app";
+var client = { "wors-desktop": "WOrS Desktop", "wors-chat": "Chat" }[qs.get("client_id")] || (qs.get("client_id") || "An unknown app");
 document.getElementById("client").textContent = client;
 document.getElementById("client2").textContent = client;
 var SCOPES = {
   fs: ["Read, write and delete all your files", "Including the kernel. Especially the kernel."],
   proc: ["Start and kill processes", "Every window you open, and init."],
+  chat: ["Send and receive messages", `It will connect to ${qs.getAll("server").join(", ") || "no servers"}, and to the relays of people you write to. It stays connected while WOrS is open.`],
   soul: ["Access your soul", "Optional. Required."]
 };
 var ul = document.getElementById("scopes");
@@ -32,6 +33,10 @@ function back(params) {
 }
 document.getElementById("allow").onclick = () => back({ code: Math.random().toString(36).slice(2), state: qs.get("state") || "" });
 document.getElementById("deny").onclick = () => {
+  if (qs.get("client_id") !== "wors-desktop" && redirect) {
+    back({ error: "access_denied", state: qs.get("state") || "" });
+    return;
+  }
   document.getElementById("card").style.display = "none";
   document.getElementById("denied").style.display = "block";
 };
