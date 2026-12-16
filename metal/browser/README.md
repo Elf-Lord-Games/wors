@@ -62,6 +62,8 @@ isn't needed for a first boot.
 Video, audio, WebGL, AVIF, and accessibility are off for a first boot only.
 WOrS uses Web Audio, so it has to come back.
 
+[os-calls.md](os-calls.md) lists what this build asks of the kernel, measured.
+
 ## Build the WOrS mlibc sysroot
 
 Use a Linux build environment with Clang, LLD, binutils, Meson, Ninja, and
