@@ -1,0 +1,75 @@
+--- a/gio/gunixmounts.c
++++ b/gio/gunixmounts.c
+@@ -1147,3 +1147,44 @@
++#elif defined (__wors__)
++
++/* WOrS mounts its read-only FAT boot volume at the filesystem root. */
++static char *
++get_mtab_monitor_file (void)
++{
++  return NULL;
++}
++
++static GUnixMountEntry **
++_g_unix_mounts_get_from_file (const char *table_path,
++                              uint64_t   *time_read_out,
++                              size_t     *n_entries_out)
++{
++  if (time_read_out != NULL)
++    *time_read_out = 0;
++  if (n_entries_out != NULL)
++    *n_entries_out = 0;
++  return NULL;
++}
++
++static GList *
++_g_get_unix_mounts (void)
++{
++  struct stat info;
++  GUnixMountEntry *entry;
++
++  if (stat ("/", &info) < 0 || !S_ISDIR (info.st_mode))
++    return NULL;
++
++  entry = g_new0 (GUnixMountEntry, 1);
++  entry->mount_path = g_strdup ("/");
++  entry->root_path = g_strdup ("/");
++  entry->device_path = g_strdup ("wors-boot");
++  entry->filesystem_type = g_strdup ("vfat");
++  entry->options = g_strdup ("ro");
++  entry->is_read_only = TRUE;
++  entry->is_system_internal = TRUE;
++  return g_list_prepend (NULL, entry);
++}
++
+ /* Common code {{{2 */
+ #else
+ #error No _g_get_unix_mounts() implementation for system
+@@ -1751,6 +1792,27 @@
+                                     size_t     *n_points_out)
+ {
+   /* Not supported on getfsent() systems. */
++  if (time_read_out != NULL)
++    *time_read_out = 0;
++  if (n_points_out != NULL)
++    *n_points_out = 0;
++  return NULL;
++}
++
++#elif defined (__wors__)
++
++/* The boot volume is configured by the kernel without an fstab. */
++static GList *
++_g_get_unix_mount_points (void)
++{
++  return NULL;
++}
++
++static GUnixMountPoint **
++_g_unix_mount_points_get_from_file (const char *table_path,
++                                    uint64_t   *time_read_out,
++                                    size_t     *n_points_out)
++{
+   if (time_read_out != NULL)
+     *time_read_out = 0;
+   if (n_points_out != NULL)

@@ -45,6 +45,7 @@ source="$work/glib-2.86.4"
 build="$work/build"
 (
     cd "$source"
+    git apply "$port/glib-2.86-wors.patch"
     libffi_revision=83d0cfd00d7d37af4b4349511d29f1f0512621b3
     sed -i "s/^revision=.*/revision=$libffi_revision/" subprojects/libffi.wrap
     meson subprojects download libffi
@@ -73,8 +74,8 @@ sys_root = '$sysroot'
 pkg_config_libdir = ['$sysroot/usr/lib/pkgconfig', '$sysroot/usr/share/pkgconfig']
 
 [built-in options]
-c_args = ['--sysroot=$sysroot', '-isystem', '$sysroot/usr/include', '-fPIC', '-mcmodel=large']
-cpp_args = ['--sysroot=$sysroot', '-isystem', '$sysroot/usr/include', '-fPIC', '-mcmodel=large']
+c_args = ['--sysroot=$sysroot', '-isystem', '$sysroot/usr/include', '-D__wors__', '-fPIC', '-mcmodel=large']
+cpp_args = ['--sysroot=$sysroot', '-isystem', '$sysroot/usr/include', '-D__wors__', '-fPIC', '-mcmodel=large']
 c_link_args = ['-fuse-ld=lld', '-nostdlib', '-static', '-Wl,-T,$linker', '-Wl,-u,frg_panic', '$sysroot/usr/lib/crt1.o', '-L$sysroot/usr/lib', '-lc']
 cpp_link_args = ['-fuse-ld=lld', '-nostdlib', '-static', '-Wl,-T,$linker', '-Wl,-u,frg_panic', '$sysroot/usr/lib/crt1.o', '-L$sysroot/usr/lib', '-lc']
 EOF
@@ -83,14 +84,18 @@ meson setup "$build" "$source" --cross-file "$work/wors.ini" \
     -Dtests=false -Dintrospection=disabled -Dnls=disabled -Dlibmount=disabled \
     -Dselinux=disabled -Dxattr=false -Dlibelf=disabled -Dsysprof=disabled
 # Static archives do not build their link dependencies automatically.
-ninja -C "$build" glib/libglib-2.0.a \
-    subprojects/pcre2-10.44/libpcre2-8.a subprojects/proxy-libintl/libintl.a
+ninja -C "$build" glib/libglib-2.0.a gobject/libgobject-2.0.a gmodule/libgmodule-2.0.a \
+    gthread/libgthread-2.0.a gio/libgio-2.0.a subprojects/libffi/src/libffi.a \
+    subprojects/pcre2-10.44/libpcre2-8.a subprojects/proxy-libintl/libintl.a subprojects/zlib-1.3.1/libz.a
+meson introspect --installed "$build" | python3 "$port/stage-sysroot.py" "$sysroot" "$output/sysroot"
 
 clang --target=x86_64-unknown-none-elf --sysroot="$sysroot" -isystem "$sysroot/usr/include" \
-    -I"$source/glib" -I"$build/glib" -I"$source" -I"$build" -fPIC \
+    -I"$sysroot/usr/include/glib-2.0" -I"$sysroot/usr/include/gio-unix-2.0" \
+    -I"$sysroot/usr/lib/glib-2.0/include" -fPIC \
     -c "$port/smoke.c" -o "$work/smoke.o"
+lib="$sysroot/usr/lib"
 ld.lld -static -z max-page-size=4096 -T "$linker" -u frg_panic \
-    "$sysroot/usr/lib/crt1.o" "$work/smoke.o" "$build/glib/libglib-2.0.a" \
-    "$build/subprojects/pcre2-10.44/libpcre2-8.a" "$build/subprojects/proxy-libintl/libintl.a" \
-    "$sysroot/usr/lib/libiconv.a" "$sysroot/usr/lib/libc.a" \
+    "$lib/crt1.o" "$work/smoke.o" --start-group \
+    "$lib/libgio-2.0.a" "$lib/libgobject-2.0.a" "$lib/libgmodule-2.0.a" "$lib/libglib-2.0.a" \
+    "$lib/libffi.a" "$lib/libpcre2-8.a" "$lib/libz.a" "$lib/libintl.a" "$lib/libiconv.a" "$lib/libc.a" --end-group \
     -o "$output/glib-smoke.elf"

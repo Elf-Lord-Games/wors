@@ -1,4 +1,6 @@
 #include <glib.h>
+#include <gio/gio.h>
+#include <gio/gunixmounts.h>
 #include <string.h>
 
 static void *convert_text(void *argument) {
@@ -13,6 +15,24 @@ static void *convert_text(void *argument) {
 static gboolean stop_loop(void *argument) {
     g_main_loop_quit(argument);
     return G_SOURCE_REMOVE;
+}
+
+static gboolean verify_gio(void) {
+    GList *mounts = g_unix_mount_entries_get(NULL);
+    gboolean mounted = mounts && !mounts->next
+        && strcmp(g_unix_mount_entry_get_mount_path(mounts->data), "/") == 0
+        && strcmp(g_unix_mount_entry_get_fs_type(mounts->data), "vfat") == 0
+        && g_unix_mount_entry_is_readonly(mounts->data);
+    g_list_free_full(mounts, (GDestroyNotify)g_unix_mount_entry_free);
+    if (!mounted)
+        return FALSE;
+    GFile *file = g_file_new_for_path("/wors/os/kernel.js");
+    char *contents = NULL;
+    gsize length = 0;
+    gboolean read = g_file_load_contents(file, NULL, &contents, &length, NULL, NULL);
+    g_free(contents);
+    g_object_unref(file);
+    return read && length > 1000;
 }
 
 int main(void) {
@@ -35,6 +55,8 @@ int main(void) {
     g_source_unref(timeout);
     g_main_loop_unref(loop);
     g_main_context_unref(context);
+    if (!verify_gio())
+        return 3;
     g_print("GLib guest passed\n");
     return 0;
 }

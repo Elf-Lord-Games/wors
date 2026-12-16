@@ -306,11 +306,13 @@ def smoke_test(args, work, scratch=None, reboot=False):
                         check_network_host(port, args.image.resolve())
                 if args.worker_program:
                     wait_for_marker(process, serial_path, WORKER_EXITED)
+                program_marker = args.program_marker
                 if args.mlibc:
-                    wait_for_marker(process, serial_path, "mlibc guest passed")
-                    wait_for_marker(process, serial_path, DISK_PROGRAM_EXITED)
+                    program_marker = "mlibc guest passed"
                 if args.glib:
-                    wait_for_marker(process, serial_path, "GLib guest passed")
+                    program_marker = "GLib guest passed"
+                if program_marker:
+                    wait_for_marker(process, serial_path, program_marker)
                     wait_for_marker(process, serial_path, DISK_PROGRAM_EXITED)
                 if args.user_program:
                     if DISK_PROGRAM_EXITED in serial_path.read_text(errors="replace"):
@@ -388,6 +390,7 @@ def main():
     startup.add_argument("--user-program", action="store_true", help="require the disk-loaded user program demo")
     startup.add_argument("--mlibc", action="store_true", help="require the disk-loaded mlibc smoke test")
     startup.add_argument("--glib", action="store_true", help="require the disk-loaded GLib smoke test")
+    startup.add_argument("--program-marker", help="require this serial message and a successful startup program exit")
     parser.add_argument("--worker-program", action="store_true", help="require the disk-loaded background program demo")
     parser.add_argument("--host-core", action="store_true", help="also require the WOrS HTTP host check")
     parser.add_argument("--network", action="store_true", help="use a QEMU VirtIO NIC with loopback-only forwarding")
@@ -398,6 +401,8 @@ def main():
         parser.error("--mlibc requires --packaged-assets")
     if args.glib and not args.packaged_assets:
         parser.error("--glib requires --packaged-assets")
+    if args.program_marker and not args.packaged_assets:
+        parser.error("--program-marker requires --packaged-assets")
     if args.worker_program and not args.packaged_assets:
         parser.error("--worker-program requires --packaged-assets")
     if args.host_core and not args.packaged_assets:

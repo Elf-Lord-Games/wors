@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -151,6 +152,9 @@ static int verify_pipe(void) {
 }
 
 int main(void) {
+    errno = 0;
+    if (getauxval(AT_SECURE) != 0 || errno != 0 || getauxval(AT_PAGESZ) != 4096)
+        return 5;
     char *buffer = malloc(32);
     if (!buffer)
         return 1;

@@ -32,10 +32,9 @@ cmake -S /path/to/wpewebkit-2.54.0 -B .cache/wpe-wors -G Ninja \
 The CMake toolchain selects freestanding x86-64 and restricts target dependency
 lookups to the WOrS sysroot. The WPE engine test currently runs on Linux. The
 standalone guest runs the framebuffer adapter compiled against the WOrS ABI.
-The current cross-configure recognizes the WOrS target and passes compiler
-checks. It stops when WPE looks for target GLib 2.70 or newer. The kernel's
-existing C syscall wrapper supplies the first libc services for the mlibc
-port below.
+The cross-configure recognizes WOrS and finds GLib 2.86.4, including its
+GioUnix, Thread, and Module components, in the target sysroot. The next
+dependency checked by WPE is HarfBuzz.
 
 ## Build the WOrS mlibc sysroot
 
@@ -70,10 +69,12 @@ resolver headers required by GIO. Native DNS still needs socket support.
 
 ## Boot GLib in the guest
 
-The GLib fixture reads a file through GLib, converts Latin-1 to UTF-8 in a
-GLib thread, and runs a timed source through the GLib main loop. The build
-uses the mlibc sysroot from above and requires GNU Make, pkg-config, bzip2,
-XZ, unzip, and the same Clang and Meson toolchain.
+The GLib fixture reads a file through GLib and GIO, checks the boot mount,
+converts Latin-1 to UTF-8 in a GLib thread, and runs a timed source through
+the GLib main loop. The build exports the GLib, GIO, GObject, GModule,
+and GThread development files in its output sysroot. It uses the mlibc
+sysroot from above and requires GNU Make, pkg-config, bzip2, XZ, unzip,
+and the same Clang and Meson toolchain.
 
 ```sh
 curl -fL https://download.gnome.org/sources/glib/2.86/glib-2.86.4.tar.xz \
@@ -86,4 +87,21 @@ bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-glib.img . \
     --user-program .cache/metal/glib/glib-smoke.elf
 python3 metal/test-boot.py .cache/metal/wors-glib.img .cache/metal/glib-smoke \
     --packaged-assets --glib
+```
+
+## Build the C++ runtime
+
+Use LLVM 20.1.8 with CMake and the same Clang toolchain. The fixture links
+libc++, libc++abi, and libunwind and exercises C++ strings, containers, and
+a thread in the guest.
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse --branch llvmorg-20.1.8 \
+    https://github.com/llvm/llvm-project.git .cache/metal/llvm
+git -C .cache/metal/llvm sparse-checkout set cmake runtimes llvm/cmake libc libcxx libcxxabi libunwind
+bash metal/browser/cxx/build.sh .cache/metal/llvm .cache/metal/mlibc/sysroot .cache/metal/cxx
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-cxx.img . \
+    --user-program .cache/metal/cxx/cxx-smoke.elf
+python3 metal/test-boot.py .cache/metal/wors-cxx.img .cache/metal/cxx-smoke \
+    --packaged-assets --program-marker WORS_CXX_SMOKE_PASSED
 ```
