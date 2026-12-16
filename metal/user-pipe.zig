@@ -7,9 +7,11 @@ pub const Pipe = struct {
     count: usize = 0,
     readers: usize = 0,
     writers: usize = 0,
+    read_nonblocking: bool = false,
+    write_nonblocking: bool = false,
 
-    pub fn reset(self: *Pipe) void {
-        self.* = .{ .readers = 1, .writers = 1 };
+    pub fn reset(self: *Pipe, nonblocking: bool) void {
+        self.* = .{ .readers = 1, .writers = 1, .read_nonblocking = nonblocking, .write_nonblocking = nonblocking };
     }
 
     pub fn peek(self: *const Pipe, output: []u8) usize {
@@ -40,7 +42,7 @@ pub const Pipe = struct {
 
 test "pipe data wraps and preserves unread bytes" {
     var pipe: Pipe = .{};
-    pipe.reset();
+    pipe.reset(false);
     const prefix = [_]u8{42} ** (Pipe.capacity - 2);
     pipe.append(&prefix);
     pipe.consume(prefix.len - 1);

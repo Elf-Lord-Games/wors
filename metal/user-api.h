@@ -37,8 +37,12 @@ enum wors_call {
     WORS_PIPE = 29,
     WORS_POLL = 30,
     WORS_DUP_FD = 31,
+    WORS_GET_PID = 32,
+    WORS_FD_CONTROL = 33,
 };
 
+enum wors_fd_control { WORS_FD_GET_CLOEXEC, WORS_FD_SET_CLOEXEC, WORS_FD_GET_STATUS, WORS_FD_SET_STATUS };
+enum wors_fd_flag { WORS_FD_WRITABLE = 1, WORS_FD_NONBLOCK = 2, WORS_FD_CLOEXEC = 4 };
 enum wors_file_kind { WORS_REGULAR_FILE = 1, WORS_DIRECTORY = 2, WORS_CONSOLE = 3, WORS_FIFO = 4 };
 struct wors_file_info {
     uint64_t size;

@@ -94,6 +94,8 @@ stack, and thread-local storage. Call 28 returns UTC milliseconds.
 Calls 29–31 create process-local pipes, poll descriptors, and duplicate
 descriptors. Duplicate file descriptors share a seek position. Poll and
 blocking pipe operations suspend only the calling thread.
+Call 32 returns the process ID. Call 33 reads and changes descriptor flags,
+including close-on-exec and nonblocking mode.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

@@ -124,6 +124,12 @@ static int verify_pipe(void) {
     int fds[2];
     if (pipe2(fds, O_CLOEXEC | O_NONBLOCK))
         return 1;
+    int check_flags = fcntl(fds[0], F_DUPFD_CLOEXEC, 20);
+    if (getpid() <= 0 || check_flags < 20 || fcntl(check_flags, F_GETFD) != FD_CLOEXEC
+        || fcntl(check_flags, F_SETFL, O_RDONLY) || fcntl(fds[0], F_GETFL) != O_RDONLY
+        || fcntl(fds[0], F_SETFL, O_NONBLOCK) || fcntl(check_flags, F_GETFL) != O_NONBLOCK
+        || close(check_flags))
+        return 7;
     struct pollfd item = { .fd = fds[0], .events = POLLIN };
     char bytes[4];
     if (read(fds[0], bytes, sizeof(bytes)) != -1 || errno != EAGAIN

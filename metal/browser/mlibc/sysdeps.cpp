@@ -72,6 +72,10 @@ pid_t Sysdeps<GetTid>::operator()() {
     return wors_call(WORS_GET_TID, 0, 0, 0, 0);
 }
 
+pid_t Sysdeps<GetPid>::operator()() {
+    return wors_call(WORS_GET_PID, 0, 0, 0, 0);
+}
+
 void Sysdeps<ThreadExit>::operator()() {
     wors_call(WORS_EXIT_THREAD, 0, 0, 0, 0);
     __builtin_trap();
@@ -191,7 +195,7 @@ int Sysdeps<Close>::operator()(int fd) {
 int Sysdeps<Dup>::operator()(int fd, int flags, int *out) {
     if (flags & ~O_CLOEXEC)
         return EINVAL;
-    auto result = wors_call(WORS_DUP_FD, fd, UINTPTR_MAX, 0, 0);
+    auto result = wors_call(WORS_DUP_FD, fd, UINTPTR_MAX, (flags & O_CLOEXEC) != 0, 0);
     if (result < 0)
         return -result;
     *out = result;
@@ -203,8 +207,54 @@ int Sysdeps<Dup2>::operator()(int fd, int flags, int target) {
         return EBADF;
     if (flags & ~O_CLOEXEC)
         return EINVAL;
-    auto result = wors_call(WORS_DUP_FD, fd, target, 0, 0);
+    auto result = wors_call(WORS_DUP_FD, fd, target, (flags & O_CLOEXEC) != 0, 0);
     return result < 0 ? -result : 0;
+}
+
+int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *out) {
+    intptr_t result;
+    switch (request) {
+    case F_GETFD:
+        result = wors_call(WORS_FD_CONTROL, fd, WORS_FD_GET_CLOEXEC, 0, 0);
+        if (result > 0)
+            result = FD_CLOEXEC;
+        break;
+    case F_SETFD: {
+        int flags = va_arg(args, int);
+        if (flags & ~FD_CLOEXEC)
+            return EINVAL;
+        result = wors_call(WORS_FD_CONTROL, fd, WORS_FD_SET_CLOEXEC, flags != 0, 0);
+        break;
+    }
+    case F_GETFL:
+        result = wors_call(WORS_FD_CONTROL, fd, WORS_FD_GET_STATUS, 0, 0);
+        if (result >= 0)
+            result = ((result & WORS_FD_WRITABLE) ? O_WRONLY : O_RDONLY) |
+                ((result & WORS_FD_NONBLOCK) ? O_NONBLOCK : 0);
+        break;
+    case F_SETFL: {
+        int flags = va_arg(args, int);
+        if (flags & ~(O_ACCMODE | O_NONBLOCK))
+            return ENOTSUP;
+        result = wors_call(WORS_FD_CONTROL, fd, WORS_FD_SET_STATUS,
+                (flags & O_NONBLOCK) ? WORS_FD_NONBLOCK : 0, 0);
+        break;
+    }
+    case F_DUPFD:
+    case F_DUPFD_CLOEXEC: {
+        int minimum = va_arg(args, int);
+        if (minimum < 0)
+            return EINVAL;
+        result = wors_call(WORS_DUP_FD, fd, UINTPTR_MAX, request == F_DUPFD_CLOEXEC, minimum);
+        break;
+    }
+    default:
+        return ENOTSUP;
+    }
+    if (result < 0)
+        return -result;
+    *out = result;
+    return 0;
 }
 
 int Sysdeps<Read>::operator()(int fd, void *buffer, size_t size, ssize_t *out) {
@@ -231,7 +281,9 @@ int Sysdeps<Open>::operator()(const char *path, int flags, mode_t, int *fd) {
         return EROFS;
     if (flags & O_DIRECTORY)
         return ENOTSUP;
-    auto result = wors_call(WORS_OPEN_READ, reinterpret_cast<uintptr_t>(path), strlen(path), 0, 0);
+    int native_flags = ((flags & O_CLOEXEC) ? WORS_FD_CLOEXEC : 0) |
+        ((flags & O_NONBLOCK) ? WORS_FD_NONBLOCK : 0);
+    auto result = wors_call(WORS_OPEN_READ, reinterpret_cast<uintptr_t>(path), strlen(path), native_flags, 0);
     if (result < 0)
         return -result;
     *fd = result;
@@ -269,7 +321,9 @@ int Sysdeps<FutexWait>::operator()(int *address, int expected, const timespec *t
 int Sysdeps<Pipe>::operator()(int *fds, int flags) {
     if (flags & ~(O_CLOEXEC | O_NONBLOCK))
         return EINVAL;
-    return -wors_call(WORS_PIPE, reinterpret_cast<uintptr_t>(fds), (flags & O_NONBLOCK) != 0, 0, 0);
+    int native_flags = ((flags & O_CLOEXEC) ? WORS_FD_CLOEXEC : 0) |
+        ((flags & O_NONBLOCK) ? WORS_FD_NONBLOCK : 0);
+    return -wors_call(WORS_PIPE, reinterpret_cast<uintptr_t>(fds), native_flags, 0, 0);
 }
 
 static int waitForDescriptors(pollfd *fds, nfds_t count, uintptr_t timeout, bool timed, int *events) {

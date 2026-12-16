@@ -67,3 +67,23 @@ timed futex waits. It uses thread IDs scoped to each process.
 The test also verifies pipe readiness, polling timeouts, and shared seek
 positions through duplicate descriptors. The sysroot includes the BSD
 resolver headers required by GIO. Native DNS still needs socket support.
+
+## Boot GLib in the guest
+
+The GLib fixture reads a file through GLib, converts Latin-1 to UTF-8 in a
+GLib thread, and runs a timed source through the GLib main loop. The build
+uses the mlibc sysroot from above and requires GNU Make, pkg-config, bzip2,
+XZ, unzip, and the same Clang and Meson toolchain.
+
+```sh
+curl -fL https://download.gnome.org/sources/glib/2.86/glib-2.86.4.tar.xz \
+    -o .cache/metal/glib-2.86.4.tar.xz
+curl -fL https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz \
+    -o .cache/metal/libiconv-1.18.tar.gz
+bash metal/browser/glib/build.sh .cache/metal/glib-2.86.4.tar.xz \
+    .cache/metal/libiconv-1.18.tar.gz .cache/metal/mlibc/sysroot .cache/metal/glib
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-glib.img . \
+    --user-program .cache/metal/glib/glib-smoke.elf
+python3 metal/test-boot.py .cache/metal/wors-glib.img .cache/metal/glib-smoke \
+    --packaged-assets --glib
+```
