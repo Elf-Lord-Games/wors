@@ -33,19 +33,33 @@ done
 image=$(mktemp -- "${output}.XXXXXXXX")
 assets=''
 trap 'rm -f -- "$image"; if [[ -n "$assets" ]]; then rm -r -- "$assets"; fi' EXIT
-truncate -s 65M "$image"
-sfdisk "$image" <<'EOF'
-label: dos
-start=2048, size=131072, type=ef
-EOF
 
-esp="$image@@1048576"
-mformat -i "$esp" -F -T 131072 ::
-mmd -i "$esp" ::/EFI ::/EFI/BOOT
-mcopy -i "$esp" "$boot" ::/EFI/BOOT/BOOTX64.EFI
+payload=$(stat -c %s "$boot")
+for executable in "$program" "$worker"; do
+    if [[ -n "$executable" ]]; then
+        payload=$((payload + $(stat -c %s "$executable")))
+    fi
+done
 if [[ -n "$checkout" ]]; then
     assets=$(mktemp -d)
     git -C "$checkout" archive HEAD index.html sw.js os apps runtime/dist vendor examples | tar -x -C "$assets"
+    payload=$((payload + $(du -sb "$assets" | cut -f1)))
+fi
+# Retain the original 64 MiB ESP for small fixtures. Allow room for FAT
+# metadata, directory entries and cluster rounding when packaging WebKit.
+esp_mib=$(((payload + 1048575) / 1048576 + 8))
+if ((esp_mib < 64)); then
+    esp_mib=64
+fi
+esp_sectors=$((esp_mib * 2048))
+truncate -s "$((esp_mib + 1))M" "$image"
+printf 'label: dos\nstart=2048, size=%s, type=ef\n' "$esp_sectors" | sfdisk "$image"
+
+esp="$image@@1048576"
+mformat -i "$esp" -F -T "$esp_sectors" ::
+mmd -i "$esp" ::/EFI ::/EFI/BOOT
+mcopy -i "$esp" "$boot" ::/EFI/BOOT/BOOTX64.EFI
+if [[ -n "$checkout" ]]; then
     mmd -i "$esp" ::/wors
     mcopy -s -i "$esp" "$assets"/* ::/wors/
 fi

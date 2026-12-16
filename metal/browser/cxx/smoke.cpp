@@ -15,6 +15,10 @@ int main() {
     worker.join();
     if (result != "standalone 17")
         return 1;
+    volatile __int128 dividend = (static_cast<__int128>(1) << 100) + 17;
+    volatile __int128 divisor = (static_cast<__int128>(1) << 50);
+    if (dividend / divisor != divisor || dividend % divisor != 17)
+        return 2;
     std::puts("WORS_CXX_SMOKE_PASSED");
     return 0;
 }

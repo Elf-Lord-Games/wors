@@ -94,13 +94,13 @@ python3 metal/test-boot.py .cache/metal/wors-glib.img .cache/metal/glib-smoke \
 ## Build the C++ runtime
 
 Use LLVM 20.1.8 with CMake and the same Clang toolchain. The fixture links
-libc++, libc++abi, and libunwind and exercises C++ strings, containers, and
-a thread in the guest.
+libc++, libc++abi, libunwind, and freestanding compiler-rt builtins. It
+exercises C++ strings, containers, a thread, and 128-bit arithmetic in the guest.
 
 ```sh
 git clone --depth 1 --filter=blob:none --sparse --branch llvmorg-20.1.8 \
     https://github.com/llvm/llvm-project.git .cache/metal/llvm
-git -C .cache/metal/llvm sparse-checkout set cmake runtimes llvm/cmake libc libcxx libcxxabi libunwind
+git -C .cache/metal/llvm sparse-checkout set cmake runtimes llvm/cmake libc libcxx libcxxabi libunwind compiler-rt
 bash metal/browser/cxx/build.sh .cache/metal/llvm .cache/metal/mlibc/sysroot .cache/metal/cxx
 bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-cxx.img . \
     --user-program .cache/metal/cxx/cxx-smoke.elf
