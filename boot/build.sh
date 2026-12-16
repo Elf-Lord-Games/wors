@@ -95,6 +95,12 @@ if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
 fi
 EOF
 
+# At shutdown, quit Chromium cleanly before systemd stops the login session.
+install -D -m 0755 "$SRC/boot/host/wors-quit" config/includes.chroot/usr/local/bin/wors-quit
+install -D -m 0644 "$SRC/boot/host/wors-quit.service" config/includes.chroot/etc/systemd/system/wors-quit.service
+install -d config/includes.chroot/etc/systemd/system/session-.scope.d
+printf '[Unit]\nBefore=wors-quit.service\n' > config/includes.chroot/etc/systemd/system/session-.scope.d/wors-quit.conf
+
 # Boot diagnostics, written only to the serial port (CI reads it; you never see it).
 install -D -m 0755 "$SRC/boot/host/wors-diag" config/includes.chroot/usr/local/bin/wors-diag
 install -D -m 0644 "$SRC/boot/host/wors-diag.service" config/includes.chroot/etc/systemd/system/wors-diag.service
@@ -109,6 +115,7 @@ cat > config/hooks/live/0100-wors.hook.chroot <<'EOF'
 set -e
 systemctl enable wors-host.service
 systemctl enable wors-diag.service
+systemctl enable wors-quit.service
 # The account WOrS runs as. live-config only creates it when user-setup is
 # installed, so make it here and don't depend on that.
 id user >/dev/null 2>&1 || useradd -m -s /bin/bash -c WOrS user
