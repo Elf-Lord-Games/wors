@@ -192,10 +192,17 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const mounted = if (storage) |*volume| volume else null;
     const fixture = if (mounted) |volume| try checkStorage(volume) else false;
     const user_storage: ?usermode.Storage = if (mounted) |volume| .{ .disk = &volume.disk, .volume = volume.volume } else null;
-    try usermode.verify(&frames, &serial, user_storage, fixture, .{ .surface = surface, .rgb = framebuffer.rgb, .input = &input });
+    const screen: usermode.Display = .{ .surface = surface, .rgb = framebuffer.rgb, .input = &input };
+    try usermode.verify(&frames, &serial, user_storage, fixture, screen);
     if (pointer_available) cursor.draw(surface);
     serial("WORS_METAL: user mode exit, page permissions, and ELF load verified\r\n");
     const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, mounted, fixture, &serial) else null;
+    var program: ?usermode.Program = if (user_storage) |disk| usermode.Program.open(&frames, disk) catch |err| failed: {
+        serial("WORS_METAL: optional disk program failed: ");
+        serial(@errorName(err));
+        serial("\r\n");
+        break :failed null;
+    } else null;
     serial("WORS_METAL: keyboard ready\r\n");
 
     var inverted = false;
@@ -212,6 +219,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
             }
         }
         for (0..16) |_| {
+            if (program != null) break; // The foreground program owns input.
             switch (input.next() orelse break) {
                 .pointer => |event| {
                     cursor.move(surface, event);
@@ -239,6 +247,20 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
         if (runtime_loop) |active| {
             poll_again = if (active.poll) |poll| try poll(active.state, &pending) else false;
             while (pending.pop()) |event| try active.dispatch(active.state, event);
+        }
+        if (program) |*active| {
+            cursor.erase(surface);
+            const result = try active.step(&serial, user_storage, screen);
+            if (pointer_available) cursor.draw(surface);
+            if (result) |status| {
+                active.close();
+                program = null;
+                if (status == 0) {
+                    serial("WORS_METAL: executed user program from EFI disk\r\n");
+                } else {
+                    serial(try std.fmt.bufPrint(&line, "WORS_METAL: optional disk program exited with status {d}\r\n", .{status}));
+                }
+            }
         }
     }
 }

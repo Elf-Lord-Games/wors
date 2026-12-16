@@ -13,6 +13,7 @@ enum wors_call {
     WORS_POLL_INPUT = 6,
     WORS_ALLOCATE = 7,
     WORS_RELEASE = 8,
+    WORS_YIELD = 9,
 };
 
 enum wors_input_kind { WORS_KEY = 1, WORS_POINTER = 2 };

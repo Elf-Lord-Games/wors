@@ -38,6 +38,40 @@ _start:
     int $0x80
     cmp $greeting_len, %rax
     jne fail
+    mov $2, %eax
+    int $0x80
+    lea 30000(%rax), %r12
+    mov $12345, %r14d
+    pcmpeqb %xmm3, %xmm3
+wait_for_input:
+    mov $9, %eax
+    int $0x80
+    test %rax, %rax
+    jne fail
+    cmp $12345, %r14d
+    jne fail
+    pmovmskb %xmm3, %eax
+    cmp $65535, %eax
+    jne fail
+
+    lea key_event(%rip), %rdi
+    mov $6, %eax
+    int $0x80
+    cmp $1, %rax
+    jne check_time
+    cmpl $1, key_event(%rip)
+    jne check_time
+    cmpl $0x32, key_event+4(%rip)
+    jne check_time
+    cmpl $0, key_event+8(%rip)
+    je input_done
+check_time:
+    mov $2, %eax
+    int $0x80
+    cmp %r12, %rax
+    jb wait_for_input
+    jmp fail
+input_done:
     xor %edi, %edi
     jmp exit
 fail:
@@ -60,6 +94,9 @@ large_asset:
     .fill 196609, 1, 0x71
 
 .bss
+.balign 16
+key_event:
+    .skip 16
 far_data:
     .skip 3145729
 

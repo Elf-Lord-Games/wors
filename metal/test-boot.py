@@ -290,19 +290,24 @@ def smoke_test(args, work, scratch=None, reboot=False):
                 wait_for_marker(process, serial_path, DESKTOP)
                 if args.user_program:
                     wait_for_marker(process, serial_path, DISK_PROGRAM_STARTED)
-                    wait_for_marker(process, serial_path, DISK_PROGRAM_EXITED)
-                    picture = work / "framebuffer-disk-program.ppm"
-                    with open_qmp(qmp) as stream:
-                        qmp_command(stream, "screendump", {"filename": str(picture)})
-                    width, _, pixels = read_framebuffer(picture)
-                    if pixel_at(pixels, width, 8, 14) != (51, 177, 83):
-                        raise RuntimeError("The disk-loaded program did not draw its pixel")
                 if args.network:
                     wait_for_marker(process, serial_path, NETWORK, timeout=10)
                 if args.host_core:
                     wait_for_marker(process, serial_path, HOST_TCP if args.network else HOST)
                     if args.network:
                         check_network_host(port, args.image.resolve())
+                if args.user_program:
+                    if DISK_PROGRAM_EXITED in serial_path.read_text(errors="replace"):
+                        raise RuntimeError("The disk program exited before it received input")
+                    picture = work / "framebuffer-disk-program.ppm"
+                    with open_qmp(qmp) as stream:
+                        set_key(stream, "b", True)
+                        set_key(stream, "b", False)
+                        wait_for_marker(process, serial_path, DISK_PROGRAM_EXITED)
+                        qmp_command(stream, "screendump", {"filename": str(picture)})
+                    width, _, pixels = read_framebuffer(picture)
+                    if pixel_at(pixels, width, 8, 14) != (51, 177, 83):
+                        raise RuntimeError("The disk-loaded program did not draw its pixel")
                 return
             wait_for_marker(process, serial_path, USER_INPUT_READY, timeout=45)
             with open_qmp(qmp) as stream:

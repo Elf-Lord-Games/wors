@@ -57,15 +57,17 @@ returning syscall preserves a live SSE value.
 `make-image.sh` accepts `--user-program program.elf` after the optional desktop
 checkout. It installs a trusted startup program at `/EFI/WORS/USER.ELF`.
 On a VirtIO boot disk, the kernel reads the file from FAT32 and runs it in
-user mode before starting QuickJS. The program uses the static ELF layout
+user mode alongside QuickJS. The program uses the static ELF layout
 in `metal/user-demo.ld` and returns zero through syscall 0. The current
 loader allows a file of up to 8 MiB and reserves a 32 MiB virtual image.
 Physical image pages are allocated only for ELF loadable segments. Each
 program has a 256 KiB stack with a guard page. The disk demo reads a 192 KiB
 asset, verifies writable zeroed data 3 MiB into its BSS, and writes 96 KiB
-below the stack top. The guest
-completes the startup program before starting its main event loop. A load
-error or nonzero exit is logged on COM1 and boot continues.
+below the stack top. The startup program owns input while it runs. Syscall 9
+yields to the kernel and returns zero when execution resumes. The test
+serves the desktop over TCP while the program yields, then sends a key to
+let it exit. Scheduling is cooperative and currently supports one native
+program. A load error or nonzero exit is logged on COM1.
 The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it

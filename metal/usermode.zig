@@ -57,6 +57,9 @@ pub const Storage = struct {
 export var wors_user_saved_stack: usize = 0;
 export var wors_user_saved_ip: usize = 0;
 export var wors_user_fault_code: usize = 0;
+export var wors_paused_stack: usize = 0;
+export var wors_user_can_yield: u8 = 0;
+export var wors_paused_fpu: [512]u8 align(16) = undefined;
 export var wors_kernel_fpu: [512]u8 align(16) = undefined;
 export const wors_initial_user_fpu: [512]u8 align(16) = initialFpu();
 
@@ -202,6 +205,28 @@ fn userSyscall() callconv(.naked) void {
         \\mov %%rdi, %%rax
         \\jmp wors_user_resume
         \\1:
+        \\cmp $9, %%rax
+        \\jne 3f
+        \\cmpb $0, wors_user_can_yield(%%rip)
+        \\je 3f
+        \\pushq %%rcx
+        \\pushq %%rdx
+        \\pushq %%rbx
+        \\pushq %%rbp
+        \\pushq %%rsi
+        \\pushq %%rdi
+        \\pushq %%r8
+        \\pushq %%r9
+        \\pushq %%r10
+        \\pushq %%r11
+        \\pushq %%r12
+        \\pushq %%r13
+        \\pushq %%r14
+        \\pushq %%r15
+        \\fxsave64 wors_paused_fpu(%%rip)
+        \\movq %%rsp, wors_paused_stack(%%rip)
+        \\jmp wors_user_resume
+        \\3:
         \\pushq %%rcx
         \\pushq %%rdx
         \\pushq %%r8
@@ -276,12 +301,14 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
         \\movq %%rsp, wors_user_saved_stack(%%rip)
         \\leaq 1f(%%rip), %%rcx
         \\movq %%rcx, wors_user_saved_ip(%%rip)
+        \\fxsave64 wors_kernel_fpu(%%rip)
+        \\cmpq $0, wors_paused_stack(%%rip)
+        \\jne 2f
         \\pushq %[user_ss]
         \\pushq %[stack]
         \\pushq $0x202
         \\pushq %[user_cs]
         \\pushq %[entry]
-        \\fxsave64 wors_kernel_fpu(%%rip)
         \\fxrstor64 wors_initial_user_fpu(%%rip)
         // RDX and R9 carry the boot fixture arguments.
         \\xorl %%eax, %%eax
@@ -297,6 +324,26 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
         \\xorl %%r13d, %%r13d
         \\xorl %%r14d, %%r14d
         \\xorl %%r15d, %%r15d
+        \\iretq
+        \\2:
+        \\movq wors_paused_stack(%%rip), %%rsp
+        \\movq $0, wors_paused_stack(%%rip)
+        \\fxrstor64 wors_paused_fpu(%%rip)
+        \\popq %%r15
+        \\popq %%r14
+        \\popq %%r13
+        \\popq %%r12
+        \\popq %%r11
+        \\popq %%r10
+        \\popq %%r9
+        \\popq %%r8
+        \\popq %%rdi
+        \\popq %%rsi
+        \\popq %%rbp
+        \\popq %%rbx
+        \\popq %%rdx
+        \\popq %%rcx
+        \\xorl %%eax, %%eax
         \\iretq
         \\1:
         \\fxrstor64 wors_kernel_fpu(%%rip)
@@ -331,76 +378,124 @@ fn flush(cr3: usize) void {
         : .{ .memory = true });
 }
 
-fn runDiskProgram(
-    allocator: std.mem.Allocator,
-    storage: Storage,
-    stack: []u8,
-    mappings: []u64,
-    heap: *user_heap.Heap,
-    cr3: usize,
-) !bool {
-    const file = try storage.volume.lookup(storage.disk, disk_program_path) orelse return false;
-    if (file.directory or file.size == 0 or file.size > max_disk_program_size) return error.InvalidDiskUserProgram;
-    const bytes = try allocator.alloc(u8, file.size);
-    defer allocator.free(bytes);
-    try storage.volume.readFile(storage.disk, file, bytes);
+const AddressSpace = struct {
+    pages: []align(page_size) u8,
+    mappings: *[table_count * entries_per_table]u64,
+    heap: user_heap.Heap,
 
-    heap.deinit();
-    elf.unload(allocator, mappings);
-    @memset(stack, 0);
-    const entry = try elf.load(allocator, bytes, code_address, mappings);
-    flush(cr3);
-    wors_user_fault_code = 0;
-    if (enter(entry, 0, false) != 0) return error.DiskUserProgramFailed;
-    return true;
-}
+    fn init(allocator: std.mem.Allocator) !AddressSpace {
+        const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (2 + table_count + stack_pages) * page_size);
+        @memset(pages, 0);
+        const tables: *[2 + table_count][entries_per_table]u64 = @ptrCast(pages.ptr);
+        const mappings: *[table_count * entries_per_table]u64 = @ptrCast(&tables[2]);
+        const stack = pages[(2 + table_count) * page_size ..];
+        tables[0][0] = @intFromPtr(&tables[1]) | user_writable;
+        for (0..table_count) |index| tables[1][index] = @intFromPtr(&tables[2 + index]) | user_writable;
+        for (mappings[stack_index..][0..stack_pages], 0..) |*entry, index| {
+            entry.* = @intFromPtr(stack.ptr + index * page_size) | user_writable | cpu.no_execute;
+        }
+        return .{
+            .pages = pages,
+            .mappings = mappings,
+            .heap = .{
+                .allocator = allocator,
+                .base = heap_base,
+                .entries = mappings[heap_index..][0..user_heap.page_count],
+            },
+        };
+    }
+
+    fn deinit(self: *AddressSpace) void {
+        const allocator = self.heap.allocator;
+        self.heap.deinit();
+        elf.unload(allocator, self.mappings[0..image_pages]);
+        allocator.free(self.pages);
+    }
+
+    fn activate(self: *AddressSpace, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display) !Activation {
+        const cr3 = asm volatile ("mov %%cr3, %[out]"
+            : [out] "=r" (-> usize),
+        );
+        const root: *[512]u64 = @ptrFromInt(cr3 & ~@as(usize, page_size - 1));
+        if (root[1] != 0) return error.UserSlotInUse;
+        root[1] = @intFromPtr(self.pages.ptr) | user_writable;
+        flush(cr3);
+        active_heap = &self.heap;
+        active_pages = self.mappings;
+        mounted = storage;
+        console = log;
+        display = screen;
+        return .{ .cr3 = cr3, .root = root, .gates = timer.installUserProofGates(&userSyscall, &userPageFault) };
+    }
+};
+
+const Activation = struct {
+    cr3: usize,
+    root: *[512]u64,
+    gates: timer.UserProofGates,
+
+    fn restore(self: Activation) void {
+        self.gates.restore();
+        active_pages = null;
+        mounted = null;
+        self.root[1] = 0;
+        flush(self.cr3);
+    }
+};
+
+pub const Program = struct {
+    space: AddressSpace,
+    entry: usize,
+
+    pub fn open(frames: *memory.Frames, storage: Storage) !?Program {
+        const file = try storage.volume.lookup(storage.disk, disk_program_path) orelse return null;
+        if (file.directory or file.size == 0 or file.size > max_disk_program_size) return error.InvalidDiskUserProgram;
+        const allocator = frames.allocator();
+        const bytes = try allocator.alloc(u8, file.size);
+        defer allocator.free(bytes);
+        try storage.volume.readFile(storage.disk, file, bytes);
+        var space = try AddressSpace.init(allocator);
+        errdefer space.deinit();
+        const entry = try elf.load(allocator, bytes, code_address, space.mappings[0..image_pages]);
+        return .{ .space = space, .entry = entry };
+    }
+
+    pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display) !?usize {
+        const activation = try self.space.activate(log, storage, screen);
+        defer activation.restore();
+        wors_user_can_yield = 1;
+        defer wors_user_can_yield = 0;
+        wors_user_fault_code = 0;
+        const result = enter(self.entry, 0, false);
+        return if (wors_paused_stack != 0) null else result;
+    }
+
+    pub fn close(self: *Program) void {
+        wors_paused_stack = 0;
+        self.space.deinit();
+    }
+};
 
 pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool, screen: Display) !void {
     try cpu.enableNoExecute();
     const allocator = frames.allocator();
-    const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (3 + table_count + stack_pages) * page_size);
-    defer allocator.free(pages);
-    @memset(pages, 0);
-    const tables: *[2 + table_count][entries_per_table]u64 = @ptrCast(pages.ptr);
-    const mappings: *[table_count * entries_per_table]u64 = @ptrCast(&tables[2]);
-    const image_mappings = mappings[0..image_pages];
-    const code = pages[(2 + table_count) * page_size ..][0..page_size];
-    const stack = pages[(3 + table_count) * page_size ..];
-    tables[0][0] = @intFromPtr(&tables[1]) | user_writable;
-    for (0..table_count) |index| tables[1][index] = @intFromPtr(&tables[2 + index]) | user_writable;
+    var space = try AddressSpace.init(allocator);
+    defer space.deinit();
+    const code = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), page_size);
+    defer allocator.free(code);
+    const activation = try space.activate(log, storage, screen);
+    defer activation.restore();
+
+    try verifyProtection(space.mappings, code, activation.cr3);
+    const entry = try elf.load(allocator, demo, code_address, space.mappings[0..image_pages]);
+    flush(activation.cr3);
+    if (enter(entry, @intFromPtr(code.ptr), test_disk) != 42) return error.UserElfExitFailed;
+}
+
+fn verifyProtection(mappings: *[table_count * entries_per_table]u64, code: []u8, cr3: usize) !void {
     mappings[0] = @intFromPtr(code.ptr) | user_readonly;
-    for (mappings[stack_index..][0..stack_pages], 0..) |*entry, index| {
-        entry.* = @intFromPtr(stack.ptr + index * page_size) | user_writable | cpu.no_execute;
-    }
-
-    const cr3 = asm volatile ("mov %%cr3, %[out]"
-        : [out] "=r" (-> usize),
-    );
-    const root: *[512]u64 = @ptrFromInt(cr3 & ~@as(usize, page_size - 1));
-    if (root[1] != 0) return error.UserProofSlotInUse;
-    root[1] = @intFromPtr(&tables[0]) | user_writable;
-    defer {
-        root[1] = 0;
-        flush(cr3);
-    }
-
-    var heap: user_heap.Heap = .{
-        .allocator = allocator,
-        .base = heap_base,
-        .entries = mappings[heap_index..][0..user_heap.page_count],
-    };
-    active_heap = &heap;
-    defer heap.deinit();
-
-    const gates = timer.installUserProofGates(&userSyscall, &userPageFault);
-    defer gates.restore();
-    active_pages = mappings;
-    defer active_pages = null;
-    mounted = storage;
-    defer mounted = null;
-    console = log;
-    display = screen;
-
+    defer mappings[0] = 0;
+    flush(cr3);
     // push $42; pop %rdi; xor %eax,%eax; int $0x80; ud2
     @memcpy(code[0..9], &[_]u8{ 0x6a, 42, 0x5f, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
     if (enter(code_address, 0, false) != 42) return error.UserProofExitFailed;
@@ -413,20 +508,4 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
 
     wors_user_fault_code = 0x15; // A user instruction fetch violated a present NX page.
     if (enter(stack_base, stack_base, false) != 0x15) return error.UserProofExecutableStack;
-
-    mappings[0] = 0;
-    defer elf.unload(allocator, image_mappings);
-    const entry = try elf.load(allocator, demo, code_address, image_mappings);
-    flush(cr3);
-    if (enter(entry, @intFromPtr(code.ptr), test_disk) != 42) return error.UserElfExitFailed;
-    if (storage) |disk| {
-        const ran = runDiskProgram(allocator, disk, stack, image_mappings, &heap, cr3) catch |err| {
-            log("WORS_METAL: optional disk program failed: ");
-            log(@errorName(err));
-            log("\r\n");
-            return;
-        };
-        if (ran)
-            log("WORS_METAL: executed user program from EFI disk\r\n");
-    }
 }
