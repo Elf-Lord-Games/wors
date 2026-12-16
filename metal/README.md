@@ -60,7 +60,8 @@ checkout. It installs a trusted startup program at `/EFI/WORS/USER.ELF`.
 On a VirtIO boot disk, the kernel reads the file from FAT32 and runs it in
 user mode alongside QuickJS. The program uses the static ELF layout
 in `metal/user-demo.ld` and returns zero through syscall 0. The current
-loader allows a file of up to 8 MiB and reserves a 32 MiB virtual image.
+loader accepts files up to 96 MiB and reserves a 128 MiB virtual image.
+It reads ELF headers and segments directly from the disk in bounded batches.
 Physical image pages are allocated only for ELF loadable segments. Each
 program has a 256 KiB stack with a guard page. The disk demo reads a 192 KiB
 asset, verifies writable zeroed data 3 MiB into its BSS, and writes 96 KiB

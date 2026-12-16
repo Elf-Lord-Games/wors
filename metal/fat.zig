@@ -256,43 +256,103 @@ pub const Volume = struct {
     }
 
     pub fn readFileRange(self: Volume, disk: *block.Device, entry: Entry, offset: usize, output: []u8) !void {
-        if (entry.directory or offset > entry.size or output.len > entry.size - offset) return error.InvalidFileRead;
+        var reader = self.fileReader(disk, entry);
+        try reader.readAt(offset, output);
+    }
+
+    pub fn fileReader(self: Volume, disk: *block.Device, entry: Entry) FileReader {
+        return .{ .volume = self, .disk = disk, .entry = entry, .cluster = entry.cluster };
+    }
+};
+
+pub const FileReader = struct {
+    volume: Volume,
+    disk: *block.Device,
+    entry: Entry,
+    cluster: u32,
+    cluster_index: usize = 0,
+    links: FatLinks = .{},
+
+    pub fn size(self: FileReader) usize {
+        return self.entry.size;
+    }
+
+    pub fn readAt(self: *FileReader, offset: usize, output: []u8) !void {
+        if (self.entry.directory or offset > self.size() or output.len > self.size() - offset) return error.InvalidFileRead;
         if (output.len == 0) return;
-        var cluster = entry.cluster;
-        var links: FatLinks = .{};
-        const cluster_bytes = @as(usize, self.sectors_per_cluster) * 512;
-        for (0..offset / cluster_bytes) |_| {
-            cluster = (try links.next(self, disk, cluster)) orelse return error.TruncatedFatFile;
+        const sectors_per_cluster = self.volume.sectors_per_cluster;
+        const cluster_bytes = @as(usize, sectors_per_cluster) * 512;
+        const target = offset / cluster_bytes;
+        if (target < self.cluster_index) {
+            self.cluster = self.entry.cluster;
+            self.cluster_index = 0;
+        }
+        while (self.cluster_index < target) {
+            self.cluster = (try self.links.next(self.volume, self.disk, self.cluster)) orelse return error.TruncatedFatFile;
+            self.cluster_index += 1;
         }
         var sector_offset = (offset % cluster_bytes) / 512;
         var byte_offset = offset % 512;
         var written: usize = 0;
         while (written < output.len) {
-            const start = try self.firstSector(cluster) + sector_offset;
+            const start = try self.volume.firstSector(self.cluster) + sector_offset;
             const remaining_sectors = (output.len - written + byte_offset + 511) / 512;
-            var sectors = @min(self.sectors_per_cluster - sector_offset, remaining_sectors);
+            var sectors = @min(sectors_per_cluster - sector_offset, remaining_sectors);
             var next_cluster: ?u32 = null;
 
             // Extend the request only across clusters the FAT links directly
             // to the cluster physically following the current one.
-            while (sectors < remaining_sectors and sectors + self.sectors_per_cluster <= block.max_read_sectors) {
-                const following = try links.next(self, disk, cluster) orelse return error.TruncatedFatFile;
-                if (following != cluster + 1) {
+            while (sectors < remaining_sectors and sectors + sectors_per_cluster <= block.max_read_sectors) {
+                const following = try self.links.next(self.volume, self.disk, self.cluster) orelse return error.TruncatedFatFile;
+                if (following != self.cluster + 1) {
                     next_cluster = following;
                     break;
                 }
-                cluster = following;
-                sectors += @min(self.sectors_per_cluster, remaining_sectors - sectors);
+                self.cluster = following;
+                self.cluster_index += 1;
+                sectors += @min(sectors_per_cluster, remaining_sectors - sectors);
             }
-            const bytes = try disk.readSectors(start, @intCast(sectors));
+            const bytes = try self.disk.readSectors(start, @intCast(sectors));
             const count = @min(output.len - written, bytes.len - byte_offset);
             @memcpy(output[written..][0..count], bytes[byte_offset..][0..count]);
             written += count;
             sector_offset = 0;
             byte_offset = 0;
             if (written < output.len) {
-                cluster = next_cluster orelse ((try links.next(self, disk, cluster)) orelse return error.TruncatedFatFile);
+                self.cluster = next_cluster orelse ((try self.links.next(self.volume, self.disk, self.cluster)) orelse return error.TruncatedFatFile);
+                self.cluster_index += 1;
             }
+        }
+    }
+};
+
+pub const BufferedFileReader = struct {
+    file: FileReader,
+    buffer: []u8,
+    start: usize = 0,
+    length: usize = 0,
+
+    pub fn size(self: *const BufferedFileReader) usize {
+        return self.file.size();
+    }
+
+    pub fn readAt(self: *BufferedFileReader, offset: usize, output: []u8) !void {
+        if (offset > self.size() or output.len > self.size() - offset) return error.InvalidFileRead;
+        if (self.buffer.len == 0) return self.file.readAt(offset, output);
+        var copied: usize = 0;
+        while (copied < output.len) {
+            const position = offset + copied;
+            if (position < self.start or position - self.start >= self.length) {
+                self.start = if (self.buffer.len >= 512) std.mem.alignBackward(usize, position, 512) else position;
+                self.length = 0;
+                const count = @min(self.size() - self.start, self.buffer.len);
+                try self.file.readAt(self.start, self.buffer[0..count]);
+                self.length = count;
+            }
+            const first = position - self.start;
+            const count = @min(self.length - first, output.len - copied);
+            @memcpy(output[copied..][0..count], self.buffer[first..][0..count]);
+            copied += count;
         }
     }
 };

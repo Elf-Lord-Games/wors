@@ -19,24 +19,47 @@ pub fn unload(allocator: std.mem.Allocator, pages: []u64) void {
 
 /// Populate an empty user page table with the loadable parts of a static ELF.
 pub fn load(allocator: std.mem.Allocator, image: []const u8, base: usize, pages: []u64) !usize {
+    return loadFrom(allocator, MemoryImage{ .bytes = image }, base, pages);
+}
+
+const MemoryImage = struct {
+    bytes: []const u8,
+
+    fn size(self: MemoryImage) usize {
+        return self.bytes.len;
+    }
+
+    fn readAt(self: MemoryImage, offset: usize, output: []u8) !void {
+        @memcpy(output, self.bytes[offset..][0..output.len]);
+    }
+};
+
+pub fn loadFrom(allocator: std.mem.Allocator, source: anytype, base: usize, pages: []u64) !usize {
     if (base % page_size != 0) return error.InvalidUserImage;
     for (pages) |entry| {
         if (entry != 0) return error.UserImageInUse;
     }
-    if (image.len < 64 or !std.mem.eql(u8, image[0..7], "\x7fELF\x02\x01\x01") or
-        get(u16, image, 16) != 2 or get(u16, image, 18) != 62 or get(u32, image, 20) != 1)
+    const image_size = source.size();
+    var file_header: [64]u8 = undefined;
+    if (image_size < file_header.len) return error.InvalidUserElf;
+    try source.readAt(0, &file_header);
+    if (!std.mem.eql(u8, file_header[0..7], "\x7fELF\x02\x01\x01") or
+        get(u16, &file_header, 16) != 2 or get(u16, &file_header, 18) != 62 or get(u32, &file_header, 20) != 1)
         return error.InvalidUserElf;
-    const entry = get(u64, image, 24);
-    const first = get(u64, image, 32);
-    const count = get(u16, image, 56);
-    if (get(u16, image, 54) != 56 or first > image.len or count > (image.len - first) / 56)
+    const entry = get(u64, &file_header, 24);
+    const first = get(u64, &file_header, 32);
+    const count: usize = get(u16, &file_header, 56);
+    if (get(u16, &file_header, 54) != 56 or first > image_size or count > (image_size - first) / 56)
         return error.InvalidUserElf;
+    const headers = try allocator.alloc(u8, count * 56);
+    defer allocator.free(headers);
+    try source.readAt(first, headers);
 
     errdefer unload(allocator, pages);
     const capacity = pages.len * page_size;
     var has_entry = false;
     for (0..count) |index| {
-        const header = image[first + index * 56 ..][0..56];
+        const header = headers[index * 56 ..][0..56];
         switch (get(u32, header, 0)) {
             1 => {},
             2, 3 => return error.UnsupportedUserElf, // Dynamic linking and interpreter.
@@ -49,7 +72,7 @@ pub fn load(allocator: std.mem.Allocator, image: []const u8, base: usize, pages:
         const file_size = get(u64, header, 32);
         const size = get(u64, header, 40);
         if (address < base or address % page_size != 0 or offset % page_size != 0 or
-            file_size > size or offset > image.len or file_size > image.len - offset or
+            file_size > size or offset > image_size or file_size > image_size - offset or
             flags & 4 == 0 or flags & 3 == 3) return error.InvalidUserElf;
         const relative = address - base;
         if (relative > capacity or size > capacity - relative) return error.InvalidUserElf;
@@ -60,10 +83,10 @@ pub fn load(allocator: std.mem.Allocator, image: []const u8, base: usize, pages:
             if (mapping.* != 0) return error.OverlappingUserSegments;
             const physical = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), page_size);
             @memset(physical, 0);
-            const copied = @min(page_size, file_size -| page);
-            if (copied != 0) @memcpy(physical[0..copied], image[offset + page ..][0..copied]);
             const permission: u64 = if (flags & 2 != 0) 7 else 5;
             mapping.* = @intFromPtr(physical.ptr) | permission | (if (flags & 1 == 0) no_execute else 0);
+            const copied = @min(page_size, file_size -| page);
+            if (copied != 0) try source.readAt(offset + page, physical[0..copied]);
         }
         has_entry = has_entry or (flags & 1 != 0 and entry >= address and entry - address < file_size);
     }
@@ -92,5 +115,22 @@ test "load a static image and reject truncated and writable code segments" {
     const first = get(u64, &malformed, 32);
     std.mem.writeInt(u32, malformed[first + 56 + 4 ..][0..4], 3, .little);
     try std.testing.expectError(error.InvalidUserElf, load(allocator, &malformed, base, &pages));
+    try std.testing.expectEqual([_]u64{0} ** pages.len, pages);
+}
+
+test "release mapped pages after a startup image read fails" {
+    const fixture = @embedFile(".cache/user-demo.elf");
+    const FaultingImage = struct {
+        fn size(_: @This()) usize {
+            return fixture.len;
+        }
+
+        fn readAt(_: @This(), offset: usize, output: []u8) !void {
+            if (offset >= page_size) return error.ReadFailed;
+            @memcpy(output, fixture[offset..][0..output.len]);
+        }
+    };
+    var pages: [8]u64 = @splat(0);
+    try std.testing.expectError(error.ReadFailed, loadFrom(std.testing.allocator, FaultingImage{}, 1 << 39, &pages));
     try std.testing.expectEqual([_]u64{0} ** pages.len, pages);
 }

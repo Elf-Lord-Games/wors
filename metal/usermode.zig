@@ -17,7 +17,7 @@ const ipc = @import("user-ipc.zig");
 const page_size = memory.page_size;
 const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
 const entries_per_table = 512;
-const image_tables = 16;
+const image_tables = 64;
 const image_pages = image_tables * entries_per_table;
 const stack_index = image_pages + 1; // Leave an unmapped guard page below the stack.
 const stack_pages = 64;
@@ -29,7 +29,7 @@ const map_index = std.mem.alignForward(usize, heap_index + user_heap.page_count 
 const map_base = code_address + map_index * page_size;
 const table_count = (map_index + user_map.page_count) / entries_per_table;
 const demo = @embedFile(".cache/user-demo.elf");
-const max_disk_program_size = 8 * 1024 * 1024;
+const max_disk_program_size = 96 * 1024 * 1024;
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
 const user_address_end = map_base + user_map.page_count * page_size;
@@ -965,12 +965,15 @@ pub const Program = struct {
         const file = try storage.volume.lookup(storage.disk, path) orelse return null;
         if (file.directory or file.size == 0 or file.size > max_disk_program_size) return error.InvalidDiskUserProgram;
         const allocator = frames.allocator();
-        const bytes = try allocator.alloc(u8, file.size);
-        defer allocator.free(bytes);
-        try storage.volume.readFile(storage.disk, file, bytes);
+        const buffer = try allocator.alloc(u8, block.max_read_sectors * 512);
+        defer allocator.free(buffer);
+        var file_reader: fat.BufferedFileReader = .{
+            .file = storage.volume.fileReader(storage.disk, file),
+            .buffer = buffer,
+        };
         var space = try AddressSpace.init(allocator);
         errdefer space.deinit();
-        const entry = try elf.load(allocator, bytes, code_address, space.mappings[0..image_pages]);
+        const entry = try elf.loadFrom(allocator, &file_reader, code_address, space.mappings[0..image_pages]);
         const pipes = try allocator.create(Pipes);
         pipes.* = @splat(.{});
         const process_id = next_process_id;
