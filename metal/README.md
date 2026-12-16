@@ -81,6 +81,12 @@ The two startup programs can exchange messages using send (10) and receive
 1 to 256 bytes, and each receiver has room for four messages. Calls return
 the byte count on success and a negative error when they would block.
 Receive returns zero after its peer exits and queued messages are drained.
+Each startup program has its own descriptor table. Calls 13–19 open and read
+regular files on the EFI disk, seek, fetch basic metadata, close descriptors,
+and write to the console. Relative paths are resolved from the disk root.
+Call 12 sets the thread-local storage pointer. Calls 20–22 manage private
+anonymous mappings in a separate 64 MiB address range. Pages reserved with
+no access receive physical memory when they first become accessible.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

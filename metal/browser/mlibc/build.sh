@@ -21,6 +21,7 @@ source="$work/mlibc-$version"
 # Reuse the upstream demo port's POSIX ABI headers and startup entry routine.
 cp -a "$source/sysdeps/demo" "$source/sysdeps/wors"
 cp "$port/sysdeps.cpp" "$port/crt1.S" "$port/../../user-api.h" "$source/sysdeps/wors/"
+cp "$port/sysdeps.hpp" "$source/sysdeps/wors/include/mlibc/"
 sed -i "/'syscall.cpp',/d" "$source/sysdeps/wors/meson.build"
 sed -i "/^elif host_machine.system() == 'demo'/i elif host_machine.system() == 'wors'\n\tsubdir('sysdeps/wors')" "$source/meson.build"
 

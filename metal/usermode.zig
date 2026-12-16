@@ -8,6 +8,7 @@ const fat = @import("fat.zig");
 const Surface = @import("cursor.zig").Surface;
 const Input = @import("keyboard.zig").Input;
 const user_heap = @import("user-heap.zig");
+const user_map = @import("user-map.zig");
 const ipc = @import("user-ipc.zig");
 
 const page_size = memory.page_size;
@@ -20,13 +21,15 @@ const stack_pages = 64;
 const stack_base = code_address + stack_index * page_size;
 const stack_top = stack_base + stack_pages * page_size;
 const heap_index = stack_index + stack_pages + 1;
-const table_count = std.math.divCeil(usize, heap_index + user_heap.page_count, entries_per_table) catch unreachable;
 const heap_base = code_address + heap_index * page_size;
+const map_index = std.mem.alignForward(usize, heap_index + user_heap.page_count + 1, entries_per_table);
+const map_base = code_address + map_index * page_size;
+const table_count = (map_index + user_map.page_count) / entries_per_table;
 const demo = @embedFile(".cache/user-demo.elf");
 const max_disk_program_size = 8 * 1024 * 1024;
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
-const user_address_end = heap_base + user_heap.page_count * page_size;
+const user_address_end = map_base + user_map.page_count * page_size;
 
 var active_pages: ?[]const u64 = null;
 var console: *const fn ([]const u8) void = undefined;
@@ -35,8 +38,14 @@ var file_buffer: [8192]u8 = undefined;
 var display: Display = undefined;
 var scanline: [4096]u8 = undefined;
 var active_heap: *user_heap.Heap = undefined;
+var active_mappings: user_map.Mappings = undefined;
 var active_endpoint: ?ipc.Endpoint = null;
 var active_thread_pointer: usize = 0;
+const File = struct { entry: fat.Entry, offset: usize = 0 };
+const Descriptor = union(enum) { input, output, file: File };
+const Descriptors = [32]?Descriptor;
+const initial_descriptors: Descriptors = .{ .input, .output, .output } ++ @as([29]?Descriptor, @splat(null));
+var active_descriptors: ?*Descriptors = null;
 const fs_base_msr: u32 = 0xc0000100;
 
 fn readThreadPointer() usize {
@@ -169,6 +178,125 @@ fn readFile(path_address: usize, path_length: usize, destination: usize, capacit
     return @intCast(file.size);
 }
 
+fn lookupPath(storage: Storage, address: usize, length: usize) !fat.Entry {
+    var buffer: [1024]u8 = undefined;
+    if (length == 0) return error.MissingFile;
+    if (length >= buffer.len) return error.NameTooLong;
+    if (!readUser(address, buffer[1..][0..length])) return error.UserFault;
+    if (std.mem.indexOfScalar(u8, buffer[1..][0..length], 0) != null) return error.InvalidFatPath;
+    buffer[0] = '/';
+    const path = if (buffer[1] == '/') buffer[1..][0..length] else buffer[0 .. length + 1];
+    return (try storage.volume.lookup(storage.disk, path)) orelse error.MissingFile;
+}
+
+fn pathError(err: anyerror) isize {
+    return switch (err) {
+        error.MissingFile => -2,
+        error.UserFault => -14,
+        error.InvalidFatPath => -22,
+        error.NameTooLong => -36,
+        else => -5,
+    };
+}
+
+fn openRead(address: usize, length: usize) isize {
+    const storage = mounted orelse return -19;
+    const descriptors = active_descriptors orelse return -19;
+    const entry = lookupPath(storage, address, length) catch |err| return pathError(err);
+    if (entry.directory) return -21;
+    for (descriptors, 0..) |*descriptor, index| {
+        if (descriptor.* != null) continue;
+        descriptor.* = .{ .file = .{ .entry = entry } };
+        return @intCast(index);
+    }
+    return -24; // EMFILE
+}
+
+fn descriptorSlot(fd: usize) ?*?Descriptor {
+    const descriptors = active_descriptors orelse return null;
+    if (fd >= descriptors.len or descriptors[fd] == null) return null;
+    return &descriptors[fd];
+}
+
+fn closeDescriptor(fd: usize) isize {
+    const slot = descriptorSlot(fd) orelse return -9;
+    slot.* = null;
+    return 0;
+}
+
+fn readDescriptor(fd: usize, destination: usize, capacity: usize, offset: ?usize) isize {
+    const slot = descriptorSlot(fd) orelse return -9;
+    const descriptor = &slot.*.?;
+    switch (descriptor.*) {
+        .output => return -9,
+        .input => return if (offset == null) 0 else -29,
+        .file => |*file| {
+            const storage = mounted orelse return -19;
+            const start = offset orelse file.offset;
+            if (start > std.math.maxInt(isize)) return -22;
+            const count = @min(file.entry.size -| start, capacity, file_buffer.len);
+            if (count == 0) return 0;
+            if (!userWritable(destination, count)) return -14;
+            const data = file_buffer[0..count];
+            storage.volume.readFileRange(storage.disk, file.entry, start, data) catch return -5;
+            writeUser(destination, data);
+            if (offset == null) file.offset += count;
+            return @intCast(count);
+        },
+    }
+}
+
+fn seekDescriptor(fd: usize, bits: usize, origin: usize) isize {
+    const slot = descriptorSlot(fd) orelse return -9;
+    const descriptor = &slot.*.?;
+    if (descriptor.* != .file) return -29;
+    const file = &descriptor.file;
+    const base: isize = switch (origin) {
+        0 => 0,
+        1 => @intCast(file.offset),
+        2 => @intCast(file.entry.size),
+        else => return -22,
+    };
+    const offset = std.math.add(isize, base, @bitCast(bits)) catch return -75;
+    if (offset < 0) return -22;
+    file.offset = @intCast(offset);
+    return offset;
+}
+
+fn fileInfo(address: usize, length: usize, destination: usize) isize {
+    const Info = extern struct { size: u64, kind: u64 };
+    if (!userWritable(destination, @sizeOf(Info))) return -14;
+    const info: Info = if (length == 0) descriptor: {
+        const slot = descriptorSlot(address) orelse return -9;
+        break :descriptor switch (slot.*.?) {
+            .input, .output => .{ .size = 0, .kind = 3 },
+            .file => |file| .{ .size = file.entry.size, .kind = 1 },
+        };
+    } else path: {
+        const storage = mounted orelse return -19;
+        const entry = lookupPath(storage, address, length) catch |err| return pathError(err);
+        break :path .{ .size = entry.size, .kind = if (entry.directory) 2 else 1 };
+    };
+    writeUser(destination, std.mem.asBytes(&info));
+    return 0;
+}
+
+fn writeSerial(address: usize, length: usize) isize {
+    var buffer: [256]u8 = undefined;
+    if (length > buffer.len) return -22;
+    if (!readUser(address, buffer[0..length])) return -14;
+    console(buffer[0..length]);
+    return @intCast(length);
+}
+
+fn mappingError(err: anyerror) isize {
+    return switch (err) {
+        error.OutOfMemory => -12,
+        error.PermissionDenied => -13,
+        else => -22,
+    };
+}
+
 fn sendMessage(address: usize, length: usize) isize {
     const endpoint = active_endpoint orelse return -19;
     var buffer: [ipc.max_message_size]u8 = undefined;
@@ -227,13 +355,7 @@ fn pollInput(address: usize) isize {
 
 export fn wors_user_syscall(number: usize, address: usize, length: usize, destination: usize, capacity: usize) callconv(std.os.uefi.cc) isize {
     switch (number) {
-        1 => {
-            var buffer: [256]u8 = undefined;
-            if (length > buffer.len) return -22; // EINVAL
-            if (!readUser(address, buffer[0..length])) return -14;
-            console(buffer[0..length]);
-            return @intCast(length);
-        },
+        1 => return writeSerial(address, length),
         2 => return @intCast(timer.ticks() * 10),
         3 => return readFile(address, length, destination, capacity),
         4 => return presentRow(address, length, destination, capacity),
@@ -248,10 +370,7 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         },
         8 => {
             active_heap.release(address) catch return -22;
-            const cr3 = asm volatile ("mov %%cr3, %[out]"
-                : [out] "=r" (-> usize),
-            );
-            flush(cr3);
+            flushActive();
             return 0;
         },
         10 => return sendMessage(address, length),
@@ -260,6 +379,32 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             if (address != 0 and !userWritable(address, @sizeOf(usize))) return -14;
             active_thread_pointer = address;
             writeThreadPointer(address);
+            return 0;
+        },
+        13 => return openRead(address, length),
+        14 => return closeDescriptor(address),
+        15 => return readDescriptor(address, length, destination, null),
+        16 => return readDescriptor(address, length, destination, capacity),
+        17 => return seekDescriptor(address, length, destination),
+        18 => return fileInfo(address, length, destination),
+        19 => {
+            const slot = descriptorSlot(address) orelse return -9;
+            if (slot.*.? != .output) return -9;
+            return writeSerial(length, @min(destination, 256));
+        },
+        20 => {
+            const base = active_mappings.map(address, length, destination) catch |err| return mappingError(err);
+            flushActive();
+            return @intCast(base);
+        },
+        21 => {
+            active_mappings.unmap(address, length) catch |err| return mappingError(err);
+            flushActive();
+            return 0;
+        },
+        22 => {
+            active_mappings.protect(address, length, destination) catch |err| return mappingError(err);
+            flushActive();
             return 0;
         },
         else => return -38, // ENOSYS
@@ -479,10 +624,17 @@ fn flush(cr3: usize) void {
         : .{ .memory = true });
 }
 
+fn flushActive() void {
+    flush(asm volatile ("mov %%cr3, %[out]"
+        : [out] "=r" (-> usize),
+    ));
+}
+
 const AddressSpace = struct {
     pages: []align(page_size) u8,
     mappings: *[table_count * entries_per_table]u64,
     heap: user_heap.Heap,
+    virtual: user_map.Mappings,
 
     fn init(allocator: std.mem.Allocator) !AddressSpace {
         const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (2 + table_count + stack_pages) * page_size);
@@ -503,12 +655,18 @@ const AddressSpace = struct {
                 .base = heap_base,
                 .entries = mappings[heap_index..][0..user_heap.page_count],
             },
+            .virtual = .{
+                .allocator = allocator,
+                .base = map_base,
+                .entries = mappings[map_index..][0..user_map.page_count],
+            },
         };
     }
 
     fn deinit(self: *AddressSpace) void {
         const allocator = self.heap.allocator;
         self.heap.deinit();
+        self.virtual.deinit();
         elf.unload(allocator, self.mappings[0..image_pages]);
         allocator.free(self.pages);
     }
@@ -522,6 +680,7 @@ const AddressSpace = struct {
         root[1] = @intFromPtr(self.pages.ptr) | user_writable;
         flush(cr3);
         active_heap = &self.heap;
+        active_mappings = self.virtual;
         active_pages = self.mappings;
         mounted = storage;
         console = log;
@@ -551,6 +710,7 @@ pub const Program = struct {
     fpu: [512]u8 align(16) = undefined,
     paused: bool = false,
     thread_pointer: usize = 0,
+    descriptors: Descriptors = initial_descriptors,
 
     pub fn open(frames: *memory.Frames, storage: Storage, path: []const u8) !?Program {
         const file = try storage.volume.lookup(storage.disk, path) orelse return null;
@@ -570,6 +730,8 @@ pub const Program = struct {
         defer activation.restore();
         active_endpoint = endpoint;
         defer active_endpoint = null;
+        active_descriptors = &self.descriptors;
+        defer active_descriptors = null;
         wors_active_frame = @intFromPtr(&self.frame);
         wors_active_fpu = @intFromPtr(&self.fpu);
         wors_paused_stack = if (self.paused) wors_active_frame else 0;

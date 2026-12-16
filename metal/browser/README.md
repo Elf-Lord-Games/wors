@@ -56,7 +56,10 @@ python3 metal/test-boot.py .cache/metal/wors-mlibc.img .cache/metal/mlibc-smoke 
 
 Build `runtime.efi` with the QuickJS build in [the boot image
 instructions](../README.md) before making the disk image. The guest test
-checks memory allocation, console output, monotonic time, and thread-local
-storage across a scheduler yield. The sysroot contains the static C library
-and headers. GLib still needs further kernel support, including file
-descriptors, memory mapping, and threads.
+checks memory allocation, console output, monotonic time, thread-local
+storage across a scheduler yield, read-only file descriptors, and anonymous
+memory mapping. The sysroot contains the static C library and headers.
+The file APIs currently support regular files on the boot disk and basic
+metadata. The mapping APIs support private anonymous mappings, including
+protection changes and partial unmapping. GLib still needs native thread
+scheduling and synchronization.

@@ -251,15 +251,26 @@ pub const Volume = struct {
     }
 
     pub fn readFile(self: Volume, disk: *block.Device, entry: Entry, output: []u8) !void {
-        if (entry.directory or output.len != entry.size) return error.InvalidFileRead;
+        if (output.len != entry.size) return error.InvalidFileRead;
+        try self.readFileRange(disk, entry, 0, output);
+    }
+
+    pub fn readFileRange(self: Volume, disk: *block.Device, entry: Entry, offset: usize, output: []u8) !void {
+        if (entry.directory or offset > entry.size or output.len > entry.size - offset) return error.InvalidFileRead;
         if (output.len == 0) return;
         var cluster = entry.cluster;
-        var written: usize = 0;
         var links: FatLinks = .{};
+        const cluster_bytes = @as(usize, self.sectors_per_cluster) * 512;
+        for (0..offset / cluster_bytes) |_| {
+            cluster = (try links.next(self, disk, cluster)) orelse return error.TruncatedFatFile;
+        }
+        var sector_offset = (offset % cluster_bytes) / 512;
+        var byte_offset = offset % 512;
+        var written: usize = 0;
         while (written < output.len) {
-            const start = try self.firstSector(cluster);
-            const remaining_sectors = (output.len - written + 511) / 512;
-            var sectors = @min(self.sectors_per_cluster, remaining_sectors);
+            const start = try self.firstSector(cluster) + sector_offset;
+            const remaining_sectors = (output.len - written + byte_offset + 511) / 512;
+            var sectors = @min(self.sectors_per_cluster - sector_offset, remaining_sectors);
             var next_cluster: ?u32 = null;
 
             // Extend the request only across clusters the FAT links directly
@@ -274,9 +285,11 @@ pub const Volume = struct {
                 sectors += @min(self.sectors_per_cluster, remaining_sectors - sectors);
             }
             const bytes = try disk.readSectors(start, @intCast(sectors));
-            const count = @min(output.len - written, bytes.len);
-            @memcpy(output[written..][0..count], bytes[0..count]);
+            const count = @min(output.len - written, bytes.len - byte_offset);
+            @memcpy(output[written..][0..count], bytes[byte_offset..][0..count]);
             written += count;
+            sector_offset = 0;
+            byte_offset = 0;
             if (written < output.len) {
                 cluster = next_cluster orelse ((try links.next(self, disk, cluster)) orelse return error.TruncatedFatFile);
             }

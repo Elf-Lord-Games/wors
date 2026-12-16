@@ -18,6 +18,22 @@ enum wors_call {
     WORS_SEND = 10,
     WORS_RECEIVE = 11,
     WORS_SET_THREAD_POINTER = 12,
+    WORS_OPEN_READ = 13,
+    WORS_CLOSE_FD = 14,
+    WORS_READ_FD = 15,
+    WORS_PREAD_FD = 16,
+    WORS_SEEK_FD = 17,
+    WORS_FILE_INFO = 18,
+    WORS_WRITE_FD = 19,
+    WORS_MAP_ANONYMOUS = 20,
+    WORS_UNMAP = 21,
+    WORS_PROTECT = 22,
+};
+
+enum wors_file_kind { WORS_REGULAR_FILE = 1, WORS_DIRECTORY = 2, WORS_CONSOLE = 3 };
+struct wors_file_info {
+    uint64_t size;
+    uint64_t kind;
 };
 
 enum wors_input_kind { WORS_KEY = 1, WORS_POINTER = 2 };

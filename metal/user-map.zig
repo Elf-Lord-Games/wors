@@ -1,0 +1,113 @@
+const std = @import("std");
+const page_size = @import("memory.zig").page_size;
+const no_execute = @import("cpu.zig").no_execute;
+
+pub const page_count = 16 * 1024;
+const address_mask = 0x000f_ffff_ffff_f000;
+const reserved = 1 << 9;
+const pending = 1 << 10;
+const present_user = 5;
+const writable = 2;
+const read_bit = 1;
+const write_bit = 2;
+const execute_bit = 4;
+
+pub const Mappings = struct {
+    allocator: std.mem.Allocator,
+    base: usize,
+    entries: *[page_count]u64,
+
+    fn pageCount(length: usize) !usize {
+        if (length == 0 or length > page_count * page_size) return error.InvalidMapping;
+        return std.math.divCeil(usize, length, page_size) catch unreachable;
+    }
+
+    fn range(self: Mappings, address: usize, count: usize) ![]u64 {
+        if (address < self.base or address % page_size != 0) return error.InvalidMapping;
+        const index = (address - self.base) / page_size;
+        if (index > self.entries.len - count) return error.InvalidMapping;
+        return self.entries[index..][0..count];
+    }
+
+    fn permissions(protection: usize) !u64 {
+        if (protection & ~@as(usize, read_bit | write_bit | execute_bit) != 0) return error.InvalidMapping;
+        if (protection & (write_bit | execute_bit) == write_bit | execute_bit) return error.PermissionDenied;
+        if (protection == 0) return reserved;
+        return present_user | (if (protection & write_bit != 0) writable else @as(u64, 0)) |
+            (if (protection & execute_bit == 0) no_execute else @as(u64, 0));
+    }
+
+    fn allocateBacking(self: Mappings, entries: []u64) !void {
+        errdefer for (entries) |*entry| {
+            if (entry.* & pending != 0) {
+                self.freeBacking(entry.*);
+                entry.* = reserved;
+            }
+        };
+        for (entries) |*entry| {
+            if (entry.* != reserved) continue;
+            const page = try self.allocator.alignedAlloc(u8, .fromByteUnits(page_size), page_size);
+            @memset(page, 0);
+            entry.* = @intFromPtr(page.ptr) | reserved | pending;
+        }
+    }
+
+    fn freeBacking(self: Mappings, entry: u64) void {
+        const physical = entry & address_mask;
+        if (physical == 0) return;
+        const page: [*]align(page_size) u8 = @ptrFromInt(physical);
+        const bytes: []align(page_size) u8 = page[0..page_size];
+        self.allocator.free(bytes);
+    }
+
+    fn apply(self: Mappings, entries: []u64, flags: u64) !void {
+        if (flags != reserved) try self.allocateBacking(entries);
+        for (entries) |*entry| entry.* = (entry.* & address_mask) | flags;
+    }
+
+    fn available(self: Mappings, count: usize) !usize {
+        var free: usize = 0;
+        for (self.entries, 0..) |entry, index| {
+            free = if (entry == 0) free + 1 else 0;
+            if (free == count) return index + 1 - count;
+        }
+        return error.OutOfMemory;
+    }
+
+    pub fn map(self: Mappings, hint: usize, length: usize, protection: usize) !usize {
+        const count = try pageCount(length);
+        const flags = try permissions(protection);
+        const hinted = if (hint == 0) null else self.range(hint, count) catch null;
+        const address = if (hinted != null and std.mem.allEqual(u64, hinted.?, 0))
+            hint
+        else
+            self.base + (try self.available(count)) * page_size;
+        const entries = try self.range(address, count);
+        @memset(entries, reserved);
+        errdefer @memset(entries, 0);
+        try self.apply(entries, flags);
+        return address;
+    }
+
+    pub fn protect(self: Mappings, address: usize, length: usize, protection: usize) !void {
+        if (length == 0) return;
+        const entries = try self.range(address, try pageCount(length));
+        if (std.mem.indexOfScalar(u64, entries, 0) != null) return error.OutOfMemory;
+        try self.apply(entries, try permissions(protection));
+    }
+
+    fn clear(self: Mappings, entries: []u64) void {
+        for (entries) |*entry| {
+            self.freeBacking(entry.*);
+            entry.* = 0;
+        }
+    }
+
+    pub fn unmap(self: Mappings, address: usize, length: usize) !void {
+        self.clear(try self.range(address, try pageCount(length)));
+    }
+
+    pub fn deinit(self: Mappings) void {
+        self.clear(self.entries);
+    }
+};
