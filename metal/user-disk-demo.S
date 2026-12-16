@@ -43,7 +43,6 @@ _start:
     lea 30000(%rax), %r12
     mov $12345, %r14d
     pcmpeqb %xmm3, %xmm3
-wait_for_input:
     mov $9, %eax
     int $0x80
     test %rax, %rax
@@ -53,7 +52,14 @@ wait_for_input:
     pmovmskb %xmm3, %eax
     cmp $65535, %eax
     jne fail
+    lea spinning(%rip), %rdi
+    mov $spinning_len, %esi
+    mov $1, %eax
+    int $0x80
+    cmp $spinning_len, %rax
+    jne fail
 
+wait_for_input:
     lea key_event(%rip), %rdi
     mov $6, %eax
     int $0x80
@@ -72,6 +78,11 @@ check_time:
     jb wait_for_input
     jmp fail
 input_done:
+    cmp $12345, %r14d
+    jne fail
+    pmovmskb %xmm3, %eax
+    cmp $65535, %eax
+    jne fail
     xor %edi, %edi
     jmp exit
 fail:
@@ -83,6 +94,9 @@ exit:
 greeting:
     .ascii "WORS_METAL: disk program reached user mode\r\n"
 .set greeting_len, . - greeting
+spinning:
+    .ascii "WORS_METAL: disk program polling without yielding\r\n"
+.set spinning_len, . - spinning
 disk_pixel:
     .byte 51, 177, 83, 0
 

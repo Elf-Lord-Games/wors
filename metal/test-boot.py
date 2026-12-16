@@ -44,6 +44,7 @@ ASSET = "WORS_METAL: FAT32 asset read verified"
 JS_ASSET = "WORS_METAL: QuickJS read files through the platform hooks"
 DESKTOP = "WORS_METAL: QuickJS read WOrS desktop files from the boot disk"
 DISK_PROGRAM_STARTED = "WORS_METAL: disk program reached user mode"
+DISK_PROGRAM_SPINNING = "WORS_METAL: disk program polling without yielding"
 DISK_PROGRAM_EXITED = "WORS_METAL: executed user program from EFI disk"
 HOST = "WORS_METAL: host core served the WOrS desktop through an in-memory connection"
 HOST_TCP = "WORS_METAL: host core listening on TCP port 8765"
@@ -290,6 +291,7 @@ def smoke_test(args, work, scratch=None, reboot=False):
                 wait_for_marker(process, serial_path, DESKTOP)
                 if args.user_program:
                     wait_for_marker(process, serial_path, DISK_PROGRAM_STARTED)
+                    wait_for_marker(process, serial_path, DISK_PROGRAM_SPINNING)
                 if args.network:
                     wait_for_marker(process, serial_path, NETWORK, timeout=10)
                 if args.host_core:

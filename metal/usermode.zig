@@ -58,6 +58,9 @@ export var wors_user_saved_stack: usize = 0;
 export var wors_user_saved_ip: usize = 0;
 export var wors_user_fault_code: usize = 0;
 export var wors_paused_stack: usize = 0;
+// Fifteen saved general registers and the five-word ring-3 interrupt frame.
+const saved_user_words = 20;
+export var wors_paused_frame: [saved_user_words]usize align(16) = undefined;
 export var wors_user_can_yield: u8 = 0;
 export var wors_paused_fpu: [512]u8 align(16) = undefined;
 export var wors_kernel_fpu: [512]u8 align(16) = undefined;
@@ -196,19 +199,8 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
     }
 }
 
-fn userSyscall() callconv(.naked) void {
+export fn wors_user_suspend() callconv(.naked) void {
     asm volatile (
-        \\cmpq %[user_cs], 8(%%rsp)
-        \\jne 2f
-        \\test %%rax, %%rax
-        \\jnz 1f
-        \\mov %%rdi, %%rax
-        \\jmp wors_user_resume
-        \\1:
-        \\cmp $9, %%rax
-        \\jne 3f
-        \\cmpb $0, wors_user_can_yield(%%rip)
-        \\je 3f
         \\pushq %%rcx
         \\pushq %%rdx
         \\pushq %%rbx
@@ -223,9 +215,36 @@ fn userSyscall() callconv(.naked) void {
         \\pushq %%r13
         \\pushq %%r14
         \\pushq %%r15
+        \\pushq %%rax
         \\fxsave64 wors_paused_fpu(%%rip)
-        \\movq %%rsp, wors_paused_stack(%%rip)
+        // IRQ0's IST stack can be reused while the process is paused.
+        \\movq %%rsp, %%rsi
+        \\leaq wors_paused_frame(%%rip), %%rdi
+        \\movq %%rdi, wors_paused_stack(%%rip)
+        \\mov %[words], %%ecx
+        \\cld
+        \\rep movsq
         \\jmp wors_user_resume
+        :
+        : [words] "i" (saved_user_words),
+        : .{ .memory = true });
+}
+
+fn userSyscall() callconv(.naked) void {
+    asm volatile (
+        \\cmpq %[user_cs], 8(%%rsp)
+        \\jne 2f
+        \\test %%rax, %%rax
+        \\jnz 1f
+        \\mov %%rdi, %%rax
+        \\jmp wors_user_resume
+        \\1:
+        \\cmp $9, %%rax
+        \\jne 3f
+        \\cmpb $0, wors_user_can_yield(%%rip)
+        \\je 3f
+        \\xorl %%eax, %%eax
+        \\jmp wors_user_suspend
         \\3:
         \\pushq %%rcx
         \\pushq %%rdx
@@ -243,18 +262,28 @@ fn userSyscall() callconv(.naked) void {
         \\mov %%r8, %%r9
         \\mov %%rsi, %%r8
         \\mov %%r10, 32(%%rsp)
+        \\movq wors_timer_ticks(%%rip), %%rax
+        \\movq %%rax, 40(%%rsp)
         \\sti
         \\call wors_user_syscall
         \\cli
         \\fxrstor64 48(%%rsp)
-        \\addq $568, %%rsp
+        // Honor ticks that occurred while the syscall was in kernel mode.
+        \\cmpb $0, wors_user_can_yield(%%rip)
+        \\je 5f
+        \\movq 40(%%rsp), %%rcx
+        \\cmpq wors_timer_ticks(%%rip), %%rcx
+        \\5:
+        \\leaq 568(%%rsp), %%rsp
         \\popq %%r11
         \\popq %%r10
         \\popq %%r9
         \\popq %%r8
         \\popq %%rdx
         \\popq %%rcx
+        \\jne 4f
         \\iretq
+        \\4: jmp wors_user_suspend
         \\2: ud2
         :
         : [user_cs] "i" (cpu.user_code_selector),
@@ -329,6 +358,7 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
         \\movq wors_paused_stack(%%rip), %%rsp
         \\movq $0, wors_paused_stack(%%rip)
         \\fxrstor64 wors_paused_fpu(%%rip)
+        \\popq %%rax
         \\popq %%r15
         \\popq %%r14
         \\popq %%r13
@@ -343,7 +373,6 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
         \\popq %%rbx
         \\popq %%rdx
         \\popq %%rcx
-        \\xorl %%eax, %%eax
         \\iretq
         \\1:
         \\fxrstor64 wors_kernel_fpu(%%rip)
@@ -465,6 +494,8 @@ pub const Program = struct {
         defer activation.restore();
         wors_user_can_yield = 1;
         defer wors_user_can_yield = 0;
+        timer.preemptUserWith(&wors_user_suspend);
+        defer timer.preemptUserWith(null);
         wors_user_fault_code = 0;
         const result = enter(self.entry, 0, false);
         return if (wors_paused_stack != 0) null else result;

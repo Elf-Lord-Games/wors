@@ -33,6 +33,11 @@ const Gate = extern struct {
 
 var idt: [256]Gate align(16) = undefined;
 export var wors_timer_ticks: u64 = 0;
+export var wors_timer_user_preempt: usize = 0;
+
+pub fn preemptUserWith(handler: ?*const fn () callconv(.naked) void) void {
+    wors_timer_user_preempt = if (handler) |entry| @intFromPtr(entry) else 0;
+}
 
 pub const UserProofGates = struct {
     exit: Gate,
@@ -77,6 +82,12 @@ fn interrupt() callconv(.naked) void {
         \\movb $0x20, %%al
         \\outb %%al, $0x20
         \\popq %%rax
+        \\testb $3, 8(%%rsp)
+        \\jz 1f
+        \\cmpq $0, wors_timer_user_preempt(%%rip)
+        \\je 1f
+        \\jmp *wors_timer_user_preempt(%%rip)
+        \\1:
         \\iretq
         ::: .{ .memory = true });
 }

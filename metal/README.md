@@ -65,9 +65,11 @@ program has a 256 KiB stack with a guard page. The disk demo reads a 192 KiB
 asset, verifies writable zeroed data 3 MiB into its BSS, and writes 96 KiB
 below the stack top. The startup program owns input while it runs. Syscall 9
 yields to the kernel and returns zero when execution resumes. The test
-serves the desktop over TCP while the program yields, then sends a key to
-let it exit. Scheduling is cooperative and currently supports one native
-program. A load error or nonzero exit is logged on COM1.
+serves the desktop over TCP while the program actively polls for input
+without yielding, then sends a key to let it exit. Timer interrupts can
+preempt the foreground program and the kernel resumes it on the next pass
+through the event loop. A timer tick during a syscall takes effect when the
+syscall returns. A load error or nonzero exit is logged on COM1.
 The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it
