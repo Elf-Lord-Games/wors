@@ -1,6 +1,24 @@
 .text
 .globl _start
 _start:
+    cmpb $0x71, large_asset(%rip)
+    jne fail
+    cmpb $0x71, large_asset+196608(%rip)
+    jne fail
+    cmpb $0, far_data+3145728(%rip)
+    jne fail
+    movb $0x99, far_data+3145728(%rip)
+    cmpb $0x99, far_data+3145728(%rip)
+    jne fail
+
+    sub $98304, %rsp
+    cmpq $0, (%rsp)
+    jne fail
+    movq $73, (%rsp)
+    cmpq $73, (%rsp)
+    jne fail
+    add $98304, %rsp
+
     xor %edi, %edi
     xor %esi, %esi
     call demo_display
@@ -36,5 +54,13 @@ disk_pixel:
 
 .data
     .byte 0
+
+.section .rodata
+large_asset:
+    .fill 196609, 1, 0x71
+
+.bss
+far_data:
+    .skip 3145729
 
 .section .note.GNU-stack,"",@progbits

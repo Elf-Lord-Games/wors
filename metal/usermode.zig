@@ -11,19 +11,24 @@ const user_heap = @import("user-heap.zig");
 
 const page_size = memory.page_size;
 const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
-const image_pages = 16;
+const entries_per_table = 512;
+const image_tables = 16;
+const image_pages = image_tables * entries_per_table;
+const table_count = image_tables + 1; // The last table holds the stack and heap.
 const stack_index = image_pages + 1; // Leave an unmapped guard page below the stack.
-const stack_top = code_address + (stack_index + 1) * page_size;
-const heap_index = stack_index + 2;
+const stack_pages = 64;
+const stack_base = code_address + stack_index * page_size;
+const stack_top = stack_base + stack_pages * page_size;
+const heap_index = stack_index + stack_pages + 1;
 const heap_base = code_address + heap_index * page_size;
 const demo = @embedFile(".cache/user-demo.elf");
 const disk_program_path = "/EFI/WORS/USER.ELF";
-const max_disk_program_size = 128 * 1024;
+const max_disk_program_size = 8 * 1024 * 1024;
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
 const user_address_end = heap_base + user_heap.page_count * page_size;
 
-var active_pages: ?*const [512]u64 = null;
+var active_pages: ?[]const u64 = null;
 var console: *const fn ([]const u8) void = undefined;
 var mounted: ?Storage = null;
 var file_buffer: [8192]u8 = undefined;
@@ -329,7 +334,6 @@ fn flush(cr3: usize) void {
 fn runDiskProgram(
     allocator: std.mem.Allocator,
     storage: Storage,
-    image: []u8,
     stack: []u8,
     mappings: []u64,
     heap: *user_heap.Heap,
@@ -342,10 +346,9 @@ fn runDiskProgram(
     try storage.volume.readFile(storage.disk, file, bytes);
 
     heap.deinit();
-    @memset(mappings, 0);
-    @memset(image, 0);
+    elf.unload(allocator, mappings);
     @memset(stack, 0);
-    const entry = try elf.load(bytes, code_address, image, mappings);
+    const entry = try elf.load(allocator, bytes, code_address, mappings);
     flush(cr3);
     wors_user_fault_code = 0;
     if (enter(entry, 0, false) != 0) return error.DiskUserProgramFailed;
@@ -355,17 +358,20 @@ fn runDiskProgram(
 pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool, screen: Display) !void {
     try cpu.enableNoExecute();
     const allocator = frames.allocator();
-    const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (4 + image_pages) * page_size);
+    const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (3 + table_count + stack_pages) * page_size);
     defer allocator.free(pages);
     @memset(pages, 0);
-    const tables: *[3][512]u64 = @ptrCast(pages.ptr);
-    const image = pages[3 * page_size ..][0 .. image_pages * page_size];
-    const code = image[0..page_size];
-    const stack = pages[(3 + image_pages) * page_size ..];
+    const tables: *[2 + table_count][entries_per_table]u64 = @ptrCast(pages.ptr);
+    const mappings: *[table_count * entries_per_table]u64 = @ptrCast(&tables[2]);
+    const image_mappings = mappings[0..image_pages];
+    const code = pages[(2 + table_count) * page_size ..][0..page_size];
+    const stack = pages[(3 + table_count) * page_size ..];
     tables[0][0] = @intFromPtr(&tables[1]) | user_writable;
-    tables[1][0] = @intFromPtr(&tables[2]) | user_writable;
-    tables[2][0] = @intFromPtr(code.ptr) | user_readonly;
-    tables[2][stack_index] = @intFromPtr(stack.ptr) | user_writable | cpu.no_execute;
+    for (0..table_count) |index| tables[1][index] = @intFromPtr(&tables[2 + index]) | user_writable;
+    mappings[0] = @intFromPtr(code.ptr) | user_readonly;
+    for (mappings[stack_index..][0..stack_pages], 0..) |*entry, index| {
+        entry.* = @intFromPtr(stack.ptr + index * page_size) | user_writable | cpu.no_execute;
+    }
 
     const cr3 = asm volatile ("mov %%cr3, %[out]"
         : [out] "=r" (-> usize),
@@ -381,14 +387,14 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     var heap: user_heap.Heap = .{
         .allocator = allocator,
         .base = heap_base,
-        .entries = tables[2][heap_index..][0..user_heap.page_count],
+        .entries = mappings[heap_index..][0..user_heap.page_count],
     };
     active_heap = &heap;
     defer heap.deinit();
 
     const gates = timer.installUserProofGates(&userSyscall, &userPageFault);
     defer gates.restore();
-    active_pages = &tables[2];
+    active_pages = mappings;
     defer active_pages = null;
     mounted = storage;
     defer mounted = null;
@@ -405,17 +411,16 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     wors_user_fault_code = 5; // A user read violated a present supervisor mapping.
     if (enter(code_address, @intFromPtr(code.ptr), false) != 5) return error.UserProofProtectionFailed;
 
-    const stack_base = stack_top - page_size;
     wors_user_fault_code = 0x15; // A user instruction fetch violated a present NX page.
     if (enter(stack_base, stack_base, false) != 0x15) return error.UserProofExecutableStack;
 
-    tables[2][0] = 0;
-    @memset(image, 0);
-    const entry = try elf.load(demo, code_address, image, tables[2][0..image_pages]);
+    mappings[0] = 0;
+    defer elf.unload(allocator, image_mappings);
+    const entry = try elf.load(allocator, demo, code_address, image_mappings);
     flush(cr3);
     if (enter(entry, @intFromPtr(code.ptr), test_disk) != 42) return error.UserElfExitFailed;
     if (storage) |disk| {
-        const ran = runDiskProgram(allocator, disk, image, stack, tables[2][0..image_pages], &heap, cr3) catch |err| {
+        const ran = runDiskProgram(allocator, disk, stack, image_mappings, &heap, cr3) catch |err| {
             log("WORS_METAL: optional disk program failed: ");
             log(@errorName(err));
             log("\r\n");
