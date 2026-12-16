@@ -52,7 +52,9 @@ In suggested order:
    `recvmsg`, non-blocking, with message boundaries kept and a descriptor
    attached.
 5. **Starting a process.** The browser process starts one network process and
-   one web process, and hands each a socket.
+   one web process, and hands each a socket. The patch opens WebKit's
+   `WPEProcessManager` hook, which was Android-only, so this can be one native
+   call: start this program, with these arguments and this one descriptor.
 6. **Stopping a thread.** The garbage collector stopped a thread 16 times over
    the two launches, through `SIGUSR1` and `sigsuspend`. It needs the stopped
    thread's registers.
@@ -67,7 +69,11 @@ In suggested order:
    `mkdir`, and `rmdir`. Please carry these over IPC to the JavaScript host
    instead of adding native file-write calls.
 10. **HTTP to `127.0.0.1:8765`**, in the network process only, 33 connections
-    over the two launches. Please carry these over IPC to the host too.
+    over the two launches. WebKit needs no change to send these through the
+   JavaScript host. In the libc, `connect` asks the host to open the connection
+   and gets a local stream back. A Linux stand-in for that libc passed 5 of 5
+   with no network socket created in any WebKit process
+   (`linux-test/host-connect.c`). It covers loopback IPv4 only, not DNS.
 
 ## Not needed
 

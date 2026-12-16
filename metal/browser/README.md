@@ -64,6 +64,16 @@ WOrS uses Web Audio, so it has to come back.
 
 [os-calls.md](os-calls.md) lists what this build asks of the kernel, measured.
 
+`linux-test` holds the programs behind those results:
+
+- `browser.c`: the small headless browser. With `MINI_LIBEXEC` set to the folder
+  that holds `WPEWebProcess`, it starts WebKit's processes itself through
+  `WPEProcessManager`.
+- `host-connect.c`: a preloaded library that stands in for the WOrS libc and
+  sends every TCP connection to the host at `WORS_HOST_SOCKET`.
+- `host.mjs`: stands in for the JavaScript host, and opens loopback connections
+  only.
+
 ## Build the WOrS mlibc sysroot
 
 Use a Linux build environment with Clang, LLD, binutils, Meson, Ninja, and
