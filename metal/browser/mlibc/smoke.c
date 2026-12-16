@@ -158,6 +158,26 @@ static int verify_pipe(void) {
     return close(fds[0]) ? 6 : 0;
 }
 
+static int verify_entropy(void) {
+    unsigned char first[32];
+    if (getentropy(first, sizeof(first)) < 0) {
+        if (errno != ENODEV)
+            return 1;
+        return open("/dev/urandom", O_RDONLY) == -1 && errno == ENODEV ? 0 : 2;
+    }
+
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    struct stat info;
+    unsigned char second[32];
+    if (fd < 0 || fstat(fd, &info) || !S_ISCHR(info.st_mode) || isatty(fd)
+        || errno != ENOTTY || read(fd, second, sizeof(second)) != sizeof(second) || close(fd))
+        return 3;
+    if (!memcmp(first, second, sizeof(first)))
+        return 4;
+    puts("WORS_ENTROPY_VERIFIED");
+    return 0;
+}
+
 int main(void) {
     errno = 0;
     if (getauxval(AT_SECURE) != 0 || errno != 0 || getauxval(AT_PAGESZ) != 4096)
@@ -187,6 +207,9 @@ int main(void) {
     int pipe_result = verify_pipe();
     if (pipe_result)
         return 40 + pipe_result;
+    int entropy_result = verify_entropy();
+    if (entropy_result)
+        return 50 + entropy_result;
     puts("mlibc guest passed");
     free(buffer);
     return fflush(stdout) == EOF ? 4 : 0;

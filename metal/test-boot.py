@@ -269,6 +269,8 @@ def smoke_test(args, work, scratch=None, reboot=False):
         "-nic", "none", "-no-reboot",
         "-rtc", f"base={RTC_START:%Y-%m-%dT%H:%M:%S},clock=vm",
     ]
+    if args.cpu:
+        command += ["-cpu", args.cpu]
     if scratch is None:
         command += [
             "-drive", f"if=none,format=raw,snapshot=on,id=boot,file={args.image.resolve()}",
@@ -384,6 +386,7 @@ def main():
     parser.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
+    parser.add_argument("--cpu", help="QEMU CPU model, such as max")
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
     parser.add_argument("--packaged-assets", action="store_true", help="boot only the VirtIO disk and check its desktop files")
     startup = parser.add_mutually_exclusive_group()

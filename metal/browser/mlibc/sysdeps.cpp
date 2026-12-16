@@ -76,6 +76,11 @@ pid_t Sysdeps<GetPid>::operator()() {
     return wors_call(WORS_GET_PID, 0, 0, 0, 0);
 }
 
+int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {
+    auto result = wors_call(WORS_GET_ENTROPY, reinterpret_cast<uintptr_t>(buffer), length, 0, 0);
+    return result < 0 ? -result : 0;
+}
+
 void Sysdeps<ThreadExit>::operator()() {
     wors_call(WORS_EXIT_THREAD, 0, 0, 0, 0);
     __builtin_trap();
@@ -163,6 +168,7 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int 
     out->st_size = info.size;
     switch (info.kind) {
     case WORS_CONSOLE: out->st_mode = S_IFCHR | 0666; break;
+    case WORS_ENTROPY_DEVICE: out->st_mode = S_IFCHR | 0444; break;
     case WORS_DIRECTORY: out->st_mode = S_IFDIR | 0555; break;
     case WORS_FIFO: out->st_mode = S_IFIFO | 0600; break;
     default: out->st_mode = S_IFREG | 0444; break;
@@ -174,10 +180,11 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int 
 }
 
 int Sysdeps<Isatty>::operator()(int fd) {
-    struct stat info;
-    if (int error = sysdep<Stat>(fsfd_target::fd, fd, nullptr, 0, &info))
-        return error;
-    return S_ISCHR(info.st_mode) ? 0 : ENOTTY;
+    struct wors_file_info info;
+    auto result = wors_call(WORS_FILE_INFO, fd, 0, reinterpret_cast<uintptr_t>(&info), 0);
+    if (result < 0)
+        return -result;
+    return info.kind == WORS_CONSOLE ? 0 : ENOTTY;
 }
 
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int origin, off_t *out) {

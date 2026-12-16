@@ -10,6 +10,38 @@ pub const no_execute: u64 = 1 << 63;
 pub const user_data_selector = 0x2b;
 pub const user_code_selector = 0x33;
 
+pub fn hasHardwareRandom() bool {
+    const features = asm volatile (
+        \\mov $1, %%eax
+        \\cpuid
+        : [features] "={ecx}" (-> u32),
+        :
+        : .{ .rax = true, .rbx = true, .rdx = true });
+    return features & (1 << 30) != 0;
+}
+
+pub fn fillHardwareRandom(output: []u8) !void {
+    if (!hasHardwareRandom()) return error.Unavailable;
+    var offset: usize = 0;
+    while (offset < output.len) {
+        var word: u64 = undefined;
+        var ready: u8 = 0;
+        for (0..10) |_| {
+            asm volatile (
+                \\rdrand %[word]
+                \\setc %[ready]
+                : [word] "=r" (word),
+                  [ready] "=q" (ready),
+                :
+                : .{ .cc = true });
+            if (ready != 0) break;
+        } else return error.RetryLimit;
+        const count = @min(@sizeOf(u64), output.len - offset);
+        @memcpy(output[offset..][0..count], std.mem.asBytes(&word)[0..count]);
+        offset += count;
+    }
+}
+
 // Slots 3 and 4 hold the task-state segment descriptor.
 var gdt: [7]u64 align(8) = .{
     0,                     0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff, 0, 0,

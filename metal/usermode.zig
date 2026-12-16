@@ -50,7 +50,7 @@ var active_process_id: u32 = 0;
 var next_process_id: u32 = 1;
 var realtime: ?Clock = null;
 const File = struct { entry: fat.Entry, offset: usize = 0, references: usize = 1, nonblocking: bool = false };
-const Descriptor = union(enum) { input, output, file: usize, pipe_read: usize, pipe_write: usize };
+const Descriptor = union(enum) { input, output, entropy, file: usize, pipe_read: usize, pipe_write: usize };
 const descriptor_count = 32;
 const Descriptors = [descriptor_count]?Descriptor;
 const DescriptorFlags = [descriptor_count]bool;
@@ -220,9 +220,35 @@ fn pathError(err: anyerror) isize {
     };
 }
 
+fn isEntropyPath(address: usize, length: usize) bool {
+    const device = "/dev/urandom";
+    var path: [device.len]u8 = undefined;
+    return length == path.len and readUser(address, &path) and std.mem.eql(u8, &path, device);
+}
+
+fn readEntropy(destination: usize, length: usize) isize {
+    var bytes: [256]u8 = undefined;
+    if (length > bytes.len) return -5;
+    if (length == 0) return 0;
+    if (!userWritable(destination, length)) return -14;
+    cpu.fillHardwareRandom(bytes[0..length]) catch |err| return switch (err) {
+        error.Unavailable => -19,
+        error.RetryLimit => -5,
+    };
+    writeUser(destination, bytes[0..length]);
+    return @intCast(length);
+}
+
 fn openRead(address: usize, length: usize, flags: usize) isize {
-    const storage = mounted orelse return -19;
     const descriptors = active_descriptors orelse return -19;
+    if (isEntropyPath(address, length)) {
+        if (!cpu.hasHardwareRandom()) return -19;
+        const fd = freeDescriptor(descriptors, 0) orelse return -24;
+        descriptors[fd] = .entropy;
+        active_descriptor_flags.?[fd] = flags & 4 != 0;
+        return @intCast(fd);
+    }
+    const storage = mounted orelse return -19;
     const entry = lookupPath(storage, address, length) catch |err| return pathError(err);
     if (entry.directory) return -21;
     const fd = freeDescriptor(descriptors, 0) orelse return -24;
@@ -297,7 +323,7 @@ fn fdControl(fd: usize, action: usize, value: usize) isize {
         1 => flags[fd] = value != 0,
         2 => {
             const result: isize = switch (descriptor) {
-                .input => 0,
+                .input, .entropy => 0,
                 .output => 1,
                 .file => |index| if (active_files.?[index].?.nonblocking) 2 else 0,
                 .pipe_read => |index| if (active_pipes.?[index].read_nonblocking) 2 else 0,
@@ -361,6 +387,7 @@ fn readDescriptor(fd: usize, destination: usize, capacity: usize, offset: ?usize
     switch (descriptor.*) {
         .output, .pipe_write => return -9,
         .input => return if (offset == null) 0 else -29,
+        .entropy => return if (offset == null) readEntropy(destination, @min(capacity, 256)) else -29,
         .pipe_read => |index| return if (offset == null) readPipe(&active_pipes.?[index], destination, capacity) else -29,
         .file => |index| {
             const file = &active_files.?[index].?;
@@ -403,10 +430,15 @@ fn fileInfo(address: usize, length: usize, destination: usize) isize {
         const slot = descriptorSlot(address) orelse return -9;
         break :descriptor switch (slot.*.?) {
             .input, .output => .{ .size = 0, .kind = 3 },
+            .entropy => .{ .size = 0, .kind = 5 },
             .file => |index| .{ .size = active_files.?[index].?.entry.size, .kind = 1 },
             .pipe_read, .pipe_write => .{ .size = 0, .kind = 4 },
         };
     } else path: {
+        if (isEntropyPath(address, length)) {
+            if (!cpu.hasHardwareRandom()) return -2;
+            break :path .{ .size = 0, .kind = 5 };
+        }
         const storage = mounted orelse return -19;
         const entry = lookupPath(storage, address, length) catch |err| return pathError(err);
         break :path .{ .size = entry.size, .kind = if (entry.directory) 2 else 1 };
@@ -452,7 +484,7 @@ fn pollDescriptor(fd: i32, interest: u16) u16 {
     if (fd < 0) return 0;
     const slot = descriptorSlot(@intCast(fd)) orelse return invalid;
     return switch (slot.*.?) {
-        .input, .file => interest & input,
+        .input, .entropy, .file => interest & input,
         .output => interest & output,
         .pipe_read => |index| result: {
             const pipe = &active_pipes.?[index];
@@ -658,6 +690,7 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             for (pages) |page| backed += @intFromBool(page & 0x000f_ffff_ffff_f000 != 0);
             return @intCast(backed * page_size);
         },
+        36 => return readEntropy(address, length),
         else => return -38, // ENOSYS
     }
 }

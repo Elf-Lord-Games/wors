@@ -100,6 +100,9 @@ including close-on-exec and nonblocking mode.
 Call 34 validates memory advice for a private anonymous mapping. Discard
 advice clears the contents of backed pages while preserving the mapping
 and its access permissions.
+Call 35 counts the process’s backed user pages. Call 36 and
+`/dev/urandom` supply bytes from the CPU’s RDRAND instruction when
+available. The QEMU entropy test uses the `max` CPU model.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space
