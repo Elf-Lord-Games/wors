@@ -48,6 +48,9 @@ from QEMU. Guest C code can use the syscall wrapper in `metal/user-api.h`.
 Memory calls (7 and 8) allocate zeroed, page-aligned ranges from a 256 KiB user
 heap and release them by base address. The fixture checks allocation across
 two pages, invalid releases, and zeroing on reuse.
+The x86-64 transition preserves the kernel's general registers and x87/SSE
+state. The fixture begins with zeroed vector registers and checks that a
+returning syscall preserves a live SSE value.
 The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it

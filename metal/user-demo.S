@@ -1,6 +1,25 @@
 .text
 .globl _start
 _start:
+    pmovmskb %xmm0, %eax
+    test %eax, %eax
+    jne fail
+    pcmpeqb %xmm0, %xmm0
+    sub $8, %rsp
+    movl $0x3f80, (%rsp)
+    ldmxcsr (%rsp)
+    mov $2, %eax
+    int $0x80
+    stmxcsr (%rsp)
+    cmpl $0x3f80, (%rsp)
+    jne fail
+    movl $0x1f80, (%rsp)
+    ldmxcsr (%rsp)
+    add $8, %rsp
+    pmovmskb %xmm0, %eax
+    cmp $65535, %eax
+    jne fail
+
     # A supervisor-only pointer must come back as EFAULT.
     mov %rdx, %rdi
     mov $1, %esi
@@ -80,14 +99,9 @@ check_byte:
     jne fail
 
 data_checks:
-    # Preserve the entry trampoline's registers across the SysV C call.
-    push %rdx
-    push %r9
     mov %rdx, %rdi
     mov %r9d, %esi
     call demo_display
-    pop %r9
-    pop %rdx
     test %eax, %eax
     jz fail
     mov initialized(%rip), %eax
@@ -99,6 +113,9 @@ data_checks:
     mov %rax, scratch(%rip)
     pushq scratch(%rip)
     pop %rdi
+    mov $123, %ebx
+    mov $456, %r12d
+    pcmpeqb %xmm15, %xmm15
     xor %eax, %eax
     int $0x80
     ud2

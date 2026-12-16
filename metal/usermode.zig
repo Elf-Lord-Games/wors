@@ -49,6 +49,15 @@ pub const Storage = struct {
 
 export var wors_user_saved_stack: usize = 0;
 export var wors_user_saved_ip: usize = 0;
+export var wors_kernel_fpu: [512]u8 align(16) = undefined;
+export const wors_initial_user_fpu: [512]u8 align(16) = initialFpu();
+
+fn initialFpu() [512]u8 {
+    var state: [512]u8 = @splat(0);
+    std.mem.writeInt(u16, state[0..2], 0x037f, .little); // x87 control word.
+    std.mem.writeInt(u32, state[24..28], 0x1f80, .little); // MXCSR.
+    return state;
+}
 
 export fn wors_user_resume() callconv(.naked) void {
     asm volatile (
@@ -191,14 +200,10 @@ fn userSyscall() callconv(.naked) void {
         \\pushq %%r9
         \\pushq %%r10
         \\pushq %%r11
-        // Microsoft x64 shadow space, fifth argument, and volatile vectors.
-        \\subq $152, %%rsp
-        \\movdqu %%xmm0, 48(%%rsp)
-        \\movdqu %%xmm1, 64(%%rsp)
-        \\movdqu %%xmm2, 80(%%rsp)
-        \\movdqu %%xmm3, 96(%%rsp)
-        \\movdqu %%xmm4, 112(%%rsp)
-        \\movdqu %%xmm5, 128(%%rsp)
+        // Microsoft x64 shadow space, fifth argument, and aligned FXSAVE area.
+        \\subq $568, %%rsp
+        \\fxsave64 48(%%rsp)
+        \\fxrstor64 wors_initial_user_fpu(%%rip)
         \\cld
         \\mov %%rax, %%rcx
         \\mov %%rdi, %%rdx
@@ -208,13 +213,8 @@ fn userSyscall() callconv(.naked) void {
         \\sti
         \\call wors_user_syscall
         \\cli
-        \\movdqu 48(%%rsp), %%xmm0
-        \\movdqu 64(%%rsp), %%xmm1
-        \\movdqu 80(%%rsp), %%xmm2
-        \\movdqu 96(%%rsp), %%xmm3
-        \\movdqu 112(%%rsp), %%xmm4
-        \\movdqu 128(%%rsp), %%xmm5
-        \\addq $152, %%rsp
+        \\fxrstor64 48(%%rsp)
+        \\addq $568, %%rsp
         \\popq %%r11
         \\popq %%r10
         \\popq %%r9
@@ -250,6 +250,19 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
     return asm volatile (
         \\pushfq
         \\cli
+        \\pushq %%rbx
+        \\pushq %%rbp
+        \\pushq %%rdx
+        \\pushq %%rsi
+        \\pushq %%rdi
+        \\pushq %%r8
+        \\pushq %%r9
+        \\pushq %%r10
+        \\pushq %%r11
+        \\pushq %%r12
+        \\pushq %%r13
+        \\pushq %%r14
+        \\pushq %%r15
         \\movq %%rsp, wors_user_saved_stack(%%rip)
         \\leaq 1f(%%rip), %%rcx
         \\movq %%rcx, wors_user_saved_ip(%%rip)
@@ -258,8 +271,39 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
         \\pushq $0x202
         \\pushq %[user_cs]
         \\pushq %[entry]
+        \\fxsave64 wors_kernel_fpu(%%rip)
+        \\fxrstor64 wors_initial_user_fpu(%%rip)
+        // RDX and R9 carry the boot fixture arguments.
+        \\xorl %%eax, %%eax
+        \\xorl %%ebx, %%ebx
+        \\xorl %%ebp, %%ebp
+        \\xorl %%ecx, %%ecx
+        \\xorl %%esi, %%esi
+        \\xorl %%edi, %%edi
+        \\xorl %%r8d, %%r8d
+        \\xorl %%r10d, %%r10d
+        \\xorl %%r11d, %%r11d
+        \\xorl %%r12d, %%r12d
+        \\xorl %%r13d, %%r13d
+        \\xorl %%r14d, %%r14d
+        \\xorl %%r15d, %%r15d
         \\iretq
-        \\1: popfq
+        \\1:
+        \\fxrstor64 wors_kernel_fpu(%%rip)
+        \\popq %%r15
+        \\popq %%r14
+        \\popq %%r13
+        \\popq %%r12
+        \\popq %%r11
+        \\popq %%r10
+        \\popq %%r9
+        \\popq %%r8
+        \\popq %%rdi
+        \\popq %%rsi
+        \\popq %%rdx
+        \\popq %%rbp
+        \\popq %%rbx
+        \\popfq
         : [result] "={rax}" (-> usize),
         : [user_ss] "i" (cpu.user_data_selector),
           [stack] "r" (@as(usize, stack_top)),
@@ -267,7 +311,7 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
           [entry] "r" (entry),
           [address] "{rdx}" (probe_address),
           [disk] "{r9}" (@as(usize, @intFromBool(test_disk))),
-        : .{ .rcx = true, .rdi = true, .rsi = true, .r8 = true, .r10 = true, .r11 = true, .memory = true });
+        : .{ .rcx = true, .memory = true });
 }
 
 fn flush(cr3: usize) void {
