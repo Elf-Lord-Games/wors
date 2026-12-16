@@ -7,3 +7,6 @@ zig cc -target x86_64-linux-musl -O2 -ffreestanding -fpie -fno-stack-protector \
     -c metal/user-display-demo.c -o metal/.cache/user-display-demo.o
 ld -nostdlib -T metal/user-demo.ld metal/.cache/user-demo.o metal/.cache/user-display-demo.o \
     -o metal/.cache/user-demo.elf
+as --64 metal/user-disk-demo.S -o metal/.cache/user-disk-demo.o
+ld -nostdlib -T metal/user-demo.ld metal/.cache/user-disk-demo.o metal/.cache/user-display-demo.o \
+    -o metal/.cache/user-disk-demo.elf

@@ -2,6 +2,7 @@
 """Boot the standalone x86-64 image and check input, video, and persistent storage."""
 
 import argparse
+from contextlib import contextmanager
 import datetime
 import http.client
 import json
@@ -42,6 +43,8 @@ PERSISTED = "WORS_METAL: storage survived reboot"
 ASSET = "WORS_METAL: FAT32 asset read verified"
 JS_ASSET = "WORS_METAL: QuickJS read files through the platform hooks"
 DESKTOP = "WORS_METAL: QuickJS read WOrS desktop files from the boot disk"
+DISK_PROGRAM_STARTED = "WORS_METAL: disk program reached user mode"
+DISK_PROGRAM_EXITED = "WORS_METAL: executed user program from EFI disk"
 HOST = "WORS_METAL: host core served the WOrS desktop through an in-memory connection"
 HOST_TCP = "WORS_METAL: host core listening on TCP port 8765"
 NETWORK = "WORS_METAL: net: DHCP "
@@ -66,6 +69,19 @@ def qmp_command(stream, command, arguments=None):
         if "error" in reply:
             raise RuntimeError(f"{command}: {reply['error']}")
     raise RuntimeError(f"QEMU disconnected during {command}")
+
+
+@contextmanager
+def open_qmp(path):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(8)
+        sock.connect(str(path))
+        with sock.makefile("rwb") as stream:
+            greeting = json.loads(stream.readline())
+            if "QMP" not in greeting:
+                raise RuntimeError("QEMU did not open a QMP session")
+            qmp_command(stream, "qmp_capabilities")
+            yield stream
 
 
 def read_framebuffer(path):
@@ -272,6 +288,15 @@ def smoke_test(args, work, scratch=None, reboot=False):
             if scratch is None:
                 wait_for_marker(process, serial_path, JS, timeout=45)
                 wait_for_marker(process, serial_path, DESKTOP)
+                if args.user_program:
+                    wait_for_marker(process, serial_path, DISK_PROGRAM_STARTED)
+                    wait_for_marker(process, serial_path, DISK_PROGRAM_EXITED)
+                    picture = work / "framebuffer-disk-program.ppm"
+                    with open_qmp(qmp) as stream:
+                        qmp_command(stream, "screendump", {"filename": str(picture)})
+                    width, _, pixels = read_framebuffer(picture)
+                    if pixel_at(pixels, width, 8, 14) != (51, 177, 83):
+                        raise RuntimeError("The disk-loaded program did not draw its pixel")
                 if args.network:
                     wait_for_marker(process, serial_path, NETWORK, timeout=10)
                 if args.host_core:
@@ -280,24 +305,17 @@ def smoke_test(args, work, scratch=None, reboot=False):
                         check_network_host(port, args.image.resolve())
                 return
             wait_for_marker(process, serial_path, USER_INPUT_READY, timeout=45)
-            with socket.socket(socket.AF_UNIX) as sock:
-                sock.settimeout(8)
-                sock.connect(str(qmp))
-                with sock.makefile("rwb") as stream:
-                    greeting = json.loads(stream.readline())
-                    if "QMP" not in greeting:
-                        raise RuntimeError("QEMU did not open a QMP session")
-                    qmp_command(stream, "qmp_capabilities")
-                    set_key(stream, "a", True)
-                    set_key(stream, "a", False)
-                    qmp_command(stream, "input-send-event", {"events": [
-                        {"type": "rel", "data": {"axis": "x", "value": 14}},
-                        {"type": "rel", "data": {"axis": "y", "value": -7}},
-                    ]})
-                    wait_for_marker(process, serial_path, JS if args.quickjs else READY, timeout=15)
-                    check_boot(work, reboot, args.quickjs)
-                    if not reboot:
-                        check_display_and_input(stream, process, work, args.quickjs)
+            with open_qmp(qmp) as stream:
+                set_key(stream, "a", True)
+                set_key(stream, "a", False)
+                qmp_command(stream, "input-send-event", {"events": [
+                    {"type": "rel", "data": {"axis": "x", "value": 14}},
+                    {"type": "rel", "data": {"axis": "y", "value": -7}},
+                ]})
+                wait_for_marker(process, serial_path, JS if args.quickjs else READY, timeout=15)
+                check_boot(work, reboot, args.quickjs)
+                if not reboot:
+                    check_display_and_input(stream, process, work, args.quickjs)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -345,9 +363,12 @@ def main():
     parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
     parser.add_argument("--packaged-assets", action="store_true", help="boot only the VirtIO disk and check its desktop files")
+    parser.add_argument("--user-program", action="store_true", help="require the disk-loaded user program demo")
     parser.add_argument("--host-core", action="store_true", help="also require the WOrS HTTP host check")
     parser.add_argument("--network", action="store_true", help="use a QEMU VirtIO NIC with loopback-only forwarding")
     args = parser.parse_args()
+    if args.user_program and not args.packaged_assets:
+        parser.error("--user-program requires --packaged-assets")
     if args.host_core and not args.packaged_assets:
         parser.error("--host-core requires --packaged-assets")
     if args.network and not args.packaged_assets:
@@ -360,8 +381,9 @@ def main():
             try:
                 smoke_test(args, work)
             finally:
-                for log in work.glob("*.log"):
-                    shutil.copyfile(log, args.artifacts / log.name)
+                for pattern in ("*.log", "framebuffer*.ppm"):
+                    for source in work.glob(pattern):
+                        shutil.copyfile(source, args.artifacts / source.name)
         print("QuickJS read the WOrS desktop files from the standalone VirtIO boot disk.")
         if args.network and args.host_core:
             print("The standalone host served the WOrS desktop files and host info over TCP.")

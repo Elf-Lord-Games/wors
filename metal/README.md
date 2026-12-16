@@ -53,6 +53,15 @@ two pages, invalid releases, and zeroing on reuse.
 The x86-64 transition preserves the kernel's general registers and x87/SSE
 state. The fixture begins with zeroed vector registers and checks that a
 returning syscall preserves a live SSE value.
+
+`make-image.sh` accepts `--user-program program.elf` after the optional desktop
+checkout. It installs a trusted startup program at `/EFI/WORS/USER.ELF`.
+On a VirtIO boot disk, the kernel reads the file from FAT32 and runs it in
+user mode before starting QuickJS. The program uses the static ELF layout
+in `metal/user-demo.ld` and returns zero through syscall 0. The current
+loader allows a file of up to 128 KiB and a 64 KiB mapped image. The guest
+completes the startup program before starting its main event loop. A load
+error or nonzero exit is logged on COM1 and boot continues.
 The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it

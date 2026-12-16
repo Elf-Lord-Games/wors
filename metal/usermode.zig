@@ -17,6 +17,8 @@ const stack_top = code_address + (stack_index + 1) * page_size;
 const heap_index = stack_index + 2;
 const heap_base = code_address + heap_index * page_size;
 const demo = @embedFile(".cache/user-demo.elf");
+const disk_program_path = "/EFI/WORS/USER.ELF";
+const max_disk_program_size = 128 * 1024;
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
 const user_address_end = heap_base + user_heap.page_count * page_size;
@@ -229,10 +231,10 @@ fn userSyscall() callconv(.naked) void {
         : .{ .memory = true });
 }
 
-fn userProofFault() callconv(.naked) void {
+fn userPageFault() callconv(.naked) void {
     asm volatile (
         \\cmpq %[user_cs], 16(%%rsp)
-        \\jne 1f
+        \\jne 2f
         \\mov %%cr2, %%rcx
         \\cmp %%rdx, %%rcx
         \\jne 1f
@@ -240,7 +242,9 @@ fn userProofFault() callconv(.naked) void {
         \\cmpq %%rax, (%%rsp)
         \\jne 1f
         \\jmp wors_user_resume
-        \\1: ud2
+        \\1: mov $-1, %%rax
+        \\jmp wors_user_resume
+        \\2: ud2
         :
         : [user_cs] "i" (cpu.user_code_selector),
         : .{ .memory = true });
@@ -322,6 +326,32 @@ fn flush(cr3: usize) void {
         : .{ .memory = true });
 }
 
+fn runDiskProgram(
+    allocator: std.mem.Allocator,
+    storage: Storage,
+    image: []u8,
+    stack: []u8,
+    mappings: []u64,
+    heap: *user_heap.Heap,
+    cr3: usize,
+) !bool {
+    const file = try storage.volume.lookup(storage.disk, disk_program_path) orelse return false;
+    if (file.directory or file.size == 0 or file.size > max_disk_program_size) return error.InvalidDiskUserProgram;
+    const bytes = try allocator.alloc(u8, file.size);
+    defer allocator.free(bytes);
+    try storage.volume.readFile(storage.disk, file, bytes);
+
+    heap.deinit();
+    @memset(mappings, 0);
+    @memset(image, 0);
+    @memset(stack, 0);
+    const entry = try elf.load(bytes, code_address, image, mappings);
+    flush(cr3);
+    wors_user_fault_code = 0;
+    if (enter(entry, 0, false) != 0) return error.DiskUserProgramFailed;
+    return true;
+}
+
 pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool, screen: Display) !void {
     try cpu.enableNoExecute();
     const allocator = frames.allocator();
@@ -356,7 +386,7 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     active_heap = &heap;
     defer heap.deinit();
 
-    const gates = timer.installUserProofGates(&userSyscall, &userProofFault);
+    const gates = timer.installUserProofGates(&userSyscall, &userPageFault);
     defer gates.restore();
     active_pages = &tables[2];
     defer active_pages = null;
@@ -384,4 +414,14 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     const entry = try elf.load(demo, code_address, image, tables[2][0..image_pages]);
     flush(cr3);
     if (enter(entry, @intFromPtr(code.ptr), test_disk) != 42) return error.UserElfExitFailed;
+    if (storage) |disk| {
+        const ran = runDiskProgram(allocator, disk, image, stack, tables[2][0..image_pages], &heap, cr3) catch |err| {
+            log("WORS_METAL: optional disk program failed: ");
+            log(@errorName(err));
+            log("\r\n");
+            return;
+        };
+        if (ran)
+            log("WORS_METAL: executed user program from EFI disk\r\n");
+    }
 }
