@@ -130,3 +130,23 @@ bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-text.img . \
 python3 metal/test-boot.py .cache/metal/wors-text.img .cache/metal/text-smoke \
     --packaged-assets --program-marker WORS_TEXT_SMOKE_PASSED
 ```
+
+## Build the cryptography libraries
+
+Libgpg-error 1.55 uses the lock layout emitted by its upstream generator in
+the mlibc guest. LibGcrypt 1.11.1 uses mlibc's native `getentropy()` path.
+The fixture verifies the lock initializer against a native pthread mutex,
+checks a known SHA-256 digest and requests strong random bytes twice.
+
+```sh
+mkdir -p .cache/metal/crypto-archives
+curl -fL https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-1.55.tar.bz2 \
+    -o .cache/metal/crypto-archives/libgpg-error-1.55.tar.bz2
+curl -fL https://gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-1.11.1.tar.bz2 \
+    -o .cache/metal/crypto-archives/libgcrypt-1.11.1.tar.bz2
+bash metal/browser/crypto/build.sh .cache/metal/crypto-archives .cache/metal/mlibc/sysroot .cache/metal/crypto
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-crypto.img . \
+    --user-program .cache/metal/crypto/crypto-smoke.elf
+python3 metal/test-boot.py .cache/metal/wors-crypto.img .cache/metal/crypto-smoke \
+    --packaged-assets --cpu max --program-marker WORS_CRYPTO_SMOKE_PASSED
+```
