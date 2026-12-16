@@ -49,6 +49,7 @@ pub const Storage = struct {
 
 export var wors_user_saved_stack: usize = 0;
 export var wors_user_saved_ip: usize = 0;
+export var wors_user_fault_code: usize = 0;
 export var wors_kernel_fpu: [512]u8 align(16) = undefined;
 export const wors_initial_user_fpu: [512]u8 align(16) = initialFpu();
 
@@ -228,16 +229,16 @@ fn userSyscall() callconv(.naked) void {
         : .{ .memory = true });
 }
 
-fn supervisorFault() callconv(.naked) void {
+fn userProofFault() callconv(.naked) void {
     asm volatile (
         \\cmpq %[user_cs], 16(%%rsp)
         \\jne 1f
         \\mov %%cr2, %%rcx
         \\cmp %%rdx, %%rcx
         \\jne 1f
-        \\cmpq $5, (%%rsp)
+        \\mov wors_user_fault_code(%%rip), %%rax
+        \\cmpq %%rax, (%%rsp)
         \\jne 1f
-        \\mov $5, %%eax
         \\jmp wors_user_resume
         \\1: ud2
         :
@@ -322,6 +323,7 @@ fn flush(cr3: usize) void {
 }
 
 pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool, screen: Display) !void {
+    try cpu.enableNoExecute();
     const allocator = frames.allocator();
     const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (4 + image_pages) * page_size);
     defer allocator.free(pages);
@@ -333,7 +335,7 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     tables[0][0] = @intFromPtr(&tables[1]) | user_writable;
     tables[1][0] = @intFromPtr(&tables[2]) | user_writable;
     tables[2][0] = @intFromPtr(code.ptr) | user_readonly;
-    tables[2][stack_index] = @intFromPtr(stack.ptr) | user_writable;
+    tables[2][stack_index] = @intFromPtr(stack.ptr) | user_writable | cpu.no_execute;
 
     const cr3 = asm volatile ("mov %%cr3, %[out]"
         : [out] "=r" (-> usize),
@@ -354,7 +356,7 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     active_heap = &heap;
     defer heap.deinit();
 
-    const gates = timer.installUserProofGates(&userSyscall, &supervisorFault);
+    const gates = timer.installUserProofGates(&userSyscall, &userProofFault);
     defer gates.restore();
     active_pages = &tables[2];
     defer active_pages = null;
@@ -370,7 +372,12 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     // mov (%rdx),%rax; exit(0); ud2. The physical alias of the same
     // code page is supervisor-only, even though its high alias is readable.
     @memcpy(code[0..11], &[_]u8{ 0x48, 0x8b, 0x02, 0x31, 0xff, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
+    wors_user_fault_code = 5; // A user read violated a present supervisor mapping.
     if (enter(code_address, @intFromPtr(code.ptr), false) != 5) return error.UserProofProtectionFailed;
+
+    const stack_base = stack_top - page_size;
+    wors_user_fault_code = 0x15; // A user instruction fetch violated a present NX page.
+    if (enter(stack_base, stack_base, false) != 0x15) return error.UserProofExecutableStack;
 
     tables[2][0] = 0;
     @memset(image, 0);

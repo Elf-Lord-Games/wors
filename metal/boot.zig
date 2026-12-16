@@ -194,7 +194,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const user_storage: ?usermode.Storage = if (mounted) |volume| .{ .disk = &volume.disk, .volume = volume.volume } else null;
     try usermode.verify(&frames, &serial, user_storage, fixture, .{ .surface = surface, .rgb = framebuffer.rgb, .input = &input });
     if (pointer_available) cursor.draw(surface);
-    serial("WORS_METAL: user mode exit, supervisor page fault, and ELF load verified\r\n");
+    serial("WORS_METAL: user mode exit, page permissions, and ELF load verified\r\n");
     const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, mounted, fixture, &serial) else null;
     serial("WORS_METAL: keyboard ready\r\n");
 

@@ -6,6 +6,7 @@ const large_page_size = 2 * 1024 * 1024;
 const present_writable: u64 = 0x03;
 const large_page: u64 = 0x80;
 const uncached: u64 = 0x18;
+pub const no_execute: u64 = 1 << 63;
 pub const user_data_selector = 0x2b;
 pub const user_code_selector = 0x33;
 
@@ -17,6 +18,31 @@ var gdt: [7]u64 align(8) = .{
 var task_state: [104]u8 align(16) = @splat(0);
 var interrupt_stack: [4096]u8 align(16) = undefined;
 var syscall_stack: [16 * 1024]u8 align(16) = undefined;
+
+pub fn enableNoExecute() !void {
+    const last_extended = asm volatile (
+        \\mov $0x80000000, %%eax
+        \\cpuid
+        : [value] "={eax}" (-> u32),
+        :
+        : .{ .rbx = true, .rcx = true, .rdx = true });
+    if (last_extended < 0x80000001) return error.NoExecuteUnavailable;
+    const features = asm volatile (
+        \\mov $0x80000001, %%eax
+        \\cpuid
+        : [value] "={edx}" (-> u32),
+        :
+        : .{ .rax = true, .rbx = true, .rcx = true });
+    if (features & (1 << 20) == 0) return error.NoExecuteUnavailable;
+
+    // Set EFER.NXE without changing the other long-mode flags.
+    asm volatile (
+        \\mov $0xc0000080, %%ecx
+        \\rdmsr
+        \\orl $0x800, %%eax
+        \\wrmsr
+        ::: .{ .rax = true, .rcx = true, .rdx = true, .memory = true });
+}
 
 pub fn loadSegments() !void {
     // RSP0 is used for calls from ring 3. IRQs use IST1 independently.

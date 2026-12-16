@@ -25,9 +25,11 @@ python3 metal/test-boot.py .cache/metal/wors-metal.img .cache/metal/smoke
 ```
 
 The smoke test verifies the serial markers for the firmware handoff, memory,
-heap, and timer. The guest runs two built-in x86-64 user-mode probes. One
-returns a value to the kernel and the other verifies that the processor
-rejects a read through a supervisor-only page mapping.
+heap, and timer. The guest runs three built-in x86-64 user-mode probes. One
+returns a value to the kernel. Another verifies that the processor rejects
+a read through a supervisor-only page mapping. The third probe verifies
+that the user stack is non-executable. User heap pages and ELF segments
+without an execute flag also use the processor's NX permission.
 The kernel also loads a separately linked static ELF, verifies initialized
 data and zeroed BSS, and checks its exit value. The boot fixture uses an
 x86-64 `int 0x80` ABI with the syscall number in `rax`, arguments in

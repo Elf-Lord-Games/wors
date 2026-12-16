@@ -1,5 +1,6 @@
 const std = @import("std");
 const page_size = @import("memory.zig").page_size;
+const no_execute = @import("cpu.zig").no_execute;
 
 pub const page_count = 64;
 const user_writable = 0x07;
@@ -22,7 +23,7 @@ pub const Heap = struct {
             const memory = try self.allocator.alignedAlloc(u8, .fromByteUnits(page_size), pages * page_size);
             @memset(memory, 0);
             for (self.entries[start..][0..pages], 0..) |*mapping, offset| {
-                mapping.* = @intFromPtr(memory.ptr + offset * page_size) | user_writable;
+                mapping.* = @intFromPtr(memory.ptr + offset * page_size) | user_writable | no_execute;
             }
             self.runs[start] = @intCast(pages);
             return self.base + start * page_size;

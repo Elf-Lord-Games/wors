@@ -1,4 +1,5 @@
 const std = @import("std");
+const no_execute = @import("cpu.zig").no_execute;
 const page_size = @import("memory.zig").page_size;
 
 fn get(comptime T: type, bytes: []const u8, offset: usize) T {
@@ -43,7 +44,8 @@ pub fn load(image: []const u8, base: usize, bytes: []u8, pages: []u64) !usize {
         while (page < end) : (page += page_size) {
             const mapping = &pages[page / page_size];
             if (mapping.* != 0) return error.OverlappingUserSegments;
-            mapping.* = @intFromPtr(bytes.ptr + page) | (if (flags & 2 != 0) @as(u64, 7) else 5);
+            const permission: u64 = if (flags & 2 != 0) 7 else 5;
+            mapping.* = @intFromPtr(bytes.ptr + page) | permission | (if (flags & 1 == 0) no_execute else 0);
         }
         @memcpy(bytes[relative..][0..file_size], image[offset..][0..file_size]);
         has_entry = has_entry or (flags & 1 != 0 and entry >= address and entry - address < file_size);
@@ -60,6 +62,8 @@ test "load a static image and reject truncated and writable code segments" {
     try std.testing.expectEqual(@as(usize, base + page_size), try load(fixture, base, &storage, &pages));
     try std.testing.expectEqual(@as(u64, 5), pages[1] & 7);
     try std.testing.expectEqual(@as(u64, 7), pages[2] & 7);
+    try std.testing.expectEqual(@as(u64, 0), pages[1] & no_execute);
+    try std.testing.expectEqual(no_execute, pages[2] & no_execute);
     try std.testing.expectEqual(@as(u32, 19), get(u32, &storage, 2 * page_size));
     try std.testing.expectEqual(@as(u64, 0), get(u64, &storage, 2 * page_size + 8));
 
