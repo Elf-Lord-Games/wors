@@ -84,6 +84,7 @@ data_checks:
     push %rdx
     push %r9
     mov %rdx, %rdi
+    mov %r9d, %esi
     call demo_display
     pop %r9
     pop %rdx

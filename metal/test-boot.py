@@ -29,6 +29,7 @@ TIMER = "WORS_METAL: timer interrupts verified"
 USER_MODE = "WORS_METAL: user mode exit, supervisor page fault, and ELF load verified"
 USER_WRITE = "WORS_METAL: user syscall write verified"
 USER_READ = "WORS_METAL: user syscall file read verified"
+USER_INPUT_READY = "WORS_METAL: user input ready"
 CLOCK = "WORS_METAL: UTC milliseconds "
 JS = "WORS_METAL: QuickJS timers survived separate kernel events"
 JS_INPUT = "WORS_METAL: QuickJS handled keyboard event"
@@ -168,7 +169,7 @@ def check_boot(work, reboot, quickjs):
     boot_log = serial_path.read_text(errors="replace")
     markers = [line for line in boot_log.splitlines() if line.startswith("WORS_METAL:")]
     before_clock = [EXITED, STACK, MEMORY, CPU, HEAP, PAINTED, TIMER]
-    after_queue = [PERSISTED if reboot else STORED, ASSET, USER_WRITE, USER_READ, USER_MODE]
+    after_queue = [PERSISTED if reboot else STORED, ASSET, USER_WRITE, USER_READ, USER_INPUT_READY, USER_MODE]
     if quickjs:
         after_queue += [JS_ASSET, READY, JS]
         if "WOrS platform log verified" not in boot_log.splitlines():
@@ -200,6 +201,8 @@ def check_display_and_input(stream, process, work, quickjs):
             expected = (247, 43, 129) if x % 2 == 0 else (23, 212, 252)
             if pixel_at(pixels, width, x, y) != expected:
                 raise RuntimeError(f"Incorrect pixel from the user-mode program at ({x}, {y})")
+    if pixel_at(pixels, width, 8, 14) != (35, 246, 88):
+        raise RuntimeError("The user-mode program did not redraw after receiving keyboard and pointer input")
     check_pointer(stream, process, serial_path, original)
     if quickjs:
         wait_for_marker(process, serial_path, JS_POINTER, count=3)
@@ -266,8 +269,8 @@ def smoke_test(args, work, scratch=None, reboot=False):
         ]
     with (work / "qemu.log").open("wb") as log, subprocess.Popen(command, stderr=log) as process:
         try:
-            wait_for_marker(process, serial_path, JS if args.quickjs else READY, timeout=45)
             if scratch is None:
+                wait_for_marker(process, serial_path, JS, timeout=45)
                 wait_for_marker(process, serial_path, DESKTOP)
                 if args.network:
                     wait_for_marker(process, serial_path, NETWORK, timeout=10)
@@ -276,9 +279,7 @@ def smoke_test(args, work, scratch=None, reboot=False):
                     if args.network:
                         check_network_host(port, args.image.resolve())
                 return
-            check_boot(work, reboot, args.quickjs)
-            if reboot:
-                return
+            wait_for_marker(process, serial_path, USER_INPUT_READY, timeout=45)
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.settimeout(8)
                 sock.connect(str(qmp))
@@ -287,7 +288,16 @@ def smoke_test(args, work, scratch=None, reboot=False):
                     if "QMP" not in greeting:
                         raise RuntimeError("QEMU did not open a QMP session")
                     qmp_command(stream, "qmp_capabilities")
-                    check_display_and_input(stream, process, work, args.quickjs)
+                    set_key(stream, "a", True)
+                    set_key(stream, "a", False)
+                    qmp_command(stream, "input-send-event", {"events": [
+                        {"type": "rel", "data": {"axis": "x", "value": 14}},
+                        {"type": "rel", "data": {"axis": "y", "value": -7}},
+                    ]})
+                    wait_for_marker(process, serial_path, JS if args.quickjs else READY, timeout=15)
+                    check_boot(work, reboot, args.quickjs)
+                    if not reboot:
+                        check_display_and_input(stream, process, work, args.quickjs)
         finally:
             if process.poll() is None:
                 process.kill()

@@ -1,6 +1,31 @@
 const std = @import("std");
 const io = @import("io.zig");
 const PointerMotion = @import("events.zig").PointerMotion;
+const scancodes = @import("scancodes.zig");
+
+pub const Input = struct {
+    pub const Event = union(enum) {
+        key: scancodes.Key,
+        pointer: PointerMotion,
+    };
+
+    keys: scancodes.Keyboard = .{},
+    pointer: ?Pointer,
+
+    pub fn next(self: *Input) ?Event {
+        for (0..16) |_| {
+            const record = poll() orelse return null;
+            if (record.auxiliary) {
+                if (self.pointer) |*pointer| {
+                    if (pointer.accept(record)) |motion| return .{ .pointer = motion };
+                }
+            } else if (self.keys.accept(record.byte, record.bad)) |key| {
+                return .{ .key = key };
+            }
+        }
+        return null;
+    }
+};
 
 const data = 0x60;
 const status = 0x64;

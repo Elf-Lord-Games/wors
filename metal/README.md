@@ -40,8 +40,11 @@ mapped read-only returns an error. The fixture waits for the clock to
 advance in user mode and checks the errors for a supervisor pointer and an
 unknown syscall. Display calls report the dimensions (5) and copy a row of
 RGBX pixels from user memory (4). QEMU checks the pixels submitted by the
-freestanding C fixture against the framebuffer screenshot. Guest C code can
-use the syscall wrapper in `metal/user-api.h`. The test sends Space
+freestanding C fixture against the framebuffer screenshot. The input call
+(6) polls for a keyboard or pointer event and writes it to a 16-byte aligned
+buffer. The C fixture redraws after receiving keyboard and mouse events
+from QEMU. Guest C code can use the syscall wrapper in `metal/user-api.h`.
+The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it
 again after a fresh QEMU boot, and the host checks its final contents. The

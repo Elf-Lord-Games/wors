@@ -6,6 +6,7 @@ const elf = @import("user-elf.zig");
 const block = @import("block.zig");
 const fat = @import("fat.zig");
 const Surface = @import("cursor.zig").Surface;
+const Input = @import("keyboard.zig").Input;
 
 const page_size = memory.page_size;
 const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
@@ -27,6 +28,14 @@ var scanline: [4096]u8 = undefined;
 pub const Display = struct {
     surface: Surface,
     rgb: bool,
+    input: *Input,
+};
+
+const InputEvent = extern struct {
+    kind: u32,
+    first: i32,
+    second: i32,
+    third: i32,
 };
 
 pub const Storage = struct {
@@ -117,6 +126,19 @@ fn presentRow(address: usize, x: usize, y: usize, count: usize) isize {
     return @intCast(count);
 }
 
+fn pollInput(address: usize) isize {
+    // A naturally aligned event fits in one page, so no input is consumed
+    // until the complete destination is known to be writable.
+    if (address % @sizeOf(InputEvent) != 0) return -22;
+    const destination = userChunk(address, @sizeOf(InputEvent), true) orelse return -14;
+    const event: InputEvent = switch (display.input.next() orelse return 0) {
+        .key => |key| .{ .kind = 1, .first = key.code, .second = @intFromBool(key.pressed), .third = @intFromBool(key.repeat) },
+        .pointer => |motion| .{ .kind = 2, .first = motion.x, .second = motion.y, .third = motion.buttons },
+    };
+    @memcpy(destination, std.mem.asBytes(&event));
+    return 1;
+}
+
 export fn wors_user_syscall(number: usize, address: usize, length: usize, destination: usize, capacity: usize) callconv(std.os.uefi.cc) isize {
     switch (number) {
         1 => {
@@ -130,6 +152,7 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         3 => return readFile(address, length, destination, capacity),
         4 => return presentRow(address, length, destination, capacity),
         5 => return @bitCast((@as(u64, display.surface.height) << 32) | display.surface.width),
+        6 => return pollInput(address),
         else => return -38, // ENOSYS
     }
 }

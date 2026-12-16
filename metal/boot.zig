@@ -3,7 +3,6 @@ const uefi = std.os.uefi;
 const GraphicsOutput = uefi.protocol.GraphicsOutput;
 const io = @import("io.zig");
 const keyboard = @import("keyboard.zig");
-const scancodes = @import("scancodes.zig");
 const memory = @import("memory.zig");
 const timer = @import("timer.zig");
 const cpu = @import("cpu.zig");
@@ -179,6 +178,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     framebuffer.paint(false);
     serial("WORS_METAL: framebuffer painted\r\n");
     const pointer_available = try keyboard.start();
+    var input: keyboard.Input = .{ .pointer = if (pointer_available) .{} else null };
     const surface = framebuffer.surface();
     var cursor = cursor_overlay.Cursor.centered(surface);
     timer.start();
@@ -192,14 +192,12 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const mounted = if (storage) |*volume| volume else null;
     const fixture = if (mounted) |volume| try checkStorage(volume) else false;
     const user_storage: ?usermode.Storage = if (mounted) |volume| .{ .disk = &volume.disk, .volume = volume.volume } else null;
-    try usermode.verify(&frames, &serial, user_storage, fixture, .{ .surface = surface, .rgb = framebuffer.rgb });
+    try usermode.verify(&frames, &serial, user_storage, fixture, .{ .surface = surface, .rgb = framebuffer.rgb, .input = &input });
     if (pointer_available) cursor.draw(surface);
     serial("WORS_METAL: user mode exit, supervisor page fault, and ELF load verified\r\n");
     const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, mounted, fixture, &serial) else null;
     serial("WORS_METAL: keyboard ready\r\n");
 
-    var keys: scancodes.Keyboard = .{};
-    var pointer: keyboard.Pointer = .{};
     var inverted = false;
     var pending: events.Queue = .{};
     var last_tick = timer.ticks();
@@ -214,28 +212,28 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
             }
         }
         for (0..16) |_| {
-            const record = keyboard.poll() orelse break;
-            if (record.auxiliary) {
-                if (!pointer_available) continue;
-                const event = pointer.accept(record) orelse continue;
-                cursor.move(surface, event);
-                serial(try std.fmt.bufPrint(&line, "WORS_METAL: pointer moved {d} {d}, buttons {d}\r\n", .{
-                    event.x, event.y, event.buttons,
-                }));
-                if (runtime_loop != null) try pending.push(.{ .pointer = event });
-            } else if (keys.accept(record.byte, record.bad)) |key| {
-                if (key.isSpaceTransition()) {
-                    if (key.pressed) {
-                        inverted = !inverted;
-                        cursor.erase(surface);
-                        framebuffer.paint(inverted);
-                        if (pointer_available) cursor.draw(surface);
-                        serial(if (inverted) "WORS_METAL: colors inverted\r\n" else "WORS_METAL: colors restored\r\n");
-                    } else {
-                        serial("WORS_METAL: space released\r\n");
+            switch (input.next() orelse break) {
+                .pointer => |event| {
+                    cursor.move(surface, event);
+                    serial(try std.fmt.bufPrint(&line, "WORS_METAL: pointer moved {d} {d}, buttons {d}\r\n", .{
+                        event.x, event.y, event.buttons,
+                    }));
+                    if (runtime_loop != null) try pending.push(.{ .pointer = event });
+                },
+                .key => |key| {
+                    if (key.isSpaceTransition()) {
+                        if (key.pressed) {
+                            inverted = !inverted;
+                            cursor.erase(surface);
+                            framebuffer.paint(inverted);
+                            if (pointer_available) cursor.draw(surface);
+                            serial(if (inverted) "WORS_METAL: colors inverted\r\n" else "WORS_METAL: colors restored\r\n");
+                        } else {
+                            serial("WORS_METAL: space released\r\n");
+                        }
                     }
-                }
-                if (runtime_loop != null) try pending.push(.{ .key = key });
+                    if (runtime_loop != null) try pending.push(.{ .key = key });
+                },
             }
         }
         if (runtime_loop) |active| {

@@ -10,6 +10,16 @@ enum wors_call {
     WORS_READ_FILE = 3,
     WORS_PRESENT_ROW = 4,
     WORS_DISPLAY_SIZE = 5,
+    WORS_POLL_INPUT = 6,
+};
+
+enum wors_input_kind { WORS_KEY = 1, WORS_POINTER = 2 };
+
+struct wors_input {
+    uint32_t kind;
+    int32_t first;
+    int32_t second;
+    int32_t third;
 };
 
 static inline intptr_t wors_call(enum wors_call number, uintptr_t first, uintptr_t second,
