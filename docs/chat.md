@@ -32,6 +32,7 @@ WOrS's kernel is a service worker. It can't listen for connections, and browsers
 The weak points:
 
 - **Anyone can see that a key is receiving messages, and when.** Most relays we tried hand encrypted messages to whoever asks. The text and sender stay hidden. Chat therefore makes a fresh key used for nothing else, and prefers relays that only show you your own messages.
+  **Decided (16 December 2026):** this is acceptable for the first version. Chat has to say so on the screen where you turn it on, before it contacts anything.
 - **Relays promise nothing.** They can drop messages or disappear, and one of the biggest answered `503` on the day we tested. So Chat uses at least two.
 
 ### Then: the WOrS relay
