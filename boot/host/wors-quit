@@ -1,0 +1,12 @@
+#!/bin/sh
+# Quits Chromium the way closing it would, and waits for it. Chromium saves
+# localStorage (the sign-in, for one) a few seconds after a write, or when it
+# quits. Signalling all of its processes at once, as systemd does to a session
+# at shutdown, kills the one holding unsaved data before it can save.
+pid=$(pgrep -o -x chromium -P "$(pgrep -o -x cage)") || exit 0
+kill -INT "$pid" || exit 0  # not TERM: on that, Chromium exits without saving
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+  i=$((i + 1))
+  sleep 0.1
+done
