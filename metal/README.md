@@ -75,6 +75,13 @@ syscall returns. A load error or nonzero exit is logged on COM1.
 address spaces and register state. The foreground program owns the display
 and input. The TCP smoke test checks that the background program retains
 its private state and exits while the foreground program is still active.
+The two startup programs can exchange messages using send (10) and receive
+(11). Both calls take a user buffer address and byte length. A message holds
+1 to 256 bytes, and each receiver has room for four messages. Calls return
+the byte count on success and a negative error when they would block.
+Receive returns zero after its peer exits and queued messages are drained.
+The smoke test sends a request from the worker and verifies the renderer's
+reply before the worker can exit.
 The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it

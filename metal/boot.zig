@@ -13,6 +13,7 @@ const clock = @import("clock.zig");
 const events = @import("events.zig");
 const cursor_overlay = @import("cursor.zig");
 const usermode = @import("usermode.zig");
+const ipc = @import("user-ipc.zig");
 
 const com1 = 0x3f8;
 var memory_map: [128 * 1024]u8 align(8) = undefined;
@@ -186,10 +187,11 @@ fn openProgram(storage: ?usermode.Storage, path: []const u8) ?usermode.Program {
     };
 }
 
-fn stepProgram(slot: *?usermode.Program, storage: ?usermode.Storage, screen: usermode.Display) !?usize {
+fn stepProgram(slot: *?usermode.Program, storage: ?usermode.Storage, screen: usermode.Display, endpoint: ipc.Endpoint) !?usize {
     const program = if (slot.*) |*active| active else return null;
-    const status = (try program.step(&serial, storage, screen)) orelse return null;
+    const status = (try program.step(&serial, storage, screen, endpoint)) orelse return null;
     program.close();
+    endpoint.channel.close(endpoint.side);
     slot.* = null;
     return status;
 }
@@ -219,6 +221,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, mounted, fixture, &serial) else null;
     var program = openProgram(user_storage, "/EFI/WORS/USER.ELF");
     var worker = openProgram(user_storage, "/EFI/WORS/WORKER.ELF");
+    var channel: ipc.Channel = .{ .online = .{ program != null, worker != null } };
     const background: usermode.Display = .{ .surface = surface, .rgb = framebuffer.rgb, .input = null, .allow_present = false };
     serial("WORS_METAL: keyboard ready\r\n");
 
@@ -267,7 +270,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
         }
         if (program != null) {
             cursor.erase(surface);
-            const result = try stepProgram(&program, user_storage, screen);
+            const result = try stepProgram(&program, user_storage, screen, .{ .channel = &channel, .side = .foreground });
             if (pointer_available) cursor.draw(surface);
             if (result) |status| {
                 if (status == 0) {
@@ -277,7 +280,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
                 }
             }
         }
-        if (try stepProgram(&worker, user_storage, background)) |status| {
+        if (try stepProgram(&worker, user_storage, background, .{ .channel = &channel, .side = .worker })) |status| {
             if (status == 0) {
                 serial("WORS_METAL: executed background program from EFI disk\r\n");
             } else {

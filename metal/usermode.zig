@@ -8,6 +8,7 @@ const fat = @import("fat.zig");
 const Surface = @import("cursor.zig").Surface;
 const Input = @import("keyboard.zig").Input;
 const user_heap = @import("user-heap.zig");
+const ipc = @import("user-ipc.zig");
 
 const page_size = memory.page_size;
 const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
@@ -34,6 +35,7 @@ var file_buffer: [8192]u8 = undefined;
 var display: Display = undefined;
 var scanline: [4096]u8 = undefined;
 var active_heap: *user_heap.Heap = undefined;
+var active_endpoint: ?ipc.Endpoint = null;
 
 pub const Display = struct {
     surface: Surface,
@@ -106,6 +108,24 @@ fn readUser(address: usize, output: []u8) bool {
     return true;
 }
 
+fn userWritable(address: usize, length: usize) bool {
+    var copied: usize = 0;
+    while (copied < length) {
+        const chunk = userChunk(address +% copied, length - copied, true) orelse return false;
+        copied += chunk.len;
+    }
+    return true;
+}
+
+fn writeUser(address: usize, source: []const u8) void {
+    var copied: usize = 0;
+    while (copied < source.len) {
+        const chunk = userChunk(address +% copied, source.len - copied, true) orelse unreachable;
+        @memcpy(chunk, source[copied..][0..chunk.len]);
+        copied += chunk.len;
+    }
+}
+
 fn readFile(path_address: usize, path_length: usize, destination: usize, capacity: usize) isize {
     const storage = mounted orelse return -19; // ENODEV
     var path_buffer: [256]u8 = undefined;
@@ -121,19 +141,34 @@ fn readFile(path_address: usize, path_length: usize, destination: usize, capacit
     if (file.size > capacity) return -105; // ENOBUFS
 
     // Validate every destination page before returning any file bytes.
-    var copied: usize = 0;
-    while (copied < file.size) {
-        const chunk = userChunk(destination +% copied, file.size - copied, true) orelse return -14;
-        copied += chunk.len;
-    }
+    if (!userWritable(destination, file.size)) return -14;
     storage.volume.readFile(storage.disk, file, file_buffer[0..file.size]) catch return -5;
-    copied = 0;
-    while (copied < file.size) {
-        const chunk = userChunk(destination +% copied, file.size - copied, true) orelse unreachable;
-        @memcpy(chunk, file_buffer[copied..][0..chunk.len]);
-        copied += chunk.len;
-    }
+    writeUser(destination, file_buffer[0..file.size]);
     return @intCast(file.size);
+}
+
+fn sendMessage(address: usize, length: usize) isize {
+    const endpoint = active_endpoint orelse return -19;
+    var buffer: [ipc.max_message_size]u8 = undefined;
+    if (length == 0 or length > buffer.len) return -22;
+    const bytes = buffer[0..length];
+    if (!readUser(address, bytes)) return -14;
+    endpoint.channel.send(endpoint.side, bytes) catch |err| return switch (err) {
+        error.InvalidSize => -22,
+        error.PeerClosed => -32, // EPIPE
+        error.WouldBlock => -11, // EAGAIN
+    };
+    return @intCast(length);
+}
+
+fn receiveMessage(destination: usize, capacity: usize) isize {
+    const endpoint = active_endpoint orelse return -19;
+    const bytes = (endpoint.channel.peek(endpoint.side) catch return -11) orelse return 0;
+    if (capacity < bytes.len) return -90; // EMSGSIZE
+    if (!userWritable(destination, bytes.len)) return -14;
+    writeUser(destination, bytes);
+    endpoint.channel.consume(endpoint.side);
+    return @intCast(bytes.len);
 }
 
 fn presentRow(address: usize, x: usize, y: usize, count: usize) isize {
@@ -197,6 +232,8 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             flush(cr3);
             return 0;
         },
+        10 => return sendMessage(address, length),
+        11 => return receiveMessage(address, length),
         else => return -38, // ENOSYS
     }
 }
@@ -496,9 +533,11 @@ pub const Program = struct {
         return .{ .space = space, .entry = entry };
     }
 
-    pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display) !?usize {
+    pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display, endpoint: ipc.Endpoint) !?usize {
         const activation = try self.space.activate(log, storage, screen);
         defer activation.restore();
+        active_endpoint = endpoint;
+        defer active_endpoint = null;
         wors_active_frame = @intFromPtr(&self.frame);
         wors_active_fpu = @intFromPtr(&self.fpu);
         wors_paused_stack = if (self.paused) wors_active_frame else 0;

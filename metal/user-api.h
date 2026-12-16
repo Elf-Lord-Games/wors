@@ -14,6 +14,8 @@ enum wors_call {
     WORS_ALLOCATE = 7,
     WORS_RELEASE = 8,
     WORS_YIELD = 9,
+    WORS_SEND = 10,
+    WORS_RECEIVE = 11,
 };
 
 enum wors_input_kind { WORS_KEY = 1, WORS_POINTER = 2 };

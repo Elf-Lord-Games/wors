@@ -59,6 +59,36 @@ _start:
     cmp $spinning_len, %rax
     jne fail
 
+wait_for_worker:
+    lea key_event(%rip), %rdi
+    xor %esi, %esi
+    mov $11, %eax
+    int $0x80
+    test %rax, %rax
+    jz wait_for_input
+    cmp $-90, %rax
+    je receive_worker
+    cmp $-11, %rax
+    jne fail
+    mov $2, %eax
+    int $0x80
+    cmp %r12, %rax
+    jb wait_for_worker
+    jmp fail
+receive_worker:
+    mov $1, %esi
+    mov $11, %eax
+    int $0x80
+    cmp $1, %rax
+    jne fail
+    cmpb $0x6d, key_event(%rip)
+    jne fail
+    movb $0x72, key_event(%rip)
+    mov $10, %eax
+    int $0x80
+    cmp $1, %rax
+    jne fail
+
 wait_for_input:
     lea key_event(%rip), %rdi
     mov $6, %eax

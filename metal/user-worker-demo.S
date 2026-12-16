@@ -23,6 +23,33 @@ _start:
     mov $8472, %r14d
     movd %r14d, %xmm3
     movl $827, counter(%rip)
+    movb $0x6d, message(%rip)
+    lea message(%rip), %rdi
+    mov $1, %esi
+    mov $10, %eax
+    int $0x80
+    cmp $1, %rax
+    jne fail
+    mov $2, %eax
+    int $0x80
+    lea 15000(%rax), %r13
+receive:
+    mov $9, %eax
+    int $0x80
+    mov $11, %eax
+    int $0x80
+    cmp $1, %rax
+    je received
+    cmp $-11, %rax
+    jne fail
+    mov $2, %eax
+    int $0x80
+    cmp %r13, %rax
+    jb receive
+    jmp fail
+received:
+    cmpb $0x72, message(%rip)
+    jne fail
 work:
     mov $9, %eax
     int $0x80
@@ -55,5 +82,7 @@ ready:
 .data
 counter:
     .long 0
+message:
+    .byte 0
 
 .section .note.GNU-stack,"",@progbits

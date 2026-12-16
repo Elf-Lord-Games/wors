@@ -54,6 +54,7 @@ jobs:
           zig test metal/clock.zig
           zig test metal/events.zig
           zig test metal/cursor.zig
+          zig test metal/user-ipc.zig
           bash metal/build-user-demo.sh
           zig test metal/user-elf.zig
           zig build-exe metal/boot.zig -target x86_64-uefi -O ReleaseSafe -femit-bin=.cache/metal/bootx64.efi
