@@ -1,0 +1,75 @@
+--- a/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp
++++ b/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp
+@@ -233,10 +233,8 @@
+         } else
+             initializePlatformDisplayIfNeeded();
+     }
+-#else
+-    initializePlatformDisplayIfNeeded();
+-#endif
+     initializeVulkanIfNeeded();
++#endif
+ #endif // PLATFORM(WPE)
+ 
+     m_availableInputDevices = parameters.availableInputDevices;
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
+@@ -114,7 +114,7 @@
+ {
+     Ref page = *m_webPage->corePage();
+     Settings& settings = page->settings();
+-#if PLATFORM(GTK)
++#if PLATFORM(GTK) || (PLATFORM(WPE) && !USE(WPE_RENDERER))
+     if (settings.hardwareAccelerationEnabled()) {
+         WebProcess::singleton().initializePlatformDisplayIfNeeded();
+         WebProcess::singleton().initializeVulkanIfNeeded();
+--- a/Source/WebKit/UIProcess/wpe/WebPreferencesWPE.cpp
++++ b/Source/WebKit/UIProcess/wpe/WebPreferencesWPE.cpp
+@@ -30,9 +30,12 @@
+ 
+ void WebPreferences::platformInitializeStore()
+ {
+-    setAcceleratedCompositingEnabled(true);
+-    setForceCompositingMode(true);
+-    setThreadedScrollingEnabled(true);
++    // Software only: draw on the CPU into shared memory and never open an EGL display.
++    const bool useGL = !getenv("WPE_SOFTWARE_ONLY");
++    setHardwareAccelerationEnabled(useGL);
++    setAcceleratedCompositingEnabled(useGL);
++    setForceCompositingMode(useGL);
++    setThreadedScrollingEnabled(useGL);
+ }
+ 
+ } // namespace WebKit
+--- a/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
++++ b/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
+@@ -217,8 +217,12 @@
+     if (WPE_IS_BUFFER_DMA_BUF(buffer.get())) {
+         auto* dmaBuffer = WPE_BUFFER_DMA_BUF(buffer.get());
+         SkAlphaType alphaType = kPremul_SkAlphaType;
++#if USE(LIBDRM) || OS(ANDROID)
+         if (wpe_buffer_dma_buf_get_format(dmaBuffer) == DRM_FORMAT_XRGB8888)
+             alphaType = kOpaque_SkAlphaType;
++#else
++        UNUSED_VARIABLE(dmaBuffer);
++#endif
+         return SkImageInfo::Make(width, height, kBGRA_8888_SkColorType, alphaType, SkColorSpace::MakeSRGB());
+     }
+ 
+--- a/Source/WebCore/bindings/js/JSHTMLMediaElementCustom.cpp
++++ b/Source/WebCore/bindings/js/JSHTMLMediaElementCustom.cpp
+@@ -24,6 +24,8 @@
+  */
+ 
+ #include "config.h"
++
++#if ENABLE(VIDEO)
+ #include "JSHTMLMediaElement.h"
+ 
+ #include "TrackOpaqueRoot.h"
+@@ -40,3 +42,5 @@
+ DEFINE_VISIT_ADDITIONAL_CHILDREN_IN_GC_THREAD(JSHTMLMediaElement);
+ 
+ } // namespace WebCore
++
++#endif // ENABLE(VIDEO)

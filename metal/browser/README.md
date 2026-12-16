@@ -36,6 +36,32 @@ The cross-configure recognizes WOrS and finds the native GLib, HarfBuzz,
 ICU, and JPEG packages in the target sysroot. The next WPE dependency
 is Epoxy.
 
+## Software-only engine
+
+WPE WebKit 2.54 can run WOrS with no OpenGL, no JIT, and no executable memory.
+Stock WPE opens an EGL display in every web process and crashes when it can't.
+`wpe-2.54-software-only.patch` opens it only when hardware acceleration is on,
+as the GTK port already does, and adds the `WPE_SOFTWARE_ONLY` environment
+variable, which turns acceleration off. It also fixes two build errors that
+appear with video or libdrm disabled.
+
+```sh
+patch -d /path/to/wpewebkit-2.54.0 -p1 < metal/browser/wpe-2.54-software-only.patch
+cmake -C metal/browser/wpe-software-only.cmake -S /path/to/wpewebkit-2.54.0 \
+  -B .cache/wpe-software -G Ninja -DPORT=WPE -DCMAKE_BUILD_TYPE=Release
+```
+
+Measured on Linux (Debian 13, Clang 19) with a small headless WPEPlatform
+browser and every EGL driver hidden: WOrS passed the engine probe's boot test,
+5 of 5, including the reload and the restart. The desktop appeared in 6.8 s,
+the browser's processes used 255 MB, every frame arrived in shared memory, and
+the web process had no anonymous executable memory. It has not run on the WOrS
+kernel. Epoxy is still linked, but no EGL or GLES library is loaded, so Mesa
+isn't needed for a first boot.
+
+Video, audio, WebGL, AVIF, and accessibility are off for a first boot only.
+WOrS uses Web Audio, so it has to come back.
+
 ## Build the WOrS mlibc sysroot
 
 Use a Linux build environment with Clang, LLD, binutils, Meson, Ninja, and
