@@ -16,14 +16,14 @@ adapter and checks both colors in the guest screenshot.
 
 Apply `wpe-2.54-wors.patch` to the upstream WPE WebKit 2.54.0 source tree.
 The patch adds a WOrS target to WebKit's CMake and platform checks. Configure
-with Zig available and `WORS_SYSROOT` pointing to the target libraries and
-headers.
+with Clang available and `WORS_SYSROOT` pointing to the target libraries
+and headers.
 
 ```sh
 patch -d /path/to/wpewebkit-2.54.0 -p1 < metal/browser/wpe-2.54-wors.patch
 cmake -S /path/to/wpewebkit-2.54.0 -B .cache/wpe-wors -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DPORT=WPE \
-  -DCMAKE_TOOLCHAIN_FILE="$PWD/metal/browser/wors-toolchain.cmake" \
+  -DCMAKE_BUILD_TYPE=Release -DPORT=WPE -DUSE_HEADER_MAPS=OFF \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/metal/browser/cxx/clang-toolchain.cmake" \
   -DWORS_SYSROOT=/path/to/wors-sysroot \
   -DENABLE_WPE_LEGACY_API=OFF -DENABLE_WPE_PLATFORM_DRM=OFF \
   -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DUSE_GBM=OFF -DUSE_LIBDRM=OFF
@@ -32,9 +32,9 @@ cmake -S /path/to/wpewebkit-2.54.0 -B .cache/wpe-wors -G Ninja \
 The CMake toolchain selects freestanding x86-64 and restricts target dependency
 lookups to the WOrS sysroot. The WPE engine test currently runs on Linux. The
 standalone guest runs the framebuffer adapter compiled against the WOrS ABI.
-The cross-configure recognizes WOrS and finds GLib 2.86.4, including its
-GioUnix, Thread, and Module components, in the target sysroot. The next
-dependency checked by WPE is HarfBuzz.
+The cross-configure recognizes WOrS and finds the native GLib, HarfBuzz,
+ICU, and JPEG packages in the target sysroot. The next WPE dependency
+is Epoxy.
 
 ## Build the WOrS mlibc sysroot
 

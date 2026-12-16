@@ -96,6 +96,19 @@ pub const Mappings = struct {
         try self.apply(entries, try permissions(protection));
     }
 
+    pub fn advise(self: Mappings, address: usize, length: usize, discard: bool) !void {
+        if (length == 0) return;
+        const entries = try self.range(address, try pageCount(length));
+        if (std.mem.indexOfScalar(u64, entries, 0) != null) return error.OutOfMemory;
+        if (!discard) return;
+        for (entries) |entry| {
+            const physical = entry & address_mask;
+            if (physical == 0) continue;
+            const bytes: [*]u8 = @ptrFromInt(physical);
+            @memset(bytes[0..page_size], 0);
+        }
+    }
+
     fn clear(self: Mappings, entries: []u64) void {
         for (entries) |*entry| {
             self.freeBacking(entry.*);

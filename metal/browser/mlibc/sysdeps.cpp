@@ -1,4 +1,4 @@
-#include <abi-bits/errno.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/tcb.hpp>
@@ -372,6 +372,12 @@ int Sysdeps<VmUnmap>::operator()(void *address, size_t size) {
 
 int Sysdeps<VmProtect>::operator()(void *address, size_t size, int protection) {
     return -wors_call(WORS_PROTECT, reinterpret_cast<uintptr_t>(address), size, protection, 0);
+}
+
+int Sysdeps<PosixMadvise>::operator()(void *address, size_t size, int advice) {
+    if (advice < POSIX_MADV_NORMAL || advice > POSIX_MADV_DONTNEED)
+        return EINVAL;
+    return -wors_call(WORS_MEMORY_ADVICE, reinterpret_cast<uintptr_t>(address), size, 0, 0);
 }
 
 int Sysdeps<ClockGet>::operator()(int clock, time_t *seconds, long *nanoseconds) {

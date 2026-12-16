@@ -39,6 +39,7 @@ enum wors_call {
     WORS_DUP_FD = 31,
     WORS_GET_PID = 32,
     WORS_FD_CONTROL = 33,
+    WORS_MEMORY_ADVICE = 34,
 };
 
 enum wors_fd_control { WORS_FD_GET_CLOEXEC, WORS_FD_SET_CLOEXEC, WORS_FD_GET_STATUS, WORS_FD_SET_STATUS };

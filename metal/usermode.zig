@@ -648,6 +648,10 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         31 => return duplicateDescriptor(address, length, destination != 0, capacity),
         32 => return if (active_process_id != 0) @intCast(active_process_id) else -38,
         33 => return fdControl(address, length, destination),
+        34 => {
+            active_mappings.advise(address, length, destination != 0) catch |err| return mappingError(err);
+            return 0;
+        },
         else => return -38, // ENOSYS
     }
 }

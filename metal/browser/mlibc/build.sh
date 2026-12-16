@@ -20,7 +20,7 @@ source="$work/mlibc-$version"
 
 # Reuse the upstream demo port's POSIX ABI headers and startup entry routine.
 cp -a "$source/sysdeps/demo" "$source/sysdeps/wors"
-cp "$port/sysdeps.cpp" "$port/crt1.S" "$port/../../user-api.h" "$source/sysdeps/wors/"
+cp "$port/sysdeps.cpp" "$port/memory-advice.cpp" "$port/crt1.S" "$port/../../user-api.h" "$source/sysdeps/wors/"
 cp "$port/sysdeps.hpp" "$source/sysdeps/wors/include/mlibc/"
 for header in ioctls.h route.h; do
     cp -a "$source/sysdeps/linux/include/abi-bits/$header" "$source/sysdeps/wors/include/abi-bits/"
@@ -28,7 +28,9 @@ for header in ioctls.h route.h; do
 done
 sed -i "/'posix': true,/a\\\t'glibc': true,\n\t'bsd': true," "$source/sysdeps/wors/meson.build"
 sed -i "/'syscall.cpp',/d" "$source/sysdeps/wors/meson.build"
+printf "\nlibc_sources += files('memory-advice.cpp')\n" >> "$source/sysdeps/wors/meson.build"
 sed -i "/^elif host_machine.system() == 'demo'/i elif host_machine.system() == 'wors'\n\tsubdir('sysdeps/wors')" "$source/meson.build"
+sed -i "/^int munmap(/r $port/memory-advice.h" "$source/options/posix/include/sys/mman.h"
 # mlibc 7.0.0 must propagate failure from the kernel's bounded thread table.
 sed -i 's/sysdep_or_panic<Clone>(new_tcb, \&tid, stack);/if (int clone_error = sysdep_or_panic<Clone>(new_tcb, \&tid, stack)) return clone_error;/' \
     "$source/options/internal/generic/threads.cpp"
@@ -40,7 +42,7 @@ meson compile -C "$work/build"
 DESTDIR="$output/sysroot" meson install -C "$work/build" --no-rebuild
 sysroot="$output/sysroot"
 clang --target=x86_64-unknown-none-elf --sysroot="$sysroot" \
-    -isystem "$sysroot/usr/include" -fno-stack-protector -fno-pie -mcmodel=large \
+    -isystem "$sysroot/usr/include" -D__wors__ -fno-stack-protector -fno-pie -mcmodel=large \
     -c "$port/smoke.c" -I"$port/../.." -o "$work/smoke.o"
 ld.lld -static -z max-page-size=4096 -T "$port/user.ld" -u frg_panic \
     "$sysroot/usr/lib/crt1.o" "$work/smoke.o" "$sysroot/usr/lib/libc.a" \

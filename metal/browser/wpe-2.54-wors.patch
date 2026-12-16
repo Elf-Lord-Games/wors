@@ -22,3 +22,11 @@ diff --git a/Source/WTF/wtf/PlatformOS.h b/Source/WTF/wtf/PlatformOS.h
 +
  /* OS(AIX) - AIX */
  #if defined(_AIX)
+@@ -143,6 +147,7 @@
+     || OS(NETBSD)           \
+     || OS(OPENBSD)          \
++    || OS(WORS)             \
+     || defined(unix)        \
+     || defined(__unix)      \
+     || defined(__unix__)
+ #define WTF_OS_UNIX 1

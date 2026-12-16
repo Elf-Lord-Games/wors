@@ -97,6 +97,9 @@ descriptors. Duplicate file descriptors share a seek position. Poll and
 blocking pipe operations suspend only the calling thread.
 Call 32 returns the process ID. Call 33 reads and changes descriptor flags,
 including close-on-exec and nonblocking mode.
+Call 34 validates memory advice for a private anonymous mapping. Discard
+advice clears the contents of backed pages while preserving the mapping
+and its access permissions.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

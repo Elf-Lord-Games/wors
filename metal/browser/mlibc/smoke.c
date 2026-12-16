@@ -57,6 +57,9 @@ static int verify_mappings(void) {
         return 3;
     if (mprotect(area, page, PROT_WRITE | PROT_EXEC) != -1 || errno != EACCES)
         return 4;
+    if (posix_madvise(area, page, POSIX_MADV_DONTNEED) || area[0] != 'a'
+        || madvise(area + page, page, MADV_DONTNEED) || area[page] != 0 || area[2 * page] != 'c')
+        return 8;
     if (munmap(area + page, page) || mprotect(area, 2 * page, PROT_READ) != -1 || errno != ENOMEM)
         return 5;
     char *replacement = mmap(area + page, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
