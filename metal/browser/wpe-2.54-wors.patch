@@ -1,0 +1,24 @@
+diff --git a/Source/cmake/WebKitCommon.cmake b/Source/cmake/WebKitCommon.cmake
+--- a/Source/cmake/WebKitCommon.cmake
++++ b/Source/cmake/WebKitCommon.cmake
+@@ -197,7 +197,9 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
+     # -----------------------------------------------------------------------------
+     # Determine the operating system
+     # -----------------------------------------------------------------------------
+-    if (UNIX)
++    if (CMAKE_SYSTEM_NAME STREQUAL "WOrS")
++        set(WTF_OS_WORS 1)
++    elseif (UNIX)
+         if (APPLE)
+             set(WTF_OS_MACOS 1)
+         elseif (CMAKE_SYSTEM_NAME MATCHES "Linux")
+diff --git a/Source/WTF/wtf/PlatformOS.h b/Source/WTF/wtf/PlatformOS.h
+--- a/Source/WTF/wtf/PlatformOS.h
++++ b/Source/WTF/wtf/PlatformOS.h
+@@ -50,2 +50,6 @@
++#if defined(__wors__)
++#define WTF_OS_WORS 1
++#endif
++
+ /* OS(AIX) - AIX */
+ #if defined(_AIX)

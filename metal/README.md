@@ -136,6 +136,9 @@ QuickJS-NG and musl notices in `.cache/metal/runtime-build/`.
 
 ## What standalone means for WOrS
 
+The [WPE WebKit port](browser/README.md) documents the browser adapter, the
+engine smoke test, and the current standalone cross-build dependency.
+
 The release target is a bootable system with its own kernel and userspace. It
 must run the existing desktop, Terminal, Browser, and apps. Verify that files
 survive a cold reboot, keyboard and mouse input work, the Browser can reach

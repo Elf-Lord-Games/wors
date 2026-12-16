@@ -1,4 +1,5 @@
 #include "user-api.h"
+#include "browser/guest-display.h"
 
 static int check_heap(void)
 {
@@ -60,6 +61,9 @@ static int check_input(const void *supervisor_address)
 int demo_display(const void *supervisor_address, int test_input)
 {
     if (!check_heap())
+        return 0;
+    static const uint8_t software_frame[] = {34, 82, 193, 255, 92, 51, 19, 255};
+    if (!wors_browser_present_guest(software_frame, sizeof software_frame, sizeof software_frame, 2, 1))
         return 0;
     const uint64_t dimensions = (uint64_t)wors_call(WORS_DISPLAY_SIZE, 0, 0, 0, 0);
     const uint32_t width = (uint32_t)dimensions;

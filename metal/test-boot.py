@@ -215,6 +215,8 @@ def check_display_and_input(stream, process, work, quickjs):
     qmp_command(stream, "screendump", {"filename": str(original)})
     check_framebuffer(original)
     width, _, pixels = read_framebuffer(original)
+    if pixel_at(pixels, width, 0, 0) != (193, 82, 34) or pixel_at(pixels, width, 1, 0) != (19, 51, 92):
+        raise RuntimeError("The guest browser adapter did not present its ARGB8888 software frame")
     for y in range(8, 14):
         for x in range(8, 16):
             expected = (247, 43, 129) if x % 2 == 0 else (23, 212, 252)
