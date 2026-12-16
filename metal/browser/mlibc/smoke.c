@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,11 +30,12 @@ static int verify_file(void) {
         || read(descriptor, sequential, sizeof(sequential)) != sizeof(sequential)
         || memcmp(sequential, positioned, sizeof(sequential)))
         return 4;
-    if (lseek(descriptor, -4, SEEK_END) != info.st_size - 4
+    int duplicate = dup(descriptor);
+    if (duplicate < 0 || lseek(duplicate, -4, SEEK_END) != info.st_size - 4
         || read(descriptor, sequential, sizeof(sequential)) != 4
         || read(descriptor, sequential, sizeof(sequential)) != 0)
         return 5;
-    if (close(descriptor) || read(descriptor, sequential, 1) != -1 || errno != EBADF)
+    if (close(duplicate) || close(descriptor) || read(descriptor, sequential, 1) != -1 || errno != EBADF)
         return 6;
     return 0;
 }
@@ -113,6 +115,35 @@ static int verify_threads(void) {
     return pthread_mutex_destroy(&test.mutex) ? 6 : 0;
 }
 
+static void *write_pipe(void *argument) {
+    int fd = *(const int *)argument;
+    return (void *)(intptr_t)(write(fd, "glib", 4) == 4 ? 0 : 1);
+}
+
+static int verify_pipe(void) {
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK))
+        return 1;
+    struct pollfd item = { .fd = fds[0], .events = POLLIN };
+    char bytes[4];
+    if (read(fds[0], bytes, sizeof(bytes)) != -1 || errno != EAGAIN
+        || poll(&item, 1, 0) != 0 || poll(&item, 1, 15) != 0)
+        return 2;
+    pthread_t writer;
+    if (pthread_create(&writer, NULL, write_pipe, &fds[1]))
+        return 3;
+    if (poll(&item, 1, 1500) != 1 || item.revents != POLLIN
+        || read(fds[0], bytes, sizeof(bytes)) != sizeof(bytes) || memcmp(bytes, "glib", 4))
+        return 4;
+    void *result;
+    int duplicate = dup(fds[1]);
+    if (pthread_join(writer, &result) || result || duplicate < 0 || close(fds[1])
+        || poll(&item, 1, 0) != 0 || close(duplicate) || poll(&item, 1, 0) != 1 || item.revents != POLLHUP
+        || read(fds[0], bytes, sizeof(bytes)) != 0)
+        return 5;
+    return close(fds[0]) ? 6 : 0;
+}
+
 int main(void) {
     char *buffer = malloc(32);
     if (!buffer)
@@ -136,6 +167,9 @@ int main(void) {
     int thread_result = verify_threads();
     if (thread_result)
         return 30 + thread_result;
+    int pipe_result = verify_pipe();
+    if (pipe_result)
+        return 40 + pipe_result;
     puts("mlibc guest passed");
     free(buffer);
     return fflush(stdout) == EOF ? 4 : 0;

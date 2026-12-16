@@ -64,3 +64,6 @@ metadata. The mapping APIs support private anonymous mappings, including
 protection changes and partial unmapping. The guest test also exercises
 pthread creation and joining, condition-variable notifications, and
 timed futex waits. It uses thread IDs scoped to each process.
+The test also verifies pipe readiness, polling timeouts, and shared seek
+positions through duplicate descriptors. The sysroot includes the BSD
+resolver headers required by GIO. Native DNS still needs socket support.

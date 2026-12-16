@@ -2,7 +2,7 @@ pub const saved_words = 20;
 const max_threads = 16;
 
 pub const Wait = struct {
-    address: usize,
+    address: ?usize, // Null waits for a descriptor change.
     deadline_ms: ?u64,
 };
 
@@ -55,7 +55,7 @@ pub const Group = struct {
             if (thread.entry == 0) continue;
             if (thread.wait) |wait| {
                 if (now_ms < (wait.deadline_ms orelse continue)) continue;
-                thread.resumeFromWait(-110); // ETIMEDOUT
+                thread.resumeFromWait(if (wait.address != null) -110 else 0);
             }
             self.next = (index + 1) % self.threads.len;
             return index;
@@ -69,6 +69,13 @@ pub const Group = struct {
             if (wait.address != address) continue;
             thread.resumeFromWait(0);
             if (!all) break;
+        }
+    }
+
+    pub fn wakeDescriptors(self: *Group) void {
+        for (&self.threads) |*thread| {
+            const wait = thread.wait orelse continue;
+            if (wait.address == null) thread.resumeFromWait(-115); // Retry I/O.
         }
     }
 

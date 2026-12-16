@@ -34,9 +34,12 @@ enum wors_call {
     WORS_WAIT_WORD = 26,
     WORS_WAKE_WORD = 27,
     WORS_REALTIME_MS = 28,
+    WORS_PIPE = 29,
+    WORS_POLL = 30,
+    WORS_DUP_FD = 31,
 };
 
-enum wors_file_kind { WORS_REGULAR_FILE = 1, WORS_DIRECTORY = 2, WORS_CONSOLE = 3 };
+enum wors_file_kind { WORS_REGULAR_FILE = 1, WORS_DIRECTORY = 2, WORS_CONSOLE = 3, WORS_FIFO = 4 };
 struct wors_file_info {
     uint64_t size;
     uint64_t kind;

@@ -3,6 +3,7 @@
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
+#include <poll.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -34,7 +35,10 @@ void Sysdeps<Exit>::operator()(int status) {
 }
 
 int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t *written) {
-    auto result = wors_call(WORS_WRITE_FD, fd, reinterpret_cast<uintptr_t>(buffer), size, 0);
+    intptr_t result;
+    do {
+        result = wors_call(WORS_WRITE_FD, fd, reinterpret_cast<uintptr_t>(buffer), size, 0);
+    } while (result == -EINPROGRESS);
     if (result < 0)
         return -result;
     *written = result;
@@ -153,8 +157,12 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int 
         return -result;
     *out = {};
     out->st_size = info.size;
-    out->st_mode = info.kind == WORS_CONSOLE ? S_IFCHR | 0666 :
-        info.kind == WORS_DIRECTORY ? S_IFDIR | 0555 : S_IFREG | 0444;
+    switch (info.kind) {
+    case WORS_CONSOLE: out->st_mode = S_IFCHR | 0666; break;
+    case WORS_DIRECTORY: out->st_mode = S_IFDIR | 0555; break;
+    case WORS_FIFO: out->st_mode = S_IFIFO | 0600; break;
+    default: out->st_mode = S_IFREG | 0444; break;
+    }
     out->st_nlink = 1;
     out->st_blksize = 512;
     out->st_blocks = (info.size + 511) / 512;
@@ -180,8 +188,30 @@ int Sysdeps<Close>::operator()(int fd) {
     return -wors_call(WORS_CLOSE_FD, fd, 0, 0, 0);
 }
 
+int Sysdeps<Dup>::operator()(int fd, int flags, int *out) {
+    if (flags & ~O_CLOEXEC)
+        return EINVAL;
+    auto result = wors_call(WORS_DUP_FD, fd, UINTPTR_MAX, 0, 0);
+    if (result < 0)
+        return -result;
+    *out = result;
+    return 0;
+}
+
+int Sysdeps<Dup2>::operator()(int fd, int flags, int target) {
+    if (target < 0)
+        return EBADF;
+    if (flags & ~O_CLOEXEC)
+        return EINVAL;
+    auto result = wors_call(WORS_DUP_FD, fd, target, 0, 0);
+    return result < 0 ? -result : 0;
+}
+
 int Sysdeps<Read>::operator()(int fd, void *buffer, size_t size, ssize_t *out) {
-    auto result = wors_call(WORS_READ_FD, fd, reinterpret_cast<uintptr_t>(buffer), size, 0);
+    intptr_t result;
+    do {
+        result = wors_call(WORS_READ_FD, fd, reinterpret_cast<uintptr_t>(buffer), size, 0);
+    } while (result == -EINPROGRESS);
     if (result < 0)
         return -result;
     *out = result;
@@ -217,16 +247,58 @@ int Sysdeps<FutexWake>::operator()(int *address, bool all) {
     return -wors_call(WORS_WAKE_WORD, reinterpret_cast<uintptr_t>(address), all, 0, 0);
 }
 
+static int relativeMilliseconds(const timespec *timeout, uintptr_t *milliseconds) {
+    *milliseconds = 0;
+    if (!timeout)
+        return 0;
+    if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000)
+        return EINVAL;
+    uintptr_t subsecond = (timeout->tv_nsec + 999999) / 1000000;
+    auto seconds = static_cast<uintptr_t>(timeout->tv_sec);
+    *milliseconds = seconds > (UINTPTR_MAX - subsecond) / 1000 ? UINTPTR_MAX : seconds * 1000 + subsecond;
+    return 0;
+}
+
 int Sysdeps<FutexWait>::operator()(int *address, int expected, const timespec *timeout) {
-    uintptr_t milliseconds = 0;
-    if (timeout) {
-        if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000)
-            return EINVAL;
-        uintptr_t subsecond = (timeout->tv_nsec + 999999) / 1000000;
-        auto seconds = static_cast<uintptr_t>(timeout->tv_sec);
-        milliseconds = seconds > (UINTPTR_MAX - subsecond) / 1000 ? UINTPTR_MAX : seconds * 1000 + subsecond;
-    }
+    uintptr_t milliseconds;
+    if (int error = relativeMilliseconds(timeout, &milliseconds))
+        return error;
     return -wors_call(WORS_WAIT_WORD, reinterpret_cast<uintptr_t>(address), expected, milliseconds, timeout != nullptr);
+}
+
+int Sysdeps<Pipe>::operator()(int *fds, int flags) {
+    if (flags & ~(O_CLOEXEC | O_NONBLOCK))
+        return EINVAL;
+    return -wors_call(WORS_PIPE, reinterpret_cast<uintptr_t>(fds), (flags & O_NONBLOCK) != 0, 0, 0);
+}
+
+static int waitForDescriptors(pollfd *fds, nfds_t count, uintptr_t timeout, bool timed, int *events) {
+    auto start = static_cast<uintptr_t>(wors_call(WORS_MONOTONIC_MS, 0, 0, 0, 0));
+    for (;;) {
+        auto now = static_cast<uintptr_t>(wors_call(WORS_MONOTONIC_MS, 0, 0, 0, 0));
+        auto elapsed = now - start;
+        auto remaining = elapsed < timeout ? timeout - elapsed : 0;
+        auto result = wors_call(WORS_POLL, reinterpret_cast<uintptr_t>(fds), count, remaining, timed);
+        if (result == -EINPROGRESS)
+            continue;
+        if (result < 0)
+            return -result;
+        *events = result;
+        return 0;
+    }
+}
+
+int Sysdeps<Poll>::operator()(pollfd *fds, nfds_t count, int timeout, int *events) {
+    return waitForDescriptors(fds, count, timeout < 0 ? 0 : timeout, timeout >= 0, events);
+}
+
+int Sysdeps<Ppoll>::operator()(pollfd *fds, nfds_t count, const timespec *timeout, const sigset_t *mask, int *events) {
+    if (mask)
+        return ENOTSUP;
+    uintptr_t milliseconds;
+    if (int error = relativeMilliseconds(timeout, &milliseconds))
+        return error;
+    return waitForDescriptors(fds, count, milliseconds, timeout != nullptr, events);
 }
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int protection, int flags, int fd, off_t offset, void **out) {
     if (flags != (MAP_PRIVATE | MAP_ANONYMOUS))

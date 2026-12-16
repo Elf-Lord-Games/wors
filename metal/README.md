@@ -91,6 +91,9 @@ Calls 23–27 create and exit a thread, return its ID, and wait or wake on a
 shared 32-bit value. Each process can schedule up to 16 threads that share
 its address space and descriptors. Each thread has its own register state,
 stack, and thread-local storage. Call 28 returns UTC milliseconds.
+Calls 29–31 create process-local pipes, poll descriptors, and duplicate
+descriptors. Duplicate file descriptors share a seek position. Poll and
+blocking pipe operations suspend only the calling thread.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

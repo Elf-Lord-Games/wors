@@ -22,6 +22,11 @@ source="$work/mlibc-$version"
 cp -a "$source/sysdeps/demo" "$source/sysdeps/wors"
 cp "$port/sysdeps.cpp" "$port/crt1.S" "$port/../../user-api.h" "$source/sysdeps/wors/"
 cp "$port/sysdeps.hpp" "$source/sysdeps/wors/include/mlibc/"
+for header in ioctls.h route.h; do
+    cp -a "$source/sysdeps/linux/include/abi-bits/$header" "$source/sysdeps/wors/include/abi-bits/"
+    sed -i "/'include\/abi-bits\/sched_param.h',/a\\\t'include/abi-bits/$header'," "$source/sysdeps/wors/meson.build"
+done
+sed -i "/'posix': true,/a\\\t'glibc': true,\n\t'bsd': true," "$source/sysdeps/wors/meson.build"
 sed -i "/'syscall.cpp',/d" "$source/sysdeps/wors/meson.build"
 sed -i "/^elif host_machine.system() == 'demo'/i elif host_machine.system() == 'wors'\n\tsubdir('sysdeps/wors')" "$source/meson.build"
 # mlibc 7.0.0 must propagate failure from the kernel's bounded thread table.

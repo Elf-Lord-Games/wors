@@ -11,6 +11,7 @@ const Input = @import("keyboard.zig").Input;
 const user_heap = @import("user-heap.zig");
 const user_map = @import("user-map.zig");
 const user_threads = @import("user-threads.zig");
+const Pipe = @import("user-pipe.zig").Pipe;
 const ipc = @import("user-ipc.zig");
 
 const page_size = memory.page_size;
@@ -46,11 +47,16 @@ var active_thread_pointer: usize = 0;
 var active_threads: ?*user_threads.Group = null;
 var active_thread_index: usize = 0;
 var realtime: ?Clock = null;
-const File = struct { entry: fat.Entry, offset: usize = 0 };
-const Descriptor = union(enum) { input, output, file: File };
+const File = struct { entry: fat.Entry, offset: usize = 0, references: usize = 1 };
+const PipeEnd = struct { index: usize, nonblocking: bool };
+const Descriptor = union(enum) { input, output, file: usize, pipe_read: PipeEnd, pipe_write: PipeEnd };
 const Descriptors = [32]?Descriptor;
+const Files = [32]?File;
+const Pipes = [8]Pipe;
 const initial_descriptors: Descriptors = .{ .input, .output, .output } ++ @as([29]?Descriptor, @splat(null));
 var active_descriptors: ?*Descriptors = null;
+var active_files: ?*Files = null;
+var active_pipes: ?*Pipes = null;
 const fs_base_msr: u32 = 0xc0000100;
 
 pub fn setRealtime(clock: Clock) void {
@@ -215,12 +221,21 @@ fn openRead(address: usize, length: usize) isize {
     const descriptors = active_descriptors orelse return -19;
     const entry = lookupPath(storage, address, length) catch |err| return pathError(err);
     if (entry.directory) return -21;
-    for (descriptors, 0..) |*descriptor, index| {
-        if (descriptor.* != null) continue;
-        descriptor.* = .{ .file = .{ .entry = entry } };
-        return @intCast(index);
+    const fd = freeDescriptor(descriptors, 0) orelse return -24;
+    for (active_files.?, 0..) |*file, index| {
+        if (file.* != null) continue;
+        file.* = .{ .entry = entry };
+        descriptors[fd] = .{ .file = index };
+        return @intCast(fd);
     }
     return -24; // EMFILE
+}
+
+fn freeDescriptor(descriptors: *const Descriptors, minimum: usize) ?usize {
+    for (descriptors[minimum..], minimum..) |descriptor, index| {
+        if (descriptor == null) return index;
+    }
+    return null;
 }
 
 fn descriptorSlot(fd: usize) ?*?Descriptor {
@@ -231,17 +246,88 @@ fn descriptorSlot(fd: usize) ?*?Descriptor {
 
 fn closeDescriptor(fd: usize) isize {
     const slot = descriptorSlot(fd) orelse return -9;
+    switch (slot.*.?) {
+        .pipe_read => |end| active_pipes.?[end.index].readers -= 1,
+        .pipe_write => |end| active_pipes.?[end.index].writers -= 1,
+        .file => |index| {
+            const file = &active_files.?[index];
+            file.*.?.references -= 1;
+            if (file.*.?.references == 0) file.* = null;
+        },
+        else => {},
+    }
     slot.* = null;
+    if (active_threads) |threads| threads.wakeDescriptors();
     return 0;
+}
+
+fn duplicateDescriptor(fd: usize, destination: usize) isize {
+    const source = (descriptorSlot(fd) orelse return -9).*.?;
+    const descriptors = active_descriptors.?;
+    const target = if (destination == std.math.maxInt(usize))
+        freeDescriptor(descriptors, 0) orelse return -24
+    else
+        destination;
+    if (target >= descriptors.len) return -9;
+    if (target == fd) return @intCast(target);
+    if (descriptors[target] != null) _ = closeDescriptor(target);
+    switch (source) {
+        .pipe_read => |end| active_pipes.?[end.index].readers += 1,
+        .pipe_write => |end| active_pipes.?[end.index].writers += 1,
+        .file => |index| active_files.?[index].?.references += 1,
+        else => {},
+    }
+    descriptors[target] = source;
+    return @intCast(target);
+}
+
+fn waitDescriptors(deadline: ?u64) void {
+    active_threads.?.threads[active_thread_index].wait = .{ .address = null, .deadline_ms = deadline };
+    wors_user_waiting = 1;
+}
+
+fn readPipe(end: PipeEnd, destination: usize, capacity: usize) isize {
+    if (capacity == 0) return 0;
+    const pipe = &active_pipes.?[end.index];
+    if (pipe.count == 0) {
+        if (pipe.writers == 0) return 0;
+        if (end.nonblocking) return -11;
+        waitDescriptors(null);
+        return 0;
+    }
+    const count = pipe.peek(file_buffer[0..@min(file_buffer.len, capacity)]);
+    if (!userWritable(destination, count)) return -14;
+    writeUser(destination, file_buffer[0..count]);
+    pipe.consume(count);
+    active_threads.?.wakeDescriptors();
+    return @intCast(count);
+}
+
+fn writePipe(end: PipeEnd, address: usize, length: usize) isize {
+    if (length == 0) return 0;
+    const pipe = &active_pipes.?[end.index];
+    if (pipe.readers == 0) return -32;
+    if (pipe.freeSpace() == 0 or (length <= Pipe.capacity and pipe.freeSpace() < length)) {
+        if (end.nonblocking) return -11;
+        waitDescriptors(null);
+        return 0;
+    }
+    const count = @min(length, pipe.freeSpace());
+    if (!readUser(address, file_buffer[0..count])) return -14;
+    pipe.append(file_buffer[0..count]);
+    active_threads.?.wakeDescriptors();
+    return @intCast(count);
 }
 
 fn readDescriptor(fd: usize, destination: usize, capacity: usize, offset: ?usize) isize {
     const slot = descriptorSlot(fd) orelse return -9;
     const descriptor = &slot.*.?;
     switch (descriptor.*) {
-        .output => return -9,
+        .output, .pipe_write => return -9,
         .input => return if (offset == null) 0 else -29,
-        .file => |*file| {
+        .pipe_read => |end| return if (offset == null) readPipe(end, destination, capacity) else -29,
+        .file => |index| {
+            const file = &active_files.?[index].?;
             const storage = mounted orelse return -19;
             const start = offset orelse file.offset;
             if (start > std.math.maxInt(isize)) return -22;
@@ -261,7 +347,7 @@ fn seekDescriptor(fd: usize, bits: usize, origin: usize) isize {
     const slot = descriptorSlot(fd) orelse return -9;
     const descriptor = &slot.*.?;
     if (descriptor.* != .file) return -29;
-    const file = &descriptor.file;
+    const file = &active_files.?[descriptor.file].?;
     const base: isize = switch (origin) {
         0 => 0,
         1 => @intCast(file.offset),
@@ -281,7 +367,8 @@ fn fileInfo(address: usize, length: usize, destination: usize) isize {
         const slot = descriptorSlot(address) orelse return -9;
         break :descriptor switch (slot.*.?) {
             .input, .output => .{ .size = 0, .kind = 3 },
-            .file => |file| .{ .size = file.entry.size, .kind = 1 },
+            .file => |index| .{ .size = active_files.?[index].?.entry.size, .kind = 1 },
+            .pipe_read, .pipe_write => .{ .size = 0, .kind = 4 },
         };
     } else path: {
         const storage = mounted orelse return -19;
@@ -298,6 +385,67 @@ fn writeSerial(address: usize, length: usize) isize {
     if (!readUser(address, buffer[0..length])) return -14;
     console(buffer[0..length]);
     return @intCast(length);
+}
+
+fn createPipe(destination: usize, nonblocking: bool) isize {
+    const descriptors = active_descriptors orelse return -38;
+    const pipes = active_pipes orelse return -38;
+    if (!userWritable(destination, 2 * @sizeOf(i32))) return -14;
+    const reader = freeDescriptor(descriptors, 0) orelse return -24;
+    const writer = freeDescriptor(descriptors, reader + 1) orelse return -24;
+    for (pipes, 0..) |*pipe, index| {
+        if (pipe.readers != 0 or pipe.writers != 0) continue;
+        pipe.reset();
+        descriptors[reader] = .{ .pipe_read = .{ .index = index, .nonblocking = nonblocking } };
+        descriptors[writer] = .{ .pipe_write = .{ .index = index, .nonblocking = nonblocking } };
+        const fds: [2]i32 = .{ @intCast(reader), @intCast(writer) };
+        writeUser(destination, std.mem.asBytes(&fds));
+        return 0;
+    }
+    return -23; // ENFILE
+}
+
+fn pollDescriptor(fd: i32, interest: u16) u16 {
+    const input = 0x01;
+    const output = 0x04;
+    const pipe_error = 0x08;
+    const hangup = 0x10;
+    const invalid = 0x20;
+    if (fd < 0) return 0;
+    const slot = descriptorSlot(@intCast(fd)) orelse return invalid;
+    return switch (slot.*.?) {
+        .input, .file => interest & input,
+        .output => interest & output,
+        .pipe_read => |end| result: {
+            const pipe = &active_pipes.?[end.index];
+            break :result (if (pipe.count != 0) interest & input else @as(u16, 0)) |
+                (if (pipe.writers == 0) @as(u16, hangup) else 0);
+        },
+        .pipe_write => |end| result: {
+            const pipe = &active_pipes.?[end.index];
+            break :result if (pipe.readers == 0) pipe_error else if (pipe.freeSpace() != 0) interest & output else 0;
+        },
+    };
+}
+
+fn pollDescriptors(address: usize, count: usize, milliseconds: usize, timed: bool) isize {
+    if (active_threads == null) return -38;
+    const PollFd = extern struct { fd: i32, events: u16, revents: u16 };
+    var poll: [64]PollFd = undefined;
+    if (count > poll.len) return -22;
+    const bytes = std.mem.sliceAsBytes(poll[0..count]);
+    if (!readUser(address, bytes) or !userWritable(address, bytes.len)) return -14;
+    var ready: isize = 0;
+    for (poll[0..count]) |*item| {
+        item.revents = pollDescriptor(item.fd, item.events);
+        if (item.revents != 0) ready += 1;
+    }
+    writeUser(address, bytes);
+    if (ready == 0 and (!timed or milliseconds != 0)) {
+        const deadline = if (timed) timer.ticks() * 10 +| milliseconds +| 9 else null;
+        waitDescriptors(deadline);
+    }
+    return ready;
 }
 
 fn mappingError(err: anyerror) isize {
@@ -425,8 +573,11 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         18 => return fileInfo(address, length, destination),
         19 => {
             const slot = descriptorSlot(address) orelse return -9;
-            if (slot.*.? != .output) return -9;
-            return writeSerial(length, @min(destination, 256));
+            return switch (slot.*.?) {
+                .output => writeSerial(length, @min(destination, 256)),
+                .pipe_write => |end| writePipe(end, length, destination),
+                else => -9,
+            };
         },
         20 => {
             const base = active_mappings.map(address, length, destination) catch |err| return mappingError(err);
@@ -454,6 +605,9 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             return 0;
         },
         28 => return if (realtime) |clock| @intCast(clock.unixMillis()) else -19,
+        29 => return createPipe(address, length != 0),
+        30 => return pollDescriptors(address, length, destination, capacity != 0),
+        31 => return duplicateDescriptor(address, length),
         else => return -38, // ENOSYS
     }
 }
@@ -762,6 +916,8 @@ pub const Program = struct {
     space: AddressSpace,
     threads: user_threads.Group,
     descriptors: Descriptors = initial_descriptors,
+    files: Files = @splat(null),
+    pipes: *Pipes,
 
     pub fn open(frames: *memory.Frames, storage: Storage, path: []const u8) !?Program {
         const file = try storage.volume.lookup(storage.disk, path) orelse return null;
@@ -773,7 +929,9 @@ pub const Program = struct {
         var space = try AddressSpace.init(allocator);
         errdefer space.deinit();
         const entry = try elf.load(allocator, bytes, code_address, space.mappings[0..image_pages]);
-        return .{ .space = space, .threads = user_threads.Group.init(entry, stack_top) };
+        const pipes = try allocator.create(Pipes);
+        pipes.* = @splat(.{});
+        return .{ .space = space, .threads = user_threads.Group.init(entry, stack_top), .pipes = pipes };
     }
 
     pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display, endpoint: ipc.Endpoint) !?usize {
@@ -785,6 +943,10 @@ pub const Program = struct {
         defer active_endpoint = null;
         active_descriptors = &self.descriptors;
         defer active_descriptors = null;
+        active_files = &self.files;
+        defer active_files = null;
+        active_pipes = self.pipes;
+        defer active_pipes = null;
         active_threads = &self.threads;
         active_thread_index = index;
         defer active_threads = null;
@@ -819,6 +981,7 @@ pub const Program = struct {
     }
 
     pub fn close(self: *Program) void {
+        self.space.heap.allocator.destroy(self.pipes);
         self.space.deinit();
     }
 };
