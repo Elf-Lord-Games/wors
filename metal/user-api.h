@@ -11,6 +11,8 @@ enum wors_call {
     WORS_PRESENT_ROW = 4,
     WORS_DISPLAY_SIZE = 5,
     WORS_POLL_INPUT = 6,
+    WORS_ALLOCATE = 7,
+    WORS_RELEASE = 8,
 };
 
 enum wors_input_kind { WORS_KEY = 1, WORS_POINTER = 2 };

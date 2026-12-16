@@ -41,9 +41,13 @@ advance in user mode and checks the errors for a supervisor pointer and an
 unknown syscall. Display calls report the dimensions (5) and copy a row of
 RGBX pixels from user memory (4). QEMU checks the pixels submitted by the
 freestanding C fixture against the framebuffer screenshot. The input call
-(6) polls for a keyboard or pointer event and writes it to a 16-byte aligned
-buffer. The C fixture redraws after receiving keyboard and mouse events
+(6) polls for a keyboard or pointer event. It returns zero when no event is
+ready and one when it writes an event to a 16-byte aligned buffer.
+The C fixture redraws after receiving keyboard and mouse events
 from QEMU. Guest C code can use the syscall wrapper in `metal/user-api.h`.
+Memory calls (7 and 8) allocate zeroed, page-aligned ranges from a 256 KiB user
+heap and release them by base address. The fixture checks allocation across
+two pages, invalid releases, and zeroing on reuse.
 The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it

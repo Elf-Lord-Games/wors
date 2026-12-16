@@ -7,16 +7,19 @@ const block = @import("block.zig");
 const fat = @import("fat.zig");
 const Surface = @import("cursor.zig").Surface;
 const Input = @import("keyboard.zig").Input;
+const user_heap = @import("user-heap.zig");
 
 const page_size = memory.page_size;
 const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
 const image_pages = 16;
 const stack_index = image_pages + 1; // Leave an unmapped guard page below the stack.
 const stack_top = code_address + (stack_index + 1) * page_size;
+const heap_index = stack_index + 2;
+const heap_base = code_address + heap_index * page_size;
 const demo = @embedFile(".cache/user-demo.elf");
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
-const user_address_end = stack_top;
+const user_address_end = heap_base + user_heap.page_count * page_size;
 
 var active_pages: ?*const [512]u64 = null;
 var console: *const fn ([]const u8) void = undefined;
@@ -24,6 +27,7 @@ var mounted: ?Storage = null;
 var file_buffer: [8192]u8 = undefined;
 var display: Display = undefined;
 var scanline: [4096]u8 = undefined;
+var active_heap: *user_heap.Heap = undefined;
 
 pub const Display = struct {
     surface: Surface,
@@ -153,6 +157,21 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         4 => return presentRow(address, length, destination, capacity),
         5 => return @bitCast((@as(u64, display.surface.height) << 32) | display.surface.width),
         6 => return pollInput(address),
+        7 => {
+            const allocated = active_heap.allocate(address) catch |err| return switch (err) {
+                error.InvalidSize => -22,
+                error.OutOfMemory => -12,
+            };
+            return @intCast(allocated);
+        },
+        8 => {
+            active_heap.release(address) catch return -22;
+            const cr3 = asm volatile ("mov %%cr3, %[out]"
+                : [out] "=r" (-> usize),
+            );
+            flush(cr3);
+            return 0;
+        },
         else => return -38, // ENOSYS
     }
 }
@@ -282,6 +301,14 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
         root[1] = 0;
         flush(cr3);
     }
+
+    var heap: user_heap.Heap = .{
+        .allocator = allocator,
+        .base = heap_base,
+        .entries = tables[2][heap_index..][0..user_heap.page_count],
+    };
+    active_heap = &heap;
+    defer heap.deinit();
 
     const gates = timer.installUserProofGates(&userSyscall, &supervisorFault);
     defer gates.restore();

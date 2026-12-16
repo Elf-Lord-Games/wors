@@ -1,5 +1,28 @@
 #include "user-api.h"
 
+static int check_heap(void)
+{
+    const intptr_t allocation = wors_call(WORS_ALLOCATE, 5000, 0, 0, 0);
+    if (allocation <= 0)
+        return 0;
+    volatile uint8_t *memory = (volatile uint8_t *)(uintptr_t)allocation;
+    if (memory[0] || memory[4999])
+        return 0;
+    memory[0] = 42;
+    memory[4999] = 73;
+    if (wors_call(WORS_RELEASE, allocation + 4096, 0, 0, 0) != -22 ||
+        memory[0] != 42 || memory[4999] != 73 ||
+        wors_call(WORS_RELEASE, allocation, 0, 0, 0) != 0 ||
+        wors_call(WORS_WRITE_SERIAL, allocation, 1, 0, 0) != -14 ||
+        wors_call(WORS_RELEASE, allocation, 0, 0, 0) != -22)
+        return 0;
+
+    const intptr_t reused = wors_call(WORS_ALLOCATE, 5000, 0, 0, 0);
+    if (reused != allocation || memory[0] || memory[4999])
+        return 0;
+    return wors_call(WORS_RELEASE, reused, 0, 0, 0) == 0;
+}
+
 static int check_input(const void *supervisor_address)
 {
     static const char ready[] = "WORS_METAL: user input ready\r\n";
@@ -36,6 +59,8 @@ static int check_input(const void *supervisor_address)
 
 int demo_display(const void *supervisor_address, int test_input)
 {
+    if (!check_heap())
+        return 0;
     const uint64_t dimensions = (uint64_t)wors_call(WORS_DISPLAY_SIZE, 0, 0, 0, 0);
     const uint32_t width = (uint32_t)dimensions;
     if (width < 16 || (dimensions >> 32) < 14)
