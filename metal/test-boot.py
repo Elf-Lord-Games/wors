@@ -194,6 +194,12 @@ def check_display_and_input(stream, process, work, quickjs):
     original = work / "framebuffer.ppm"
     qmp_command(stream, "screendump", {"filename": str(original)})
     check_framebuffer(original)
+    width, _, pixels = read_framebuffer(original)
+    for y in range(8, 14):
+        for x in range(8, 16):
+            expected = (247, 43, 129) if x % 2 == 0 else (23, 212, 252)
+            if pixel_at(pixels, width, x, y) != expected:
+                raise RuntimeError(f"Incorrect pixel from the user-mode program at ({x}, {y})")
     check_pointer(stream, process, serial_path, original)
     if quickjs:
         wait_for_marker(process, serial_path, JS_POINTER, count=3)

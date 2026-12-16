@@ -5,6 +5,7 @@ const timer = @import("timer.zig");
 const elf = @import("user-elf.zig");
 const block = @import("block.zig");
 const fat = @import("fat.zig");
+const Surface = @import("cursor.zig").Surface;
 
 const page_size = memory.page_size;
 const code_address = 1 << 39; // PML4 slot 1, above the kernel's identity map.
@@ -20,6 +21,13 @@ var active_pages: ?*const [512]u64 = null;
 var console: *const fn ([]const u8) void = undefined;
 var mounted: ?Storage = null;
 var file_buffer: [8192]u8 = undefined;
+var display: Display = undefined;
+var scanline: [4096]u8 = undefined;
+
+pub const Display = struct {
+    surface: Surface,
+    rgb: bool,
+};
 
 pub const Storage = struct {
     disk: *block.Device,
@@ -92,6 +100,23 @@ fn readFile(path_address: usize, path_length: usize, destination: usize, capacit
     return @intCast(file.size);
 }
 
+fn presentRow(address: usize, x: usize, y: usize, count: usize) isize {
+    const surface = display.surface;
+    if (y >= surface.height or x > surface.width or count > surface.width - x or
+        count > scanline.len / 4) return -22;
+    const pixels = scanline[0 .. count * 4];
+    if (!readUser(address, pixels)) return -14;
+    for (0..count) |column| {
+        const pixel = pixels[column * 4 ..][0..4];
+        const red: u32 = pixel[0];
+        const green: u32 = pixel[1];
+        const blue: u32 = pixel[2];
+        surface.pixels[y * surface.stride + x + column] =
+            (green << 8) | if (display.rgb) red | (blue << 16) else blue | (red << 16);
+    }
+    return @intCast(count);
+}
+
 export fn wors_user_syscall(number: usize, address: usize, length: usize, destination: usize, capacity: usize) callconv(std.os.uefi.cc) isize {
     switch (number) {
         1 => {
@@ -103,6 +128,8 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         },
         2 => return @intCast(timer.ticks() * 10),
         3 => return readFile(address, length, destination, capacity),
+        4 => return presentRow(address, length, destination, capacity),
+        5 => return @bitCast((@as(u64, display.surface.height) << 32) | display.surface.width),
         else => return -38, // ENOSYS
     }
 }
@@ -208,7 +235,7 @@ fn flush(cr3: usize) void {
         : .{ .memory = true });
 }
 
-pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool) !void {
+pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool, screen: Display) !void {
     const allocator = frames.allocator();
     const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (4 + image_pages) * page_size);
     defer allocator.free(pages);
@@ -240,6 +267,7 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     mounted = storage;
     defer mounted = null;
     console = log;
+    display = screen;
 
     // push $42; pop %rdi; xor %eax,%eax; int $0x80; ud2
     @memcpy(code[0..9], &[_]u8{ 0x6a, 42, 0x5f, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });

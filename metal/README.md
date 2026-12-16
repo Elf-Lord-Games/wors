@@ -38,7 +38,9 @@ output pointer and capacity up to 8192 bytes. The fixture verifies every
 byte of a fragmented file and checks that an undersized buffer or a buffer
 mapped read-only returns an error. The fixture waits for the clock to
 advance in user mode and checks the errors for a supervisor pointer and an
-unknown syscall. The test sends Space
+unknown syscall. Display calls report the dimensions (5) and copy a row of
+RGBX pixels from user memory (4). QEMU checks the pixels submitted by the
+fixture against the framebuffer screenshot. The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it
 again after a fresh QEMU boot, and the host checks its final contents. The

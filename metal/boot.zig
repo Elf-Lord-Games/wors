@@ -181,7 +181,6 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     const pointer_available = try keyboard.start();
     const surface = framebuffer.surface();
     var cursor = cursor_overlay.Cursor.centered(surface);
-    if (pointer_available) cursor.draw(surface);
     timer.start();
     const initial_tick = timer.ticks();
     while (timer.ticks() -% initial_tick < 3) timer.idle();
@@ -192,7 +191,9 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     var storage = try openStorage();
     const mounted = if (storage) |*volume| volume else null;
     const fixture = if (mounted) |volume| try checkStorage(volume) else false;
-    try usermode.verify(&frames, &serial, if (mounted) |volume| .{ .disk = &volume.disk, .volume = volume.volume } else null, fixture);
+    const user_storage: ?usermode.Storage = if (mounted) |volume| .{ .disk = &volume.disk, .volume = volume.volume } else null;
+    try usermode.verify(&frames, &serial, user_storage, fixture, .{ .surface = surface, .rgb = framebuffer.rgb });
+    if (pointer_available) cursor.draw(surface);
     serial("WORS_METAL: user mode exit, supervisor page fault, and ELF load verified\r\n");
     const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, mounted, fixture, &serial) else null;
     serial("WORS_METAL: keyboard ready\r\n");
