@@ -80,8 +80,8 @@ jobs:
       - name: Serve the WOrS desktop from the guest over TCP
         run: |
           bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl .cache/metal/host-reference
-          bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-network.img . --user-program metal/.cache/user-disk-demo.elf
-          python3 metal/test-boot.py .cache/metal/wors-network.img .cache/metal/network-smoke --packaged-assets --host-core --network --user-program
+          bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-network.img . --user-program metal/.cache/user-disk-demo.elf --worker-program metal/.cache/user-worker-demo.elf
+          python3 metal/test-boot.py .cache/metal/wors-network.img .cache/metal/network-smoke --packaged-assets --host-core --network --user-program --worker-program
       - uses: actions/upload-artifact@v4
         if: always()
         with:

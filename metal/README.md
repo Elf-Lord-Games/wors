@@ -70,6 +70,11 @@ without yielding, then sends a key to let it exit. Timer interrupts can
 preempt the foreground program and the kernel resumes it on the next pass
 through the event loop. A timer tick during a syscall takes effect when the
 syscall returns. A load error or nonzero exit is logged on COM1.
+`--worker-program worker.elf` installs a second startup executable at
+`/EFI/WORS/WORKER.ELF`. The kernel alternates the two programs with separate
+address spaces and register state. The foreground program owns the display
+and input. The TCP smoke test checks that the background program retains
+its private state and exits while the foreground program is still active.
 The test sends Space
 events, checks the framebuffer colors, and attaches a temporary FAT32 disk
 via VirtIO. The kernel updates and flushes a preallocated test file, reads it

@@ -22,7 +22,6 @@ const stack_top = stack_base + stack_pages * page_size;
 const heap_index = stack_index + stack_pages + 1;
 const heap_base = code_address + heap_index * page_size;
 const demo = @embedFile(".cache/user-demo.elf");
-const disk_program_path = "/EFI/WORS/USER.ELF";
 const max_disk_program_size = 8 * 1024 * 1024;
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
@@ -39,7 +38,8 @@ var active_heap: *user_heap.Heap = undefined;
 pub const Display = struct {
     surface: Surface,
     rgb: bool,
-    input: *Input,
+    input: ?*Input,
+    allow_present: bool = true,
 };
 
 const InputEvent = extern struct {
@@ -60,9 +60,9 @@ export var wors_user_fault_code: usize = 0;
 export var wors_paused_stack: usize = 0;
 // Fifteen saved general registers and the five-word ring-3 interrupt frame.
 const saved_user_words = 20;
-export var wors_paused_frame: [saved_user_words]usize align(16) = undefined;
+export var wors_active_frame: usize = 0;
+export var wors_active_fpu: usize = 0;
 export var wors_user_can_yield: u8 = 0;
-export var wors_paused_fpu: [512]u8 align(16) = undefined;
 export var wors_kernel_fpu: [512]u8 align(16) = undefined;
 export const wors_initial_user_fpu: [512]u8 align(16) = initialFpu();
 
@@ -137,6 +137,7 @@ fn readFile(path_address: usize, path_length: usize, destination: usize, capacit
 }
 
 fn presentRow(address: usize, x: usize, y: usize, count: usize) isize {
+    if (!display.allow_present) return -19;
     const surface = display.surface;
     if (y >= surface.height or x > surface.width or count > surface.width - x or
         count > scanline.len / 4) return -22;
@@ -154,11 +155,12 @@ fn presentRow(address: usize, x: usize, y: usize, count: usize) isize {
 }
 
 fn pollInput(address: usize) isize {
+    const input = display.input orelse return -19;
     // A naturally aligned event fits in one page, so no input is consumed
     // until the complete destination is known to be writable.
     if (address % @sizeOf(InputEvent) != 0) return -22;
     const destination = userChunk(address, @sizeOf(InputEvent), true) orelse return -14;
-    const event: InputEvent = switch (display.input.next() orelse return 0) {
+    const event: InputEvent = switch (input.next() orelse return 0) {
         .key => |key| .{ .kind = 1, .first = key.code, .second = @intFromBool(key.pressed), .third = @intFromBool(key.repeat) },
         .pointer => |motion| .{ .kind = 2, .first = motion.x, .second = motion.y, .third = motion.buttons },
     };
@@ -216,10 +218,11 @@ export fn wors_user_suspend() callconv(.naked) void {
         \\pushq %%r14
         \\pushq %%r15
         \\pushq %%rax
-        \\fxsave64 wors_paused_fpu(%%rip)
+        \\movq wors_active_fpu(%%rip), %%rax
+        \\fxsave64 (%%rax)
         // IRQ0's IST stack can be reused while the process is paused.
         \\movq %%rsp, %%rsi
-        \\leaq wors_paused_frame(%%rip), %%rdi
+        \\movq wors_active_frame(%%rip), %%rdi
         \\movq %%rdi, wors_paused_stack(%%rip)
         \\mov %[words], %%ecx
         \\cld
@@ -357,7 +360,8 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
         \\2:
         \\movq wors_paused_stack(%%rip), %%rsp
         \\movq $0, wors_paused_stack(%%rip)
-        \\fxrstor64 wors_paused_fpu(%%rip)
+        \\movq wors_active_fpu(%%rip), %%rcx
+        \\fxrstor64 (%%rcx)
         \\popq %%rax
         \\popq %%r15
         \\popq %%r14
@@ -475,9 +479,12 @@ const Activation = struct {
 pub const Program = struct {
     space: AddressSpace,
     entry: usize,
+    frame: [saved_user_words]usize align(16) = undefined,
+    fpu: [512]u8 align(16) = undefined,
+    paused: bool = false,
 
-    pub fn open(frames: *memory.Frames, storage: Storage) !?Program {
-        const file = try storage.volume.lookup(storage.disk, disk_program_path) orelse return null;
+    pub fn open(frames: *memory.Frames, storage: Storage, path: []const u8) !?Program {
+        const file = try storage.volume.lookup(storage.disk, path) orelse return null;
         if (file.directory or file.size == 0 or file.size > max_disk_program_size) return error.InvalidDiskUserProgram;
         const allocator = frames.allocator();
         const bytes = try allocator.alloc(u8, file.size);
@@ -492,17 +499,25 @@ pub const Program = struct {
     pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display) !?usize {
         const activation = try self.space.activate(log, storage, screen);
         defer activation.restore();
+        wors_active_frame = @intFromPtr(&self.frame);
+        wors_active_fpu = @intFromPtr(&self.fpu);
+        wors_paused_stack = if (self.paused) wors_active_frame else 0;
+        defer {
+            wors_active_frame = 0;
+            wors_active_fpu = 0;
+            wors_paused_stack = 0;
+        }
         wors_user_can_yield = 1;
         defer wors_user_can_yield = 0;
         timer.preemptUserWith(&wors_user_suspend);
         defer timer.preemptUserWith(null);
         wors_user_fault_code = 0;
         const result = enter(self.entry, 0, false);
-        return if (wors_paused_stack != 0) null else result;
+        self.paused = wors_paused_stack != 0;
+        return if (self.paused) null else result;
     }
 
     pub fn close(self: *Program) void {
-        wors_paused_stack = 0;
         self.space.deinit();
     }
 };

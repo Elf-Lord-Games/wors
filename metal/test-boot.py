@@ -46,6 +46,8 @@ DESKTOP = "WORS_METAL: QuickJS read WOrS desktop files from the boot disk"
 DISK_PROGRAM_STARTED = "WORS_METAL: disk program reached user mode"
 DISK_PROGRAM_SPINNING = "WORS_METAL: disk program polling without yielding"
 DISK_PROGRAM_EXITED = "WORS_METAL: executed user program from EFI disk"
+WORKER_STARTED = "WORS_METAL: background program reached user mode"
+WORKER_EXITED = "WORS_METAL: executed background program from EFI disk"
 HOST = "WORS_METAL: host core served the WOrS desktop through an in-memory connection"
 HOST_TCP = "WORS_METAL: host core listening on TCP port 8765"
 NETWORK = "WORS_METAL: net: DHCP "
@@ -292,12 +294,16 @@ def smoke_test(args, work, scratch=None, reboot=False):
                 if args.user_program:
                     wait_for_marker(process, serial_path, DISK_PROGRAM_STARTED)
                     wait_for_marker(process, serial_path, DISK_PROGRAM_SPINNING)
+                if args.worker_program:
+                    wait_for_marker(process, serial_path, WORKER_STARTED)
                 if args.network:
                     wait_for_marker(process, serial_path, NETWORK, timeout=10)
                 if args.host_core:
                     wait_for_marker(process, serial_path, HOST_TCP if args.network else HOST)
                     if args.network:
                         check_network_host(port, args.image.resolve())
+                if args.worker_program:
+                    wait_for_marker(process, serial_path, WORKER_EXITED)
                 if args.user_program:
                     if DISK_PROGRAM_EXITED in serial_path.read_text(errors="replace"):
                         raise RuntimeError("The disk program exited before it received input")
@@ -371,11 +377,14 @@ def main():
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
     parser.add_argument("--packaged-assets", action="store_true", help="boot only the VirtIO disk and check its desktop files")
     parser.add_argument("--user-program", action="store_true", help="require the disk-loaded user program demo")
+    parser.add_argument("--worker-program", action="store_true", help="require the disk-loaded background program demo")
     parser.add_argument("--host-core", action="store_true", help="also require the WOrS HTTP host check")
     parser.add_argument("--network", action="store_true", help="use a QEMU VirtIO NIC with loopback-only forwarding")
     args = parser.parse_args()
     if args.user_program and not args.packaged_assets:
         parser.error("--user-program requires --packaged-assets")
+    if args.worker_program and not args.packaged_assets:
+        parser.error("--worker-program requires --packaged-assets")
     if args.host_core and not args.packaged_assets:
         parser.error("--host-core requires --packaged-assets")
     if args.network and not args.packaged_assets:

@@ -174,6 +174,26 @@ fn checkStorage(storage: *Storage) !bool {
     return true;
 }
 
+fn openProgram(storage: ?usermode.Storage, path: []const u8) ?usermode.Program {
+    const disk = storage orelse return null;
+    return usermode.Program.open(&frames, disk, path) catch |err| {
+        serial("WORS_METAL: optional disk program failed: ");
+        serial(path);
+        serial(" ");
+        serial(@errorName(err));
+        serial("\r\n");
+        return null;
+    };
+}
+
+fn stepProgram(slot: *?usermode.Program, storage: ?usermode.Storage, screen: usermode.Display) !?usize {
+    const program = if (slot.*) |*active| active else return null;
+    const status = (try program.step(&serial, storage, screen)) orelse return null;
+    program.close();
+    slot.* = null;
+    return status;
+}
+
 fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     framebuffer.paint(false);
     serial("WORS_METAL: framebuffer painted\r\n");
@@ -197,12 +217,9 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     if (pointer_available) cursor.draw(surface);
     serial("WORS_METAL: user mode exit, page permissions, and ELF load verified\r\n");
     const runtime_loop = if (runtime) |start_runtime| try start_runtime(&frames, kernel_heap, rtc, mounted, fixture, &serial) else null;
-    var program: ?usermode.Program = if (user_storage) |disk| usermode.Program.open(&frames, disk) catch |err| failed: {
-        serial("WORS_METAL: optional disk program failed: ");
-        serial(@errorName(err));
-        serial("\r\n");
-        break :failed null;
-    } else null;
+    var program = openProgram(user_storage, "/EFI/WORS/USER.ELF");
+    var worker = openProgram(user_storage, "/EFI/WORS/WORKER.ELF");
+    const background: usermode.Display = .{ .surface = surface, .rgb = framebuffer.rgb, .input = null, .allow_present = false };
     serial("WORS_METAL: keyboard ready\r\n");
 
     var inverted = false;
@@ -248,18 +265,23 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
             poll_again = if (active.poll) |poll| try poll(active.state, &pending) else false;
             while (pending.pop()) |event| try active.dispatch(active.state, event);
         }
-        if (program) |*active| {
+        if (program != null) {
             cursor.erase(surface);
-            const result = try active.step(&serial, user_storage, screen);
+            const result = try stepProgram(&program, user_storage, screen);
             if (pointer_available) cursor.draw(surface);
             if (result) |status| {
-                active.close();
-                program = null;
                 if (status == 0) {
                     serial("WORS_METAL: executed user program from EFI disk\r\n");
                 } else {
                     serial(try std.fmt.bufPrint(&line, "WORS_METAL: optional disk program exited with status {d}\r\n", .{status}));
                 }
+            }
+        }
+        if (try stepProgram(&worker, user_storage, background)) |status| {
+            if (status == 0) {
+                serial("WORS_METAL: executed background program from EFI disk\r\n");
+            } else {
+                serial(try std.fmt.bufPrint(&line, "WORS_METAL: optional background program exited with status {d}\r\n", .{status}));
             }
         }
     }

@@ -10,3 +10,5 @@ ld -nostdlib -T metal/user-demo.ld metal/.cache/user-demo.o metal/.cache/user-di
 as --64 metal/user-disk-demo.S -o metal/.cache/user-disk-demo.o
 ld -nostdlib -T metal/user-demo.ld metal/.cache/user-disk-demo.o metal/.cache/user-display-demo.o \
     -o metal/.cache/user-disk-demo.elf
+as --64 metal/user-worker-demo.S -o metal/.cache/user-worker-demo.o
+ld -nostdlib -T metal/user-demo.ld metal/.cache/user-worker-demo.o -o metal/.cache/user-worker-demo.elf
