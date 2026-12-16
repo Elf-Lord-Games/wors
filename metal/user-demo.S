@@ -80,43 +80,15 @@ check_byte:
     jne fail
 
 data_checks:
-    mov $5, %eax
-    int $0x80
-    cmp $16, %eax
-    jb exit_checks
-    mov %rax, %r11
-    shr $32, %r11
-    cmp $14, %r11d
-    jb exit_checks
-
-    # A row that extends beyond the visible width must fail.
-    mov %eax, %esi
-    lea tile_row(%rip), %rdi
-    mov $8, %r8d
-    mov $8, %r10d
-    mov $4, %eax
-    int $0x80
-    cmp $-22, %rax
-    jne fail
-
+    # Preserve the entry trampoline's registers across the SysV C call.
+    push %rdx
+    push %r9
     mov %rdx, %rdi
-    mov $8, %esi
-    mov $4, %eax
-    int $0x80
-    cmp $-14, %rax
-    jne fail
-
-    lea tile_row(%rip), %rdi
-draw_row:
-    mov $4, %eax
-    int $0x80
-    cmp $8, %rax
-    jne fail
-    inc %r8d
-    cmp $14, %r8d
-    jb draw_row
-
-exit_checks:
+    call demo_display
+    pop %r9
+    pop %rdx
+    test %eax, %eax
+    jz fail
     mov initialized(%rip), %eax
     cmp $19, %eax
     jne fail
@@ -144,12 +116,6 @@ asset_path:
 read_ok:
     .ascii "WORS_METAL: user syscall file read verified\r\n"
 .set read_ok_len, . - read_ok
-.p2align 2
-tile_row:
-    .rept 4
-    .byte 247, 43, 129, 0
-    .byte 23, 212, 252, 0
-    .endr
 
 .data
 initialized:
@@ -162,3 +128,5 @@ scratch:
 .balign 4096
 asset_buffer:
     .zero 8192
+
+.section .note.GNU-stack,"",@progbits

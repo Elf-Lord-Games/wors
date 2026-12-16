@@ -5,8 +5,8 @@ PHDRS {
 }
 SECTIONS {
     . = 0x8000001000;
-    .text : { *(.text) } :code
+    .text : { *(.text .text.*) *(.rodata .rodata.*) } :code
     . = ALIGN(4096);
-    .data : { *(.data) } :data
-    .bss : { *(.bss) } :data
+    .data : { *(.data .data.*) } :data
+    .bss : { *(.bss .bss.*) } :data
 }
