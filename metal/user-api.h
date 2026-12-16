@@ -28,6 +28,12 @@ enum wors_call {
     WORS_MAP_ANONYMOUS = 20,
     WORS_UNMAP = 21,
     WORS_PROTECT = 22,
+    WORS_CREATE_THREAD = 23,
+    WORS_EXIT_THREAD = 24,
+    WORS_GET_TID = 25,
+    WORS_WAIT_WORD = 26,
+    WORS_WAKE_WORD = 27,
+    WORS_REALTIME_MS = 28,
 };
 
 enum wors_file_kind { WORS_REGULAR_FILE = 1, WORS_DIRECTORY = 2, WORS_CONSOLE = 3 };

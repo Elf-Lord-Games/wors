@@ -2,6 +2,7 @@ const std = @import("std");
 const cpu = @import("cpu.zig");
 const memory = @import("memory.zig");
 const timer = @import("timer.zig");
+const Clock = @import("clock.zig").Clock;
 const elf = @import("user-elf.zig");
 const block = @import("block.zig");
 const fat = @import("fat.zig");
@@ -9,6 +10,7 @@ const Surface = @import("cursor.zig").Surface;
 const Input = @import("keyboard.zig").Input;
 const user_heap = @import("user-heap.zig");
 const user_map = @import("user-map.zig");
+const user_threads = @import("user-threads.zig");
 const ipc = @import("user-ipc.zig");
 
 const page_size = memory.page_size;
@@ -41,12 +43,19 @@ var active_heap: *user_heap.Heap = undefined;
 var active_mappings: user_map.Mappings = undefined;
 var active_endpoint: ?ipc.Endpoint = null;
 var active_thread_pointer: usize = 0;
+var active_threads: ?*user_threads.Group = null;
+var active_thread_index: usize = 0;
+var realtime: ?Clock = null;
 const File = struct { entry: fat.Entry, offset: usize = 0 };
 const Descriptor = union(enum) { input, output, file: File };
 const Descriptors = [32]?Descriptor;
 const initial_descriptors: Descriptors = .{ .input, .output, .output } ++ @as([29]?Descriptor, @splat(null));
 var active_descriptors: ?*Descriptors = null;
 const fs_base_msr: u32 = 0xc0000100;
+
+pub fn setRealtime(clock: Clock) void {
+    realtime = clock;
+}
 
 fn readThreadPointer() usize {
     var low: u32 = undefined;
@@ -92,10 +101,12 @@ export var wors_user_saved_ip: usize = 0;
 export var wors_user_fault_code: usize = 0;
 export var wors_paused_stack: usize = 0;
 // Fifteen saved general registers and the five-word ring-3 interrupt frame.
-const saved_user_words = 20;
+const saved_user_words = user_threads.saved_words;
 export var wors_active_frame: usize = 0;
 export var wors_active_fpu: usize = 0;
 export var wors_user_can_yield: u8 = 0;
+export var wors_user_waiting: u8 = 0;
+export var wors_user_thread_exited: u8 = 0;
 export var wors_kernel_fpu: [512]u8 align(16) = undefined;
 export const wors_initial_user_fpu: [512]u8 align(16) = initialFpu();
 
@@ -297,6 +308,31 @@ fn mappingError(err: anyerror) isize {
     };
 }
 
+fn createThread(entry: usize, stack: usize, thread_pointer: usize, stack_info: usize) isize {
+    const threads = active_threads orelse return -38;
+    const pages = active_pages orelse return -38;
+    if (userChunk(entry, 1, false) == null or pages[(entry - code_address) / page_size] & cpu.no_execute != 0)
+        return -14;
+    if (stack % 16 != 0 or stack < 8 or !userWritable(stack - 8, 8) or
+        !userWritable(thread_pointer, @sizeOf(usize))) return -14;
+    var owned: user_threads.StackRange = undefined;
+    if (!readUser(stack_info, std.mem.asBytes(&owned))) return -14;
+    const id = threads.create(entry, stack, thread_pointer, owned) catch return -11;
+    return @intCast(id);
+}
+
+fn waitWord(address: usize, expected: u32, milliseconds: usize, timed: bool) isize {
+    const threads = active_threads orelse return -38;
+    if (address % @sizeOf(u32) != 0) return -22;
+    const bytes = userChunk(address, @sizeOf(u32), false) orelse return -14;
+    if (std.mem.readInt(u32, bytes[0..4], .little) != expected) return -11;
+    if (timed and milliseconds == 0) return -110;
+    const deadline = if (timed) timer.ticks() * 10 +| milliseconds +| 9 else null;
+    threads.threads[active_thread_index].wait = .{ .address = address, .deadline_ms = deadline };
+    wors_user_waiting = 1;
+    return 0;
+}
+
 fn sendMessage(address: usize, length: usize) isize {
     const endpoint = active_endpoint orelse return -19;
     var buffer: [ipc.max_message_size]u8 = undefined;
@@ -407,6 +443,17 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             flushActive();
             return 0;
         },
+        23 => return createThread(address, length, destination, capacity),
+        25 => return if (active_threads != null) @intCast(active_thread_index + 1) else -38,
+        26 => return waitWord(address, @truncate(length), destination, capacity != 0),
+        27 => {
+            const threads = active_threads orelse return -38;
+            if (address % @sizeOf(u32) != 0) return -22;
+            if (userChunk(address, @sizeOf(u32), false) == null) return -14;
+            threads.wake(address, length != 0);
+            return 0;
+        },
+        28 => return if (realtime) |clock| @intCast(clock.unixMillis()) else -19,
         else => return -38, // ENOSYS
     }
 }
@@ -452,6 +499,12 @@ fn userSyscall() callconv(.naked) void {
         \\mov %%rdi, %%rax
         \\jmp wors_user_resume
         \\1:
+        \\cmp $24, %%rax
+        \\jne 6f
+        \\movb $1, wors_user_thread_exited(%%rip)
+        \\xorl %%eax, %%eax
+        \\jmp wors_user_resume
+        \\6:
         \\cmp $9, %%rax
         \\jne 3f
         \\cmpb $0, wors_user_can_yield(%%rip)
@@ -486,6 +539,8 @@ fn userSyscall() callconv(.naked) void {
         \\je 5f
         \\movq 40(%%rsp), %%rcx
         \\cmpq wors_timer_ticks(%%rip), %%rcx
+        \\jne 5f
+        \\cmpb $0, wors_user_waiting(%%rip)
         \\5:
         \\leaq 568(%%rsp), %%rsp
         \\popq %%r11
@@ -522,7 +577,7 @@ fn userPageFault() callconv(.naked) void {
         : .{ .memory = true });
 }
 
-fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
+fn enter(entry: usize, stack_pointer: usize, probe_address: usize, test_disk: bool) usize {
     const kernel_thread_pointer = readThreadPointer();
     writeThreadPointer(active_thread_pointer);
     defer writeThreadPointer(kernel_thread_pointer);
@@ -609,7 +664,7 @@ fn enter(entry: usize, probe_address: usize, test_disk: bool) usize {
         \\popfq
         : [result] "={rax}" (-> usize),
         : [user_ss] "i" (cpu.user_data_selector),
-          [stack] "r" (@as(usize, stack_top)),
+          [stack] "r" (stack_pointer),
           [user_cs] "i" (cpu.user_code_selector),
           [entry] "r" (entry),
           [address] "{rdx}" (probe_address),
@@ -705,11 +760,7 @@ const Activation = struct {
 
 pub const Program = struct {
     space: AddressSpace,
-    entry: usize,
-    frame: [saved_user_words]usize align(16) = undefined,
-    fpu: [512]u8 align(16) = undefined,
-    paused: bool = false,
-    thread_pointer: usize = 0,
+    threads: user_threads.Group,
     descriptors: Descriptors = initial_descriptors,
 
     pub fn open(frames: *memory.Frames, storage: Storage, path: []const u8) !?Program {
@@ -722,19 +773,24 @@ pub const Program = struct {
         var space = try AddressSpace.init(allocator);
         errdefer space.deinit();
         const entry = try elf.load(allocator, bytes, code_address, space.mappings[0..image_pages]);
-        return .{ .space = space, .entry = entry };
+        return .{ .space = space, .threads = user_threads.Group.init(entry, stack_top) };
     }
 
     pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display, endpoint: ipc.Endpoint) !?usize {
+        const index = self.threads.schedule(timer.ticks() * 10) orelse return if (self.threads.live == 0) 0 else null;
+        const thread = &self.threads.threads[index];
         const activation = try self.space.activate(log, storage, screen);
         defer activation.restore();
         active_endpoint = endpoint;
         defer active_endpoint = null;
         active_descriptors = &self.descriptors;
         defer active_descriptors = null;
-        wors_active_frame = @intFromPtr(&self.frame);
-        wors_active_fpu = @intFromPtr(&self.fpu);
-        wors_paused_stack = if (self.paused) wors_active_frame else 0;
+        active_threads = &self.threads;
+        active_thread_index = index;
+        defer active_threads = null;
+        wors_active_frame = @intFromPtr(&thread.frame);
+        wors_active_fpu = @intFromPtr(&thread.fpu);
+        wors_paused_stack = if (thread.paused) wors_active_frame else 0;
         defer {
             wors_active_frame = 0;
             wors_active_fpu = 0;
@@ -745,12 +801,21 @@ pub const Program = struct {
         timer.preemptUserWith(&wors_user_suspend);
         defer timer.preemptUserWith(null);
         wors_user_fault_code = 0;
-        active_thread_pointer = self.thread_pointer;
-        const result = enter(self.entry, 0, false);
-        self.thread_pointer = active_thread_pointer;
+        wors_user_waiting = 0;
+        wors_user_thread_exited = 0;
+        active_thread_pointer = thread.thread_pointer;
+        const result = enter(thread.entry, thread.stack, 0, false);
+        thread.thread_pointer = active_thread_pointer;
         active_thread_pointer = 0;
-        self.paused = wors_paused_stack != 0;
-        return if (self.paused) null else result;
+        thread.paused = wors_paused_stack != 0;
+        if (thread.paused) return null;
+        if (wors_user_thread_exited == 0) return result;
+        const stack = thread.owned_stack;
+        if (stack.length != 0) {
+            self.space.virtual.unmap(stack.address, stack.length) catch {};
+        }
+        self.threads.exitThread(index);
+        return if (self.threads.live == 0) 0 else null;
     }
 
     pub fn close(self: *Program) void {
@@ -771,7 +836,7 @@ pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage:
     try verifyProtection(space.mappings, code, activation.cr3);
     const entry = try elf.load(allocator, demo, code_address, space.mappings[0..image_pages]);
     flush(activation.cr3);
-    if (enter(entry, @intFromPtr(code.ptr), test_disk) != 42) return error.UserElfExitFailed;
+    if (enter(entry, stack_top, @intFromPtr(code.ptr), test_disk) != 42) return error.UserElfExitFailed;
 }
 
 fn verifyProtection(mappings: *[table_count * entries_per_table]u64, code: []u8, cr3: usize) !void {
@@ -780,14 +845,14 @@ fn verifyProtection(mappings: *[table_count * entries_per_table]u64, code: []u8,
     flush(cr3);
     // push $42; pop %rdi; xor %eax,%eax; int $0x80; ud2
     @memcpy(code[0..9], &[_]u8{ 0x6a, 42, 0x5f, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
-    if (enter(code_address, 0, false) != 42) return error.UserProofExitFailed;
+    if (enter(code_address, stack_top, 0, false) != 42) return error.UserProofExitFailed;
 
     // mov (%rdx),%rax; exit(0); ud2. The physical alias of the same
     // code page is supervisor-only, even though its high alias is readable.
     @memcpy(code[0..11], &[_]u8{ 0x48, 0x8b, 0x02, 0x31, 0xff, 0x31, 0xc0, 0xcd, timer.user_exit_vector, 0x0f, 0x0b });
     wors_user_fault_code = 5; // A user read violated a present supervisor mapping.
-    if (enter(code_address, @intFromPtr(code.ptr), false) != 5) return error.UserProofProtectionFailed;
+    if (enter(code_address, stack_top, @intFromPtr(code.ptr), false) != 5) return error.UserProofProtectionFailed;
 
     wors_user_fault_code = 0x15; // A user instruction fetch violated a present NX page.
-    if (enter(stack_base, stack_base, false) != 0x15) return error.UserProofExecutableStack;
+    if (enter(stack_base, stack_top, stack_base, false) != 0x15) return error.UserProofExecutableStack;
 }

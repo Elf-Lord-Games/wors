@@ -24,6 +24,9 @@ cp "$port/sysdeps.cpp" "$port/crt1.S" "$port/../../user-api.h" "$source/sysdeps/
 cp "$port/sysdeps.hpp" "$source/sysdeps/wors/include/mlibc/"
 sed -i "/'syscall.cpp',/d" "$source/sysdeps/wors/meson.build"
 sed -i "/^elif host_machine.system() == 'demo'/i elif host_machine.system() == 'wors'\n\tsubdir('sysdeps/wors')" "$source/meson.build"
+# mlibc 7.0.0 must propagate failure from the kernel's bounded thread table.
+sed -i 's/sysdep_or_panic<Clone>(new_tcb, \&tid, stack);/if (int clone_error = sysdep_or_panic<Clone>(new_tcb, \&tid, stack)) return clone_error;/' \
+    "$source/options/internal/generic/threads.cpp"
 
 meson setup "$work/build" "$source" --cross-file "$port/cross.ini" \
     --prefix=/usr --libdir=lib -Ddefault_library=static -Dbuildtype=release \

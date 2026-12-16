@@ -1,12 +1,32 @@
 #include <abi-bits/errno.h>
 #include <fcntl.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/tcb.hpp>
+#include <mlibc/thread.hpp>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include "user-api.h"
 
 namespace mlibc {
+
+extern "C" void __wors_start_thread();
+
+struct ThreadBootstrap {
+    void *entry;
+    void *argument;
+    uintptr_t owned_base;
+    size_t owned_length;
+};
+
+extern "C" [[noreturn]] void __wors_enter_thread(void *entry, void *argument) {
+    auto tcb = get_current_tcb();
+    while (!__atomic_load_n(&tcb->tid, __ATOMIC_ACQUIRE))
+        sysdep<FutexWait>(&tcb->tid, 0, nullptr);
+    __atomic_fetch_or(&tcb->cancelBits, tcbCancelEnableBit, __ATOMIC_RELAXED);
+    tcb->invokeThreadFunc(entry, argument);
+    thread_exit(tcb->returnValue);
+}
 
 void Sysdeps<Exit>::operator()(int status) {
     wors_call(WORS_EXIT, status, 0, 0, 0);
@@ -40,7 +60,65 @@ void Sysdeps<LibcPanic>::operator()() {
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {
+    static_cast<Tcb *>(pointer)->tid = sysdep<GetTid>();
     return -wors_call(WORS_SET_THREAD_POINTER, reinterpret_cast<uintptr_t>(pointer), 0, 0, 0);
+}
+
+pid_t Sysdeps<GetTid>::operator()() {
+    return wors_call(WORS_GET_TID, 0, 0, 0, 0);
+}
+
+void Sysdeps<ThreadExit>::operator()() {
+    wors_call(WORS_EXIT_THREAD, 0, 0, 0, 0);
+    __builtin_trap();
+}
+
+int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *argument, void *,
+        size_t *size, size_t *guard, void **stack_base) {
+    constexpr size_t page = 4096;
+    if (!*size)
+        *size = 512 * 1024;
+    void *base = *stack;
+    size_t owned_length = 0;
+    if (base) {
+        *guard = 0;
+    } else {
+        if (*size > SIZE_MAX - (page - 1) || *guard > SIZE_MAX - (page - 1))
+            return EINVAL;
+        *size = (*size + page - 1) & ~(page - 1);
+        *guard = (*guard + page - 1) & ~(page - 1);
+        if (*size > SIZE_MAX - *guard)
+            return EINVAL;
+        owned_length = *size + *guard;
+        int error = sysdep<VmMap>(nullptr, owned_length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0, &base);
+        if (error)
+            return error;
+        error = sysdep<VmProtect>(static_cast<char *>(base) + *guard, *size, PROT_READ | PROT_WRITE);
+        if (error) {
+            sysdep<VmUnmap>(base, owned_length);
+            return error;
+        }
+    }
+    auto top = (reinterpret_cast<uintptr_t>(base) + *guard + *size) & ~uintptr_t{15};
+    auto record = reinterpret_cast<ThreadBootstrap *>(top) - 1;
+    *record = {entry, argument, reinterpret_cast<uintptr_t>(base), owned_length};
+    *stack_base = base;
+    *stack = record;
+    return 0;
+}
+
+int Sysdeps<Clone>::operator()(void *tcb, pid_t *tid, void *stack) {
+    auto record = static_cast<ThreadBootstrap *>(stack);
+    auto result = wors_call(WORS_CREATE_THREAD, reinterpret_cast<uintptr_t>(__wors_start_thread),
+            reinterpret_cast<uintptr_t>(stack), reinterpret_cast<uintptr_t>(tcb),
+            reinterpret_cast<uintptr_t>(&record->owned_base));
+    if (result < 0) {
+        if (record->owned_length)
+            sysdep<VmUnmap>(reinterpret_cast<void *>(record->owned_base), record->owned_length);
+        return -result;
+    }
+    *tid = result;
+    return 0;
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
@@ -135,8 +213,21 @@ int Sysdeps<Openat>::operator()(int directory, const char *path, int flags, mode
         return ENOTSUP;
     return sysdep<Open>(path, flags, mode, fd);
 }
-int Sysdeps<FutexWake>::operator()(int *, bool) { return ENOSYS; }
-int Sysdeps<FutexWait>::operator()(int *, int, const timespec *) { return ENOSYS; }
+int Sysdeps<FutexWake>::operator()(int *address, bool all) {
+    return -wors_call(WORS_WAKE_WORD, reinterpret_cast<uintptr_t>(address), all, 0, 0);
+}
+
+int Sysdeps<FutexWait>::operator()(int *address, int expected, const timespec *timeout) {
+    uintptr_t milliseconds = 0;
+    if (timeout) {
+        if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000)
+            return EINVAL;
+        uintptr_t subsecond = (timeout->tv_nsec + 999999) / 1000000;
+        auto seconds = static_cast<uintptr_t>(timeout->tv_sec);
+        milliseconds = seconds > (UINTPTR_MAX - subsecond) / 1000 ? UINTPTR_MAX : seconds * 1000 + subsecond;
+    }
+    return -wors_call(WORS_WAIT_WORD, reinterpret_cast<uintptr_t>(address), expected, milliseconds, timeout != nullptr);
+}
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int protection, int flags, int fd, off_t offset, void **out) {
     if (flags != (MAP_PRIVATE | MAP_ANONYMOUS))
         return ENOTSUP;
@@ -158,9 +249,15 @@ int Sysdeps<VmProtect>::operator()(void *address, size_t size, int protection) {
 }
 
 int Sysdeps<ClockGet>::operator()(int clock, time_t *seconds, long *nanoseconds) {
-    if (clock != CLOCK_MONOTONIC)
+    intptr_t milliseconds;
+    if (clock == CLOCK_MONOTONIC)
+        milliseconds = wors_call(WORS_MONOTONIC_MS, 0, 0, 0, 0);
+    else if (clock == CLOCK_REALTIME)
+        milliseconds = wors_call(WORS_REALTIME_MS, 0, 0, 0, 0);
+    else
         return EINVAL;
-    auto milliseconds = wors_call(WORS_MONOTONIC_MS, 0, 0, 0, 0);
+    if (milliseconds < 0)
+        return -milliseconds;
     *seconds = milliseconds / 1000;
     *nanoseconds = (milliseconds % 1000) * 1000000;
     return 0;

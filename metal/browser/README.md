@@ -61,5 +61,6 @@ storage across a scheduler yield, read-only file descriptors, and anonymous
 memory mapping. The sysroot contains the static C library and headers.
 The file APIs currently support regular files on the boot disk and basic
 metadata. The mapping APIs support private anonymous mappings, including
-protection changes and partial unmapping. GLib still needs native thread
-scheduling and synchronization.
+protection changes and partial unmapping. The guest test also exercises
+pthread creation and joining, condition-variable notifications, and
+timed futex waits. It uses thread IDs scoped to each process.

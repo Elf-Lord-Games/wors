@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,57 @@ static int verify_mappings(void) {
     return munmap(area, 3 * page) ? 7 : 0;
 }
 
+struct thread_test {
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+    int complete;
+};
+
+static void *thread_entry(void *argument) {
+    struct thread_test *test = argument;
+    pthread_mutex_lock(&test->mutex);
+    test->complete = counter == 41 ? 1 : -1;
+    counter = 100;
+    errno = EINVAL;
+    pthread_cond_signal(&test->condition);
+    pthread_mutex_unlock(&test->mutex);
+    return test;
+}
+
+static int verify_threads(void) {
+    struct thread_test test = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
+    pthread_t thread;
+    if (pthread_mutex_lock(&test.mutex) || pthread_create(&thread, NULL, thread_entry, &test))
+        return 1;
+    while (!test.complete) {
+        if (pthread_cond_wait(&test.condition, &test.mutex))
+            return 2;
+    }
+    void *result;
+    if (pthread_mutex_unlock(&test.mutex) || pthread_join(thread, &result)
+        || test.complete != 1 || result != &test || counter != 42)
+        return 3;
+    struct timespec deadline;
+    pthread_condattr_t attr;
+    pthread_cond_t timer_cond;
+    if (pthread_condattr_init(&attr) || pthread_condattr_setclock(&attr, CLOCK_MONOTONIC)
+        || pthread_cond_init(&timer_cond, &attr) || clock_gettime(CLOCK_MONOTONIC, &deadline))
+        return 4;
+    deadline.tv_nsec += 15000000;
+    if (deadline.tv_nsec >= 1000000000) {
+        deadline.tv_nsec -= 1000000000;
+        ++deadline.tv_sec;
+    }
+    if (pthread_mutex_lock(&test.mutex)
+        || pthread_cond_timedwait(&timer_cond, &test.mutex, &deadline) != ETIMEDOUT
+        || pthread_mutex_unlock(&test.mutex))
+        return 5;
+    pthread_cond_destroy(&timer_cond);
+    pthread_condattr_destroy(&attr);
+    pthread_cond_destroy(&test.condition);
+    return pthread_mutex_destroy(&test.mutex) ? 6 : 0;
+}
+
 int main(void) {
     char *buffer = malloc(32);
     if (!buffer)
@@ -81,6 +133,9 @@ int main(void) {
     int mapping_result = verify_mappings();
     if (mapping_result)
         return 20 + mapping_result;
+    int thread_result = verify_threads();
+    if (thread_result)
+        return 30 + thread_result;
     puts("mlibc guest passed");
     free(buffer);
     return fflush(stdout) == EOF ? 4 : 0;

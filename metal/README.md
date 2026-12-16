@@ -87,6 +87,10 @@ and write to the console. Relative paths are resolved from the disk root.
 Call 12 sets the thread-local storage pointer. Calls 20–22 manage private
 anonymous mappings in a separate 64 MiB address range. Pages reserved with
 no access receive physical memory when they first become accessible.
+Calls 23–27 create and exit a thread, return its ID, and wait or wake on a
+shared 32-bit value. Each process can schedule up to 16 threads that share
+its address space and descriptors. Each thread has its own register state,
+stack, and thread-local storage. Call 28 returns UTC milliseconds.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

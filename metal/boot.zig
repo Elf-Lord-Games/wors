@@ -208,6 +208,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
     while (timer.ticks() -% initial_tick < 3) timer.idle();
     serial("WORS_METAL: timer interrupts verified\r\n");
     const rtc = try clock.Clock.start();
+    usermode.setRealtime(rtc);
     var line: [96]u8 = undefined;
     serial(try std.fmt.bufPrint(&line, "WORS_METAL: UTC milliseconds {d}\r\n", .{rtc.unixMillis()}));
     var storage = try openStorage();
