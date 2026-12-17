@@ -2,6 +2,8 @@
 #include <gio/gio.h>
 #include <gio/gunixmounts.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 static void *convert_text(void *argument) {
     const char latin1[] = { (char)0xe9, 0 };
@@ -35,6 +37,48 @@ static gboolean verify_gio(void) {
     return read && length > 1000;
 }
 
+static gboolean verify_socket(void) {
+    int descriptors[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, descriptors))
+        return FALSE;
+    GError *error = NULL;
+    GSocket *reader = g_socket_new_from_fd(descriptors[0], &error);
+    if (!reader) {
+        close(descriptors[0]);
+        close(descriptors[1]);
+        g_printerr("GSocket adoption failed: %s\n", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+    GSocket *writer = g_socket_new_from_fd(descriptors[1], &error);
+    if (!writer) {
+        g_object_unref(reader);
+        close(descriptors[1]);
+        g_printerr("GSocket adoption failed: %s\n", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+    g_socket_set_blocking(reader, FALSE);
+    g_socket_set_blocking(writer, FALSE);
+    GOutputVector outgoing[] = {{"web", 3}, {"kit", 3}};
+    char first[3], second[3];
+    GInputVector incoming[] = {{first, sizeof(first)}, {second, sizeof(second)}};
+    gint flags = 0;
+    gboolean passed = g_socket_get_family(reader) == G_SOCKET_FAMILY_UNIX &&
+        g_socket_get_socket_type(reader) == G_SOCKET_TYPE_SEQPACKET &&
+        g_socket_send_message(writer, NULL, outgoing, 2, NULL, 0, 0, NULL, &error) == 6 &&
+        (g_socket_condition_check(reader, G_IO_IN) & G_IO_IN) &&
+        g_socket_receive_message(reader, NULL, incoming, 2, NULL, NULL, &flags, NULL, &error) == 6 &&
+        !memcmp(first, "web", sizeof(first)) && !memcmp(second, "kit", sizeof(second));
+    if (error) {
+        g_printerr("GSocket message failed: %s\n", error->message);
+        g_error_free(error);
+    }
+    g_object_unref(writer);
+    g_object_unref(reader);
+    return passed;
+}
+
 int main(void) {
     char *file = NULL;
     gsize length = 0;
@@ -57,6 +101,8 @@ int main(void) {
     g_main_context_unref(context);
     if (!verify_gio())
         return 3;
+    if (!verify_socket())
+        return 4;
     g_print("GLib guest passed\n");
     return 0;
 }

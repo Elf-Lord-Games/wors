@@ -119,6 +119,13 @@ address space and initializes its command-line arguments. The child fixture
 starts two programs and receives their distinct exit statuses. Auxiliary
 executables can be bundled with the repeatable `--auxiliary-program` option
 to `make-image.sh`.
+Calls 44–50 provide local UNIX sequenced-packet sockets, native descriptor
+inheritance, cross-process readiness notifications, and child lifecycle
+control. Messages support socket and shared-memory descriptor transfer.
+Calls 51–53 allocate and map shared memory; mappings retain their backing
+after a descriptor is closed. Call 54 enumerates FAT directory entries for
+the native libc. The socket fixture verifies that data and changes to a
+shared page are visible across separate guest address spaces.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

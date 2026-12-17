@@ -79,6 +79,19 @@ python3 metal/test-boot.py .cache/metal/wors-process.img .cache/metal/process-sm
     --packaged-assets --program-marker WORS_PROCESS_SPAWN_PASSED
 ```
 
+The IPC fixture verifies connected UNIX packet sockets, scatter/gather
+messages, shared-memory and socket descriptor transfer, and cross-process
+poll wakeups. Shared mappings remain valid after the original descriptor
+has been closed.
+
+```sh
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-socket.img . \
+    --user-program .cache/metal/mlibc/socket-parent.elf \
+    --auxiliary-program .cache/metal/mlibc/socket-child.elf
+python3 metal/test-boot.py .cache/metal/wors-socket.img .cache/metal/socket-smoke \
+    --packaged-assets --program-marker WORS_PROCESS_SOCKET_PASSED
+```
+
 Build `runtime.efi` with the QuickJS build in [the boot image
 instructions](../README.md) before making the disk image. The guest test
 checks memory allocation, console output, monotonic time, thread-local

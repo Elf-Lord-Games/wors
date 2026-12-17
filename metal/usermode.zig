@@ -12,6 +12,8 @@ const user_heap = @import("user-heap.zig");
 const user_map = @import("user-map.zig");
 const user_threads = @import("user-threads.zig");
 const Pipe = @import("user-pipe.zig").Pipe;
+const user_socket = @import("user-socket.zig");
+const user_shared = @import("user-shared.zig");
 const ipc = @import("user-ipc.zig");
 
 const page_size = memory.page_size;
@@ -53,7 +55,15 @@ var active_process_id: u32 = 0;
 var next_process_id: u32 = 1;
 var realtime: ?Clock = null;
 const File = struct { entry: fat.Entry, offset: usize = 0, references: usize = 1, nonblocking: bool = false };
-const Descriptor = union(enum) { input, output, entropy, file: usize, pipe_read: usize, pipe_write: usize };
+const DirectoryHandle = struct {
+    allocator: std.mem.Allocator,
+    entry: fat.Entry,
+    cursor: fat.Directory,
+    position: usize = 0,
+    references: usize = 1,
+    nonblocking: bool = false,
+};
+const Descriptor = union(enum) { input, output, entropy, file: usize, directory: *DirectoryHandle, pipe_read: usize, pipe_write: usize, socket: user_socket.Endpoint, shared: usize };
 const descriptor_count = 32;
 const Descriptors = [descriptor_count]?Descriptor;
 const DescriptorFlags = [descriptor_count]bool;
@@ -64,6 +74,9 @@ var active_descriptors: ?*Descriptors = null;
 var active_descriptor_flags: ?*DescriptorFlags = null;
 var active_files: ?*Files = null;
 var active_pipes: ?*Pipes = null;
+var sockets: user_socket.Pool = .{};
+var shared_memory: user_shared.Pool = .{};
+var child_epoch: usize = 0;
 const fs_base_msr: u32 = 0xc0000100;
 
 pub fn setRealtime(clock: Clock) void {
@@ -209,8 +222,12 @@ fn lookupPath(storage: Storage, address: usize, length: usize) !fat.Entry {
     if (!readUser(address, buffer[1..][0..length])) return error.UserFault;
     if (std.mem.indexOfScalar(u8, buffer[1..][0..length], 0) != null) return error.InvalidFatPath;
     buffer[0] = '/';
-    const path = if (buffer[1] == '/') buffer[1..][0..length] else buffer[0 .. length + 1];
-    return (try storage.volume.lookup(storage.disk, path)) orelse error.MissingFile;
+    const raw_path = if (buffer[1] == '/') buffer[1..][0..length] else buffer[0 .. length + 1];
+    const trimmed = std.mem.trimEnd(u8, raw_path, "/");
+    const path = if (trimmed.len == 0) "/" else trimmed;
+    const entry = (try storage.volume.lookup(storage.disk, path)) orelse return error.MissingFile;
+    if (path.len < raw_path.len and !entry.directory) return error.NotFatDirectory;
+    return entry;
 }
 
 fn pathError(err: anyerror) isize {
@@ -218,6 +235,7 @@ fn pathError(err: anyerror) isize {
         error.MissingFile => -2,
         error.UserFault => -14,
         error.InvalidFatPath => -22,
+        error.NotFatDirectory => -20,
         error.NameTooLong => -36,
         else => -5,
     };
@@ -245,6 +263,7 @@ fn readEntropy(destination: usize, length: usize) isize {
 fn openRead(address: usize, length: usize, flags: usize) isize {
     const descriptors = active_descriptors orelse return -19;
     if (isEntropyPath(address, length)) {
+        if (flags & 16 != 0) return -20;
         if (!cpu.hasHardwareRandom()) return -19;
         const fd = freeDescriptor(descriptors, 0) orelse return -24;
         descriptors[fd] = .entropy;
@@ -253,7 +272,8 @@ fn openRead(address: usize, length: usize, flags: usize) isize {
     }
     const storage = mounted orelse return -19;
     const entry = lookupPath(storage, address, length) catch |err| return pathError(err);
-    if (entry.directory) return -21;
+    if (entry.directory) return openDirectoryEntry(storage, entry, flags);
+    if (flags & 16 != 0) return -20;
     const fd = freeDescriptor(descriptors, 0) orelse return -24;
     for (active_files.?, 0..) |*file, index| {
         if (file.* != null) continue;
@@ -263,6 +283,52 @@ fn openRead(address: usize, length: usize, flags: usize) isize {
         return @intCast(fd);
     }
     return -24; // EMFILE
+}
+
+fn openDirectoryEntry(storage: Storage, entry: fat.Entry, flags: usize) isize {
+    const frames = active_frames orelse return -38;
+    const descriptors = active_descriptors orelse return -38;
+    const fd = freeDescriptor(descriptors, 0) orelse return -24;
+    const cursor = storage.volume.directory(entry) catch return -5;
+    const allocator = frames.allocator();
+    const directory = allocator.create(DirectoryHandle) catch return -12;
+    directory.* = .{ .allocator = allocator, .entry = entry, .cursor = cursor, .nonblocking = flags & 2 != 0 };
+    descriptors[fd] = .{ .directory = directory };
+    active_descriptor_flags.?[fd] = flags & 4 != 0;
+    return @intCast(fd);
+}
+
+fn releaseDirectory(directory: *DirectoryHandle) void {
+    directory.references -= 1;
+    if (directory.references == 0) directory.allocator.destroy(directory);
+}
+
+fn nextDirectory(fd: usize, output: usize, name_capacity: usize) isize {
+    const descriptor = (descriptorSlot(fd) orelse return -9).*.?;
+    if (descriptor != .directory) return -20;
+    const storage = mounted orelse return -19;
+    const Record = extern struct { inode: u64, position: u64, kind: u32, length: u32, name: [256]u8 };
+    if (!userWritable(output, @sizeOf(Record))) return -14;
+    const directory = descriptor.directory;
+    var cursor = directory.cursor;
+    const entry = (cursor.next(storage.disk) catch return -5) orelse {
+        directory.cursor = cursor;
+        return 0;
+    };
+    const name = if (entry.name().len <= 255) entry.name() else entry.alias_bytes[0..entry.alias_length];
+    if (name.len > name_capacity) return -22;
+    directory.cursor = cursor;
+    directory.position += 1;
+    var record: Record = .{
+        .inode = (@as(u64, directory.entry.cluster) << 32) | directory.position,
+        .position = directory.position,
+        .kind = if (entry.entry.directory) 4 else 8,
+        .length = @intCast(name.len),
+        .name = @splat(0),
+    };
+    @memcpy(record.name[0..name.len], name);
+    writeUser(output, std.mem.asBytes(&record));
+    return 1;
 }
 
 fn freeDescriptor(descriptors: *const Descriptors, minimum: usize) ?usize {
@@ -278,11 +344,55 @@ fn descriptorSlot(fd: usize) ?*?Descriptor {
     return &descriptors[fd];
 }
 
+fn retainAttachment(attachment: user_socket.Attachment) void {
+    switch (attachment) {
+        .socket => |endpoint| sockets.retain(endpoint),
+        .shared => |object| shared_memory.retain(object, 1),
+    }
+}
+
+fn releaseAttachment(attachment: user_socket.Attachment) void {
+    switch (attachment) {
+        .socket => |endpoint| releaseSocket(endpoint),
+        .shared => |object| shared_memory.release(object),
+    }
+}
+
+fn releaseSocket(endpoint: user_socket.Endpoint) void {
+    if (!sockets.release(endpoint)) return;
+    while (sockets.readable(endpoint)) {
+        const packet = (sockets.peek(endpoint) catch unreachable).?;
+        var discarded: [user_socket.max_attachments]user_socket.Attachment = undefined;
+        const count = packet.attachments().len;
+        @memcpy(discarded[0..count], packet.attachments());
+        sockets.consume(endpoint);
+        for (discarded[0..count]) |attachment| releaseAttachment(attachment);
+    }
+}
+
+fn attachmentDescriptor(attachment: user_socket.Attachment) Descriptor {
+    return switch (attachment) {
+        .socket => |endpoint| .{ .socket = endpoint },
+        .shared => |object| .{ .shared = object },
+    };
+}
+
+fn descriptorAttachment(descriptor: Descriptor) ?user_socket.Attachment {
+    return switch (descriptor) {
+        .socket => |endpoint| .{ .socket = endpoint },
+        .shared => |object| .{ .shared = object },
+        else => null,
+    };
+}
+
 fn closeDescriptor(fd: usize) isize {
     const slot = descriptorSlot(fd) orelse return -9;
     switch (slot.*.?) {
         .pipe_read => |index| active_pipes.?[index].readers -= 1,
         .pipe_write => |index| active_pipes.?[index].writers -= 1,
+        .socket => |endpoint| releaseSocket(endpoint),
+        .shared => |object| shared_memory.release(object),
+        .directory => |directory| releaseDirectory(directory),
         .file => |index| {
             const file = &active_files.?[index];
             file.*.?.references -= 1;
@@ -310,6 +420,9 @@ fn duplicateDescriptor(fd: usize, destination: usize, cloexec: bool, minimum: us
     switch (source) {
         .pipe_read => |index| active_pipes.?[index].readers += 1,
         .pipe_write => |index| active_pipes.?[index].writers += 1,
+        .socket => |endpoint| sockets.retain(endpoint),
+        .shared => |object| shared_memory.retain(object, 1),
+        .directory => |directory| directory.references += 1,
         .file => |index| active_files.?[index].?.references += 1,
         else => {},
     }
@@ -331,6 +444,9 @@ fn fdControl(fd: usize, action: usize, value: usize) isize {
                 .file => |index| if (active_files.?[index].?.nonblocking) 2 else 0,
                 .pipe_read => |index| if (active_pipes.?[index].read_nonblocking) 2 else 0,
                 .pipe_write => |index| if (active_pipes.?[index].write_nonblocking) 3 else 1,
+                .socket => |endpoint| if (sockets.nonblocking(endpoint)) 10 else 8,
+                .shared => 8,
+                .directory => |directory| if (directory.nonblocking) 2 else 0,
             };
             return result;
         },
@@ -340,6 +456,9 @@ fn fdControl(fd: usize, action: usize, value: usize) isize {
                 .file => |index| active_files.?[index].?.nonblocking = nonblocking,
                 .pipe_read => |index| active_pipes.?[index].read_nonblocking = nonblocking,
                 .pipe_write => |index| active_pipes.?[index].write_nonblocking = nonblocking,
+                .socket => |endpoint| sockets.setNonblocking(endpoint, nonblocking),
+                .shared => if (nonblocking) return -95,
+                .directory => |directory| directory.nonblocking = nonblocking,
                 else => if (nonblocking) return -95,
             }
         },
@@ -369,6 +488,113 @@ fn readPipe(pipe: *Pipe, destination: usize, capacity: usize) isize {
     return @intCast(count);
 }
 
+fn createSocketPair(destination: usize, flags: usize) isize {
+    const descriptors = active_descriptors orelse return -38;
+    if (!userWritable(destination, 2 * @sizeOf(i32))) return -14;
+    const first = freeDescriptor(descriptors, 0) orelse return -24;
+    const second = freeDescriptor(descriptors, first + 1) orelse return -24;
+    const endpoints = sockets.create(flags & 2 != 0) catch return -23;
+    descriptors[first] = .{ .socket = endpoints[0] };
+    descriptors[second] = .{ .socket = endpoints[1] };
+    active_descriptor_flags.?[first] = flags & 4 != 0;
+    active_descriptor_flags.?[second] = flags & 4 != 0;
+    const fds: [2]i32 = .{ @intCast(first), @intCast(second) };
+    writeUser(destination, std.mem.asBytes(&fds));
+    return 0;
+}
+
+fn readSocket(endpoint: user_socket.Endpoint, destination: usize, capacity: usize, nonblocking: bool, full_length: *usize, attachment_address: usize, attachment_capacity: usize, received_attachments: *usize, truncated: *usize, close_on_exec: bool) isize {
+    const packet = (sockets.peek(endpoint) catch {
+        if (nonblocking or sockets.nonblocking(endpoint)) return -11;
+        waitDescriptors(null);
+        return 0;
+    }) orelse return 0;
+    const bytes = packet.bytes();
+    const count = @min(bytes.len, capacity);
+    if (!userWritable(destination, count)) return -14;
+    const descriptors = active_descriptors.?;
+    var fds: [user_socket.max_attachments]i32 = undefined;
+    var accepted: usize = 0;
+    for (descriptors, 0..) |descriptor, index| {
+        if (accepted == @min(packet.attachments().len, attachment_capacity)) break;
+        if (descriptor == null) {
+            fds[accepted] = @intCast(index);
+            accepted += 1;
+        }
+    }
+    if (!userWritable(attachment_address, accepted * @sizeOf(i32))) return -14;
+    var discarded: [user_socket.max_attachments]user_socket.Attachment = undefined;
+    const attachments = packet.attachments();
+    for (attachments[0..accepted], 0..) |attachment, index| {
+        const fd: usize = @intCast(fds[index]);
+        descriptors[fd] = attachmentDescriptor(attachment);
+        active_descriptor_flags.?[fd] = close_on_exec;
+    }
+    const discarded_count = attachments.len - accepted;
+    @memcpy(discarded[0..discarded_count], attachments[accepted..]);
+    received_attachments.* = accepted;
+    truncated.* = @intFromBool(discarded_count != 0);
+    writeUser(attachment_address, std.mem.sliceAsBytes(fds[0..accepted]));
+    writeUser(destination, bytes[0..count]);
+    full_length.* = bytes.len;
+    sockets.consume(endpoint);
+    for (discarded[0..discarded_count]) |attachment| releaseAttachment(attachment);
+    return @intCast(count);
+}
+
+fn writeSocket(endpoint: user_socket.Endpoint, source: usize, length: usize, nonblocking: bool, attachment_address: usize, count: usize) isize {
+    if (length > user_socket.max_packet) return -90;
+    if (count > user_socket.max_attachments) return -90;
+    const bytes = file_buffer[0..length];
+    if (!readUser(source, bytes)) return -14;
+    var fds: [user_socket.max_attachments]i32 = undefined;
+    if (!readUser(attachment_address, std.mem.sliceAsBytes(fds[0..count]))) return -14;
+    var attachments: [user_socket.max_attachments]user_socket.Attachment = undefined;
+    for (fds[0..count], 0..) |fd, index| {
+        if (fd < 0) return -9;
+        const descriptor = (descriptorSlot(@intCast(fd)) orelse return -9).*.?;
+        attachments[index] = descriptorAttachment(descriptor) orelse return -95;
+    }
+    sockets.send(endpoint, bytes, attachments[0..count]) catch |err| switch (err) {
+        error.PeerClosed => return -32,
+        error.MessageTooLarge => return -90,
+        error.CircularAttachment => return -40,
+        error.WouldBlock => {
+            if (nonblocking or sockets.nonblocking(endpoint)) return -11;
+            waitDescriptors(null);
+            return 0;
+        },
+    };
+    for (attachments[0..count]) |attachment| retainAttachment(attachment);
+    return @intCast(length);
+}
+
+fn socketMessage(fd: usize, address: usize, receive: bool) isize {
+    const descriptor = (descriptorSlot(fd) orelse return -9).*.?;
+    if (descriptor != .socket) return -88;
+    const Message = extern struct {
+        data: usize,
+        length: usize,
+        full_length: usize,
+        nonblocking: usize,
+        fds: usize,
+        fd_count: usize,
+        truncated: usize,
+        close_on_exec: usize,
+    };
+    var message: Message = undefined;
+    if (!readUser(address, std.mem.asBytes(&message))) return -14;
+    if (!receive) return writeSocket(descriptor.socket, message.data, message.length, message.nonblocking != 0, message.fds, message.fd_count);
+    if (!userWritable(address, @sizeOf(Message))) return -14;
+    message.full_length = 0;
+    const capacity = @min(message.fd_count, user_socket.max_attachments);
+    message.fd_count = 0;
+    message.truncated = 0;
+    const result = readSocket(descriptor.socket, message.data, message.length, message.nonblocking != 0, &message.full_length, message.fds, capacity, &message.fd_count, &message.truncated, message.close_on_exec != 0);
+    if (result >= 0) writeUser(address, std.mem.asBytes(&message));
+    return result;
+}
+
 fn writePipe(pipe: *Pipe, address: usize, length: usize) isize {
     if (length == 0) return 0;
     if (pipe.readers == 0) return -32;
@@ -392,6 +618,16 @@ fn readDescriptor(fd: usize, destination: usize, capacity: usize, offset: ?usize
         .input => return if (offset == null) 0 else -29,
         .entropy => return if (offset == null) readEntropy(destination, @min(capacity, 256)) else -29,
         .pipe_read => |index| return if (offset == null) readPipe(&active_pipes.?[index], destination, capacity) else -29,
+        .socket => |endpoint| {
+            if (offset != null) return -29;
+            if (capacity == 0) return 0;
+            var full_length: usize = 0;
+            var attachments: usize = 0;
+            var truncated: usize = 0;
+            return readSocket(endpoint, destination, capacity, false, &full_length, 0, 0, &attachments, &truncated, false);
+        },
+        .shared => return -9,
+        .directory => return -21,
         .file => |index| {
             const file = &active_files.?[index].?;
             const storage = mounted orelse return -19;
@@ -412,6 +648,19 @@ fn readDescriptor(fd: usize, destination: usize, capacity: usize, offset: ?usize
 fn seekDescriptor(fd: usize, bits: usize, origin: usize) isize {
     const slot = descriptorSlot(fd) orelse return -9;
     const descriptor = &slot.*.?;
+    if (descriptor.* == .directory) {
+        const directory = descriptor.directory;
+        if (origin == 1 and bits == 0) return @intCast(directory.position);
+        if (origin != 0 or bits > std.math.maxInt(isize)) return -22;
+        const storage = mounted orelse return -19;
+        var cursor = storage.volume.directory(directory.entry) catch return -5;
+        for (0..bits) |_| {
+            _ = (cursor.next(storage.disk) catch return -5) orelse return -22;
+        }
+        directory.cursor = cursor;
+        directory.position = bits;
+        return @intCast(bits);
+    }
     if (descriptor.* != .file) return -29;
     const file = &active_files.?[descriptor.file].?;
     const base: isize = switch (origin) {
@@ -436,6 +685,9 @@ fn fileInfo(address: usize, length: usize, destination: usize) isize {
             .entropy => .{ .size = 0, .kind = 5 },
             .file => |index| .{ .size = active_files.?[index].?.entry.size, .kind = 1 },
             .pipe_read, .pipe_write => .{ .size = 0, .kind = 4 },
+            .socket => .{ .size = 0, .kind = 6 },
+            .shared => |object| .{ .size = shared_memory.size(object), .kind = 7 },
+            .directory => .{ .size = 0, .kind = 2 },
         };
     } else path: {
         if (isEntropyPath(address, length)) {
@@ -487,7 +739,7 @@ fn pollDescriptor(fd: i32, interest: u16) u16 {
     if (fd < 0) return 0;
     const slot = descriptorSlot(@intCast(fd)) orelse return invalid;
     return switch (slot.*.?) {
-        .input, .entropy, .file => interest & input,
+        .input, .entropy, .file, .directory => interest & input,
         .output => interest & output,
         .pipe_read => |index| result: {
             const pipe = &active_pipes.?[index];
@@ -498,6 +750,10 @@ fn pollDescriptor(fd: i32, interest: u16) u16 {
             const pipe = &active_pipes.?[index];
             break :result if (pipe.readers == 0) pipe_error else if (pipe.freeSpace() != 0) interest & output else 0;
         },
+        .socket => |endpoint| (if (sockets.readable(endpoint) or !sockets.peerOpen(endpoint)) interest & input else @as(u16, 0)) |
+            (if (sockets.writable(endpoint)) interest & output else @as(u16, 0)) |
+            (if (!sockets.peerOpen(endpoint)) @as(u16, hangup) else 0),
+        .shared => interest & (input | output),
     };
 }
 
@@ -584,22 +840,24 @@ fn controlThread(operation: usize, tid: usize, thread_pointer: usize, output: us
 }
 
 const SpawnArgument = extern struct { address: usize, length: usize };
+const InheritedDescriptor = struct { attachment: user_socket.Attachment, target: usize };
 const SpawnRequest = struct {
     path: [1024]u8 = undefined,
     path_length: usize,
     bytes: [max_spawn_bytes]u8 = undefined,
     arguments: [max_spawn_arguments]struct { offset: usize, length: usize } = undefined,
     count: usize,
+    inherited: ?InheritedDescriptor = null,
 };
 
-fn spawnProgram(path_address: usize, path_length: usize, arguments: usize, count: usize) isize {
+fn spawnProgram(path_address: usize, path_length: usize, arguments: usize, count: usize, inherited: ?InheritedDescriptor) isize {
     const storage = mounted orelse return -19;
     if (active_process_id == 0) return -38;
     if (path_length == 0 or path_length > 1024 or count > max_spawn_arguments) return -22;
     const slot = for (&children) |*entry| {
         if (entry.* == null) break entry;
     } else return -11;
-    var request: SpawnRequest = .{ .path_length = path_length, .count = count };
+    var request: SpawnRequest = .{ .path_length = path_length, .count = count, .inherited = inherited };
     const path = request.path[0..path_length];
     if (!readUser(path_address, path)) return -14;
     if (std.mem.indexOfScalar(u8, path, 0) != null) return -22;
@@ -617,17 +875,42 @@ fn spawnProgram(path_address: usize, path_length: usize, arguments: usize, count
         used += argument.length;
     }
     const pid = allocateProcessId();
+    if (inherited) |descriptor| retainAttachment(descriptor.attachment);
     // Loading another address space and an entire ELF belongs to the kernel
     // scheduler's main loop, after the caller has left its syscall frame.
     slot.* = .{ .parent = active_process_id, .pid = pid, .request = request };
     return @intCast(pid);
 }
 
+fn spawnWithDescriptor(address: usize) isize {
+    const Spec = extern struct {
+        path: usize,
+        path_length: usize,
+        arguments: usize,
+        count: usize,
+        source_fd: usize,
+        target_fd: usize,
+    };
+    var spec: Spec = undefined;
+    if (!readUser(address, std.mem.asBytes(&spec))) return -14;
+    const descriptor = (descriptorSlot(spec.source_fd) orelse return -9).*.?;
+    if (spec.target_fd >= descriptor_count) return -22;
+    const attachment = descriptorAttachment(descriptor) orelse return -95;
+    return spawnProgram(spec.path, spec.path_length, spec.arguments, spec.count, .{
+        .attachment = attachment,
+        .target = spec.target_fd,
+    });
+}
+
 fn waitProgram(pid: usize, output: usize) isize {
     for (&children) |*slot| {
         const child = if (slot.*) |*entry| entry else continue;
         if (child.pid != pid or child.parent != active_process_id) continue;
-        const status = child.status orelse return -11;
+        if (child.auto_reap) return -10;
+        const status = child.status orelse {
+            waitDescriptors(null);
+            return 0;
+        };
         const exit_status: u32 = @truncate(status);
         if (!userWritable(output, @sizeOf(u32))) return -14;
         writeUser(output, std.mem.asBytes(&exit_status));
@@ -635,6 +918,48 @@ fn waitProgram(pid: usize, output: usize) isize {
         return 0;
     }
     return -10;
+}
+
+fn controlChild(pid: usize, terminate: bool) isize {
+    for (&children) |*slot| {
+        const child = if (slot.*) |*entry| entry else continue;
+        if (child.pid != pid or child.parent != active_process_id) continue;
+        if (terminate) {
+            if (child.status == null) child.terminate = true;
+        } else if (child.status != null) {
+            slot.* = null;
+        } else {
+            child.auto_reap = true;
+        }
+        if (!terminate) child_epoch +%= 1;
+        return 0;
+    }
+    return -3;
+}
+
+fn createSharedMemory(size: usize) isize {
+    const frames = active_frames orelse return -38;
+    const descriptors = active_descriptors orelse return -38;
+    const fd = freeDescriptor(descriptors, 0) orelse return -24;
+    const object = shared_memory.create(frames.allocator(), size) catch |err| return switch (err) {
+        error.InvalidSize => -22,
+        error.OutOfMemory => -12,
+        error.ObjectLimit => -23,
+    };
+    descriptors[fd] = .{ .shared = object };
+    active_descriptor_flags.?[fd] = true;
+    return @intCast(fd);
+}
+
+fn mapSharedMemory(fd: usize, address: usize) isize {
+    const descriptor = (descriptorSlot(fd) orelse return -9).*.?;
+    if (descriptor != .shared) return -19;
+    const Spec = extern struct { hint: usize, length: usize, protection: usize, offset: usize };
+    var spec: Spec = undefined;
+    if (!readUser(address, std.mem.asBytes(&spec))) return -14;
+    const base = active_mappings.mapShared(spec.hint, spec.length, spec.protection, descriptor.shared, spec.offset) catch |err| return mappingError(err);
+    flushActive();
+    return @intCast(base);
 }
 
 fn waitWord(address: usize, expected: u32, milliseconds: usize, timed: bool) isize {
@@ -744,6 +1069,7 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             return switch (slot.*.?) {
                 .output => writeSerial(length, @min(destination, 256)),
                 .pipe_write => |index| writePipe(&active_pipes.?[index], length, destination),
+                .socket => |endpoint| if (destination == 0) 0 else writeSocket(endpoint, length, destination, false, 0, 0),
                 else => -9,
             };
         },
@@ -798,8 +1124,27 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         },
         38, 39, 40 => return controlThread(number, address, length, destination),
         41 => return if (active_frames) |frames| @intCast(frames.countPages(address != 0)) else -38,
-        42 => return spawnProgram(address, length, destination, capacity),
+        42 => return spawnProgram(address, length, destination, capacity, null),
         43 => return waitProgram(address, length),
+        44 => return createSocketPair(address, length),
+        45 => return spawnWithDescriptor(address),
+        46 => return socketMessage(address, length, false),
+        47 => return socketMessage(address, length, true),
+        48 => {
+            const descriptor = (descriptorSlot(address) orelse return -9).*.?;
+            if (descriptor != .socket) return -88;
+            return @intFromBool(sockets.peerOpen(descriptor.socket));
+        },
+        49 => return controlChild(address, false),
+        50 => return controlChild(address, true),
+        51 => return createSharedMemory(address),
+        52 => return mapSharedMemory(address, length),
+        53 => {
+            const descriptor = (descriptorSlot(address) orelse return -9).*.?;
+            if (descriptor != .shared) return -95;
+            return if (shared_memory.size(descriptor.shared) == length) 0 else -95;
+        },
+        54 => return nextDirectory(address, length, destination),
         else => return -38, // ENOSYS
     }
 }
@@ -1063,6 +1408,7 @@ const AddressSpace = struct {
                 .allocator = allocator,
                 .base = map_base,
                 .entries = mappings[map_index..][0..user_map.page_count],
+                .shared_pool = &shared_memory,
             },
         };
     }
@@ -1139,6 +1485,8 @@ pub const Program = struct {
     descriptor_flags: DescriptorFlags = @splat(false),
     files: Files = @splat(null),
     pipes: *Pipes,
+    socket_epoch: usize = 0,
+    child_epoch_seen: usize = 0,
 
     pub fn open(frames: *memory.Frames, storage: Storage, path: []const u8) !?Program {
         return openWithArgs(frames, storage, path, &.{}, allocateProcessId());
@@ -1164,6 +1512,11 @@ pub const Program = struct {
     }
 
     pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display, endpoint: ?ipc.Endpoint) !?usize {
+        if (self.socket_epoch != sockets.epoch or self.child_epoch_seen != child_epoch) {
+            self.socket_epoch = sockets.epoch;
+            self.child_epoch_seen = child_epoch;
+            self.threads.wakeDescriptors();
+        }
         const index = self.threads.schedule(timer.ticks() * 10) orelse return if (self.threads.live == 0) 0 else null;
         const thread = &self.threads.threads[index];
         const activation = try self.space.activate(log, storage, screen);
@@ -1214,6 +1567,12 @@ pub const Program = struct {
     }
 
     pub fn close(self: *Program) void {
+        for (self.descriptors) |slot| {
+            if (slot) |descriptor| {
+                if (descriptorAttachment(descriptor)) |attachment| releaseAttachment(attachment);
+                if (descriptor == .directory) releaseDirectory(descriptor.directory);
+            }
+        }
         for (&children) |*slot| {
             const child = if (slot.*) |*entry| entry else continue;
             if (child.parent != self.process_id) continue;
@@ -1234,6 +1593,8 @@ const Child = struct {
     program: ?Program = null,
     request: ?SpawnRequest = null,
     status: ?usize = null,
+    auto_reap: bool = false,
+    terminate: bool = false,
 };
 
 var children: [4]?Child = @splat(null);
@@ -1244,31 +1605,48 @@ fn allocateProcessId() u32 {
     return pid;
 }
 
+fn finishChild(slot: *?Child, status: usize) void {
+    const child = &slot.*.?;
+    if (child.request) |request| {
+        if (request.inherited) |inherited| releaseAttachment(inherited.attachment);
+    }
+    if (child.program) |*program| program.close();
+    if (child.parent == 0 or child.auto_reap) {
+        slot.* = null;
+    } else {
+        child.request = null;
+        child.program = null;
+        child.status = status;
+    }
+    child_epoch +%= 1;
+}
+
 pub fn stepChildren(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display) !void {
     for (&children) |*slot| {
         const child = if (slot.*) |*entry| entry else continue;
+        if (child.terminate) {
+            finishChild(slot, 137);
+            continue;
+        }
         if (child.request) |*request| {
             var args: [max_spawn_arguments][]const u8 = undefined;
             for (request.arguments[0..request.count], 0..) |argument, index| {
                 args[index] = request.bytes[argument.offset..][0..argument.length];
             }
             child.program = if (storage) |disk| Program.openWithArgs(frames, disk, request.path[0..request.path_length], args[0..request.count], child.pid) catch null else null;
-            child.request = null;
             if (child.program == null) {
                 log("WORS_METAL: child program load failed\r\n");
-                if (child.parent == 0) slot.* = null else child.status = 127;
+                finishChild(slot, 127);
                 continue;
             }
+            if (request.inherited) |inherited| {
+                child.program.?.descriptors[inherited.target] = attachmentDescriptor(inherited.attachment);
+            }
+            child.request = null;
         }
         const program = if (child.program) |*entry| entry else continue;
         const status = (try program.step(log, storage, screen, null)) orelse continue;
-        program.close();
-        if (child.parent == 0) {
-            slot.* = null;
-        } else {
-            child.program = null;
-            child.status = status;
-        }
+        finishChild(slot, status);
     }
 }
 

@@ -1,11 +1,13 @@
 const std = @import("std");
 const page_size = @import("memory.zig").page_size;
 const no_execute = @import("cpu.zig").no_execute;
+const SharedPool = @import("user-shared.zig").Pool;
 
 pub const page_count = 16 * 1024;
 const address_mask = 0x000f_ffff_ffff_f000;
 const reserved = 1 << 9;
 const pending = 1 << 10;
+const shared = 1 << 11;
 const present_user = 5;
 const writable = 2;
 const read_bit = 1;
@@ -16,6 +18,7 @@ pub const Mappings = struct {
     allocator: std.mem.Allocator,
     base: usize,
     entries: *[page_count]u64,
+    shared_pool: ?*SharedPool = null,
 
     fn pageCount(length: usize) !usize {
         if (length == 0 or length > page_count * page_size) return error.InvalidMapping;
@@ -55,6 +58,10 @@ pub const Mappings = struct {
     fn freeBacking(self: Mappings, entry: u64) void {
         const physical = entry & address_mask;
         if (physical == 0) return;
+        if (entry & shared != 0) {
+            self.shared_pool.?.releasePage(@intCast(physical));
+            return;
+        }
         const page: [*]align(page_size) u8 = @ptrFromInt(physical);
         const bytes: []align(page_size) u8 = page[0..page_size];
         self.allocator.free(bytes);
@@ -62,7 +69,7 @@ pub const Mappings = struct {
 
     fn apply(self: Mappings, entries: []u64, flags: u64) !void {
         if (flags != reserved) try self.allocateBacking(entries);
-        for (entries) |*entry| entry.* = (entry.* & address_mask) | flags;
+        for (entries) |*entry| entry.* = (entry.* & (address_mask | shared)) | flags;
     }
 
     fn available(self: Mappings, count: usize) !usize {
@@ -89,10 +96,29 @@ pub const Mappings = struct {
         return address;
     }
 
+    pub fn mapShared(self: Mappings, hint: usize, length: usize, protection: usize, object: usize, offset: usize) !usize {
+        if (offset % page_size != 0 or protection & execute_bit != 0) return error.PermissionDenied;
+        const pool = self.shared_pool orelse return error.InvalidMapping;
+        const count = try pageCount(length);
+        const flags = try permissions(protection);
+        const backing = pool.range(object, offset, count * page_size) catch return error.InvalidMapping;
+        const hinted = if (hint == 0) null else self.range(hint, count) catch null;
+        const address = if (hinted != null and std.mem.allEqual(u64, hinted.?, 0)) hint else self.base + (try self.available(count)) * page_size;
+        const entries = try self.range(address, count);
+        pool.retain(object, count);
+        for (entries, 0..) |*entry, index| {
+            entry.* = (@intFromPtr(backing.ptr) + index * page_size) | shared | flags;
+        }
+        return address;
+    }
+
     pub fn protect(self: Mappings, address: usize, length: usize, protection: usize) !void {
         if (length == 0) return;
         const entries = try self.range(address, try pageCount(length));
         if (std.mem.indexOfScalar(u64, entries, 0) != null) return error.OutOfMemory;
+        if (protection & execute_bit != 0) {
+            for (entries) |entry| if (entry & shared != 0) return error.PermissionDenied;
+        }
         try self.apply(entries, try permissions(protection));
     }
 
@@ -103,7 +129,7 @@ pub const Mappings = struct {
         if (!discard) return;
         for (entries) |entry| {
             const physical = entry & address_mask;
-            if (physical == 0) continue;
+            if (physical == 0 or entry & shared != 0) continue;
             const bytes: [*]u8 = @ptrFromInt(physical);
             @memset(bytes[0..page_size], 0);
         }

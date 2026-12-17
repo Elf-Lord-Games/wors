@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <malloc.h>
 #include <poll.h>
@@ -46,6 +47,18 @@ static int verify_file(void) {
         return 5;
     if (close(duplicate) || close(descriptor) || read(descriptor, sequential, 1) != -1 || errno != EBADF)
         return 6;
+    DIR *directory = opendir("/wors/os");
+    if (!directory)
+        return 8;
+    int found = 0;
+    struct dirent *item;
+    while ((item = readdir(directory))) {
+        if (!strcmp(item->d_name, "kernel.js") && item->d_type == DT_REG)
+            found = 1;
+    }
+    rewinddir(directory);
+    if (!found || !readdir(directory) || closedir(directory))
+        return 9;
     return 0;
 }
 

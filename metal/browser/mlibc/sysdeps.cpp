@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/tcb.hpp>
@@ -7,10 +8,13 @@
 #include <pthread_np.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <wors/thread.h>
 #include <wors/process.h>
+#include <wors/shared.h>
 #include "user-api.h"
 
 namespace mlibc {
@@ -215,6 +219,8 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int 
     case WORS_ENTROPY_DEVICE: out->st_mode = S_IFCHR | 0444; break;
     case WORS_DIRECTORY: out->st_mode = S_IFDIR | 0555; break;
     case WORS_FIFO: out->st_mode = S_IFIFO | 0600; break;
+    case WORS_SOCKET: out->st_mode = S_IFSOCK | 0600; break;
+    case WORS_SHARED_MEMORY: out->st_mode = S_IFREG | 0666; break;
     default: out->st_mode = S_IFREG | 0444; break;
     }
     out->st_nlink = 1;
@@ -294,7 +300,7 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *out) {
     case F_GETFL:
         result = wors_call(WORS_FD_CONTROL, fd, WORS_FD_GET_STATUS, 0, 0);
         if (result >= 0)
-            result = ((result & WORS_FD_WRITABLE) ? O_WRONLY : O_RDONLY) |
+            result = ((result & WORS_FD_READWRITE) ? O_RDWR : (result & WORS_FD_WRITABLE) ? O_WRONLY : O_RDONLY) |
                 ((result & WORS_FD_NONBLOCK) ? O_NONBLOCK : 0);
         break;
     case F_SETFL: {
@@ -344,14 +350,48 @@ int Sysdeps<Pread>::operator()(int fd, void *buffer, size_t size, off_t offset, 
 int Sysdeps<Open>::operator()(const char *path, int flags, mode_t, int *fd) {
     if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC)))
         return EROFS;
-    if (flags & O_DIRECTORY)
-        return ENOTSUP;
     int native_flags = ((flags & O_CLOEXEC) ? WORS_FD_CLOEXEC : 0) |
-        ((flags & O_NONBLOCK) ? WORS_FD_NONBLOCK : 0);
+        ((flags & O_NONBLOCK) ? WORS_FD_NONBLOCK : 0) |
+        ((flags & O_DIRECTORY) ? WORS_FD_DIRECTORY : 0);
     auto result = wors_call(WORS_OPEN_READ, reinterpret_cast<uintptr_t>(path), strlen(path), native_flags, 0);
     if (result < 0)
         return -result;
     *fd = result;
+    return 0;
+}
+
+int Sysdeps<OpenDir>::operator()(const char *path, int *fd) {
+    return sysdep<Open>(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, fd);
+}
+
+int Sysdeps<ReadEntries>::operator()(int fd, void *buffer, size_t size, size_t *bytes_read) {
+    constexpr size_t alignment = alignof(struct dirent);
+    constexpr size_t header_size = offsetof(struct dirent, d_name);
+    size_t aligned_size = size & ~(alignment - 1);
+    if (aligned_size <= header_size)
+        return EINVAL;
+    size_t name_capacity = aligned_size - header_size - 1;
+    constexpr size_t max_name = sizeof(dirent::d_name) - 1;
+    if (name_capacity > max_name)
+        name_capacity = max_name;
+    struct Record { uint64_t inode, position; uint32_t kind, length; char name[256]; };
+    Record record;
+    auto result = wors_call(WORS_DIRECTORY_NEXT, fd, reinterpret_cast<uintptr_t>(&record), name_capacity, 0);
+    if (result < 0)
+        return -result;
+    if (result == 0) {
+        *bytes_read = 0;
+        return 0;
+    }
+    size_t length = (header_size + record.length + 1 + alignment - 1) & ~(alignment - 1);
+    struct dirent entry = {};
+    entry.d_ino = record.inode;
+    entry.d_off = record.position;
+    entry.d_reclen = length;
+    entry.d_type = record.kind;
+    memcpy(entry.d_name, record.name, record.length + 1);
+    memcpy(buffer, &entry, length);
+    *bytes_read = length;
     return 0;
 }
 
@@ -420,15 +460,28 @@ int Sysdeps<Ppoll>::operator()(pollfd *fds, nfds_t count, const timespec *timeou
     return waitForDescriptors(fds, count, milliseconds, timeout != nullptr, events);
 }
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int protection, int flags, int fd, off_t offset, void **out) {
-    if (flags != (MAP_PRIVATE | MAP_ANONYMOUS))
+    intptr_t result;
+    if (flags == (MAP_PRIVATE | MAP_ANONYMOUS)) {
+        if (fd != -1 || offset)
+            return EINVAL;
+        result = wors_call(WORS_MAP_ANONYMOUS, reinterpret_cast<uintptr_t>(hint), size, protection, 0);
+    } else if (flags == MAP_SHARED) {
+        if (fd < 0 || offset < 0)
+            return EINVAL;
+        struct Mapping { uintptr_t hint; size_t length; size_t protection; size_t offset; };
+        Mapping mapping = {reinterpret_cast<uintptr_t>(hint), size, static_cast<size_t>(protection), static_cast<size_t>(offset)};
+        result = wors_call(WORS_MAP_SHARED_MEMORY, fd, reinterpret_cast<uintptr_t>(&mapping), 0, 0);
+    } else {
         return ENOTSUP;
-    if (fd != -1 || offset)
-        return EINVAL;
-    auto result = wors_call(WORS_MAP_ANONYMOUS, reinterpret_cast<uintptr_t>(hint), size, protection, 0);
+    }
     if (result < 0)
         return -result;
     *out = reinterpret_cast<void *>(result);
     return 0;
+}
+
+int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
+    return -wors_call(WORS_SHARED_MEMORY_SIZE, fd, size, 0, 0);
 }
 
 int Sysdeps<VmUnmap>::operator()(void *address, size_t size) {
@@ -457,6 +510,215 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *seconds, long *nanoseconds)
         return -milliseconds;
     *seconds = milliseconds / 1000;
     *nanoseconds = (milliseconds % 1000) * 1000000;
+    return 0;
+}
+
+int Sysdeps<Socketpair>::operator()(int domain, int type_and_flags, int protocol, int *fds) {
+    if (domain != AF_UNIX)
+        return EAFNOSUPPORT;
+    if (protocol || (type_and_flags & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) != SOCK_SEQPACKET)
+        return EPROTONOSUPPORT;
+    int flags = ((type_and_flags & SOCK_NONBLOCK) ? WORS_FD_NONBLOCK : 0) |
+        ((type_and_flags & SOCK_CLOEXEC) ? WORS_FD_CLOEXEC : 0);
+    auto result = wors_call(WORS_SOCKETPAIR, reinterpret_cast<uintptr_t>(fds), flags, 0, 0);
+    return result < 0 ? -result : 0;
+}
+
+int Sysdeps<GetSockopt>::operator()(int fd, int layer, int option, void *buffer, socklen_t *size) {
+    auto status = wors_call(WORS_SOCKET_STATUS, fd, 0, 0, 0);
+    if (status < 0)
+        return -status;
+    if (layer != SOL_SOCKET)
+        return ENOPROTOOPT;
+    int value;
+    switch (option) {
+    case SO_TYPE: value = SOCK_SEQPACKET; break;
+    case SO_DOMAIN: value = AF_UNIX; break;
+    case SO_SNDBUF:
+    case SO_RCVBUF: value = 4 * 4096; break;
+    case SO_PROTOCOL:
+    case SO_ERROR:
+    case SO_KEEPALIVE:
+    case SO_ACCEPTCONN: value = 0; break;
+    default: return ENOPROTOOPT;
+    }
+    size_t count = *size < sizeof(value) ? *size : sizeof(value);
+    if (count)
+        memcpy(buffer, &value, count);
+    *size = count;
+    return 0;
+}
+
+static int socket_name(int fd, struct sockaddr *address, socklen_t capacity, socklen_t *length, bool peer) {
+    auto status = wors_call(WORS_SOCKET_STATUS, fd, 0, 0, 0);
+    if (status < 0)
+        return -status;
+    if (peer && !status)
+        return ENOTCONN;
+    struct sockaddr_un local = {};
+    local.sun_family = AF_UNIX;
+    *length = offsetof(struct sockaddr_un, sun_path);
+    size_t count = capacity < *length ? capacity : *length;
+    if (count)
+        memcpy(address, &local, count);
+    return 0;
+}
+
+int Sysdeps<Sockname>::operator()(int fd, struct sockaddr *address, socklen_t capacity, socklen_t *length) {
+    return socket_name(fd, address, capacity, length, false);
+}
+
+int Sysdeps<Peername>::operator()(int fd, struct sockaddr *address, socklen_t capacity, socklen_t *length) {
+    return socket_name(fd, address, capacity, length, true);
+}
+
+static int socket_transfer(enum wors_call operation, int fd, const void *data, size_t size, int flags,
+        ssize_t *length, size_t *full_length = nullptr, int *fds = nullptr, size_t *fd_count = nullptr,
+        bool *control_truncated = nullptr) {
+    struct Message {
+        uintptr_t data;
+        size_t length;
+        size_t full_length;
+        size_t nonblocking;
+        uintptr_t fds;
+        size_t fd_count;
+        size_t truncated;
+        size_t close_on_exec;
+    };
+    Message message = {reinterpret_cast<uintptr_t>(data), size, 0, !!(flags & MSG_DONTWAIT),
+        reinterpret_cast<uintptr_t>(fds), fd_count ? *fd_count : 0, 0, !!(flags & MSG_CMSG_CLOEXEC)};
+    intptr_t result;
+    do {
+        result = wors_call(operation, fd, reinterpret_cast<uintptr_t>(&message), 0, 0);
+    } while (result == -EINPROGRESS);
+    if (result < 0)
+        return -result;
+    *length = result;
+    if (full_length)
+        *full_length = message.full_length;
+    if (fd_count)
+        *fd_count = message.fd_count;
+    if (control_truncated)
+        *control_truncated = message.truncated != 0;
+    return 0;
+}
+
+int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *header, int flags, ssize_t *length) {
+    if (flags & ~(MSG_NOSIGNAL | MSG_DONTWAIT))
+        return ENOTSUP;
+    if (header->msg_name || header->msg_namelen)
+        return EISCONN;
+    if (header->msg_iovlen < 0 || header->msg_iovlen > 1024)
+        return EINVAL;
+    int attachments[32];
+    size_t attachment_count = 0;
+    if (header->msg_controllen && !header->msg_control)
+        return EINVAL;
+    if (header->msg_controllen && !CMSG_FIRSTHDR(header))
+        return EINVAL;
+    for (auto control = CMSG_FIRSTHDR(header); control; control = CMSG_NXTHDR(header, control)) {
+        size_t remaining = static_cast<const char *>(header->msg_control) + header->msg_controllen -
+            reinterpret_cast<const char *>(control);
+        if (control->cmsg_len < CMSG_LEN(0) || control->cmsg_len > remaining)
+            return EINVAL;
+        if (control->cmsg_level != SOL_SOCKET || control->cmsg_type != SCM_RIGHTS)
+            return ENOTSUP;
+        size_t bytes = control->cmsg_len - CMSG_LEN(0);
+        if (bytes % sizeof(int))
+            return EINVAL;
+        size_t count = bytes / sizeof(int);
+        if (count > sizeof(attachments) / sizeof(int) - attachment_count)
+            return EMSGSIZE;
+        memcpy(attachments + attachment_count, CMSG_DATA(control), bytes);
+        attachment_count += count;
+    }
+    unsigned char packet[4096];
+    size_t used = 0;
+    for (int i = 0; i < header->msg_iovlen; ++i) {
+        const auto &part = header->msg_iov[i];
+        if (part.iov_len > sizeof(packet) - used)
+            return EMSGSIZE;
+        if (part.iov_len)
+            memcpy(packet + used, part.iov_base, part.iov_len);
+        used += part.iov_len;
+    }
+    return socket_transfer(WORS_SOCKET_SEND, fd, packet, used, flags, length, nullptr, attachments, &attachment_count);
+}
+
+int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *header, int flags, ssize_t *length) {
+    if (flags & ~(MSG_NOSIGNAL | MSG_DONTWAIT | MSG_TRUNC | MSG_CMSG_CLOEXEC))
+        return ENOTSUP;
+    if (header->msg_iovlen < 0 || header->msg_iovlen > 1024)
+        return EINVAL;
+    unsigned char packet[4096];
+    size_t capacity = 0;
+    for (int i = 0; i < header->msg_iovlen && capacity < sizeof(packet); ++i) {
+        size_t size = header->msg_iov[i].iov_len;
+        capacity += size < sizeof(packet) - capacity ? size : sizeof(packet) - capacity;
+    }
+    size_t full_length;
+    int attachments[32];
+    size_t attachment_count = 0;
+    size_t control_capacity = header->msg_controllen;
+    if (header->msg_control && control_capacity >= CMSG_LEN(0)) {
+        attachment_count = (control_capacity - CMSG_LEN(0)) / sizeof(int);
+        if (attachment_count > sizeof(attachments) / sizeof(int))
+            attachment_count = sizeof(attachments) / sizeof(int);
+    }
+    bool control_truncated;
+    int error = socket_transfer(WORS_SOCKET_RECV, fd, packet, capacity, flags, length, &full_length,
+            attachments, &attachment_count, &control_truncated);
+    if (error)
+        return error;
+    size_t copied = 0;
+    for (int i = 0; i < header->msg_iovlen && copied < static_cast<size_t>(*length); ++i) {
+        const auto &part = header->msg_iov[i];
+        size_t remaining = *length - copied;
+        size_t size = part.iov_len < remaining ? part.iov_len : remaining;
+        if (size)
+            memcpy(part.iov_base, packet + copied, size);
+        copied += size;
+    }
+    header->msg_namelen = 0;
+    header->msg_controllen = 0;
+    header->msg_flags = full_length > copied ? MSG_TRUNC : 0;
+    if (control_truncated)
+        header->msg_flags |= MSG_CTRUNC;
+    if (attachment_count) {
+        auto control = static_cast<struct cmsghdr *>(header->msg_control);
+        size_t bytes = attachment_count * sizeof(int);
+        control->cmsg_len = CMSG_LEN(bytes);
+        control->cmsg_level = SOL_SOCKET;
+        control->cmsg_type = SCM_RIGHTS;
+        memcpy(CMSG_DATA(control), attachments, bytes);
+        header->msg_controllen = CMSG_SPACE(bytes) < control_capacity ? CMSG_SPACE(bytes) : control_capacity;
+    }
+    if (flags & MSG_TRUNC)
+        *length = full_length;
+    return 0;
+}
+
+int Sysdeps<Sendto>::operator()(int fd, const void *buffer, size_t size, int flags,
+        const struct sockaddr *address, socklen_t address_length, ssize_t *length) {
+    if (address || address_length)
+        return EISCONN;
+    if (flags & ~(MSG_NOSIGNAL | MSG_DONTWAIT))
+        return ENOTSUP;
+    return socket_transfer(WORS_SOCKET_SEND, fd, buffer, size, flags, length);
+}
+
+int Sysdeps<Recvfrom>::operator()(int fd, void *buffer, size_t size, int flags,
+        struct sockaddr *, socklen_t *address_length, ssize_t *length) {
+    if (flags & ~(MSG_NOSIGNAL | MSG_DONTWAIT | MSG_TRUNC))
+        return ENOTSUP;
+    size_t full_length;
+    int error = socket_transfer(WORS_SOCKET_RECV, fd, buffer, size, flags, length, &full_length);
+    if (error)
+        return error;
+    if (address_length)
+        *address_length = 0;
+    if (flags & MSG_TRUNC)
+        *length = full_length;
     return 0;
 }
 
@@ -493,7 +755,7 @@ int wors_thread_get_registers(pthread_t thread, struct wors_thread_registers *re
     return control_thread(thread, WORS_THREAD_REGISTERS, registers);
 }
 
-int wors_spawn_program(const char *path, const char *const argv[], pid_t *pid) {
+static int spawn_program(const char *path, const char *const argv[], int source_fd, int target_fd, pid_t *pid) {
     if (!path || !pid)
         return EINVAL;
     struct Argument { uintptr_t address; size_t length; };
@@ -506,12 +768,30 @@ int wors_spawn_program(const char *path, const char *const argv[], pid_t *pid) {
             arguments[count] = {reinterpret_cast<uintptr_t>(argv[count]), strlen(argv[count])};
         }
     }
-    auto result = wors_call(WORS_SPAWN_PROGRAM, reinterpret_cast<uintptr_t>(path), strlen(path),
-            reinterpret_cast<uintptr_t>(arguments), count);
+    intptr_t result;
+    if (source_fd < 0) {
+        result = wors_call(WORS_SPAWN_PROGRAM, reinterpret_cast<uintptr_t>(path), strlen(path),
+                reinterpret_cast<uintptr_t>(arguments), count);
+    } else {
+        struct Spec { uintptr_t path; size_t path_length; uintptr_t arguments; size_t count; size_t source_fd; size_t target_fd; };
+        Spec spec = {reinterpret_cast<uintptr_t>(path), strlen(path), reinterpret_cast<uintptr_t>(arguments), count,
+            static_cast<size_t>(source_fd), static_cast<size_t>(target_fd)};
+        result = wors_call(WORS_SPAWN_WITH_FD, reinterpret_cast<uintptr_t>(&spec), 0, 0, 0);
+    }
     if (result < 0)
         return -result;
     *pid = result;
     return 0;
+}
+
+int wors_spawn_program(const char *path, const char *const argv[], pid_t *pid) {
+    return spawn_program(path, argv, -1, -1, pid);
+}
+
+int wors_spawn_program_with_fd(const char *path, const char *const argv[], int source_fd, int target_fd, pid_t *pid) {
+    if (source_fd < 0 || target_fd < 0)
+        return EINVAL;
+    return spawn_program(path, argv, source_fd, target_fd, pid);
 }
 
 int wors_wait_program(pid_t pid, int *status) {
@@ -520,8 +800,25 @@ int wors_wait_program(pid_t pid, int *status) {
     intptr_t result;
     do {
         result = wors_call(WORS_WAIT_PROGRAM, pid, reinterpret_cast<uintptr_t>(status), 0, 0);
-        if (result == -EAGAIN)
-            wors_call(WORS_YIELD, 0, 0, 0, 0);
-    } while (result == -EAGAIN);
+    } while (result == -EINPROGRESS);
     return result < 0 ? -result : 0;
+}
+
+int wors_detach_program(pid_t pid) {
+    auto result = wors_call(WORS_DETACH_PROGRAM, pid, 0, 0, 0);
+    return result < 0 ? -result : 0;
+}
+
+int wors_terminate_program(pid_t pid) {
+    auto result = wors_call(WORS_TERMINATE_PROGRAM, pid, 0, 0, 0);
+    return result < 0 ? -result : 0;
+}
+
+int wors_shared_memory_create(size_t size) {
+    auto result = wors_call(WORS_CREATE_SHARED_MEMORY, size, 0, 0, 0);
+    if (result < 0) {
+        errno = -result;
+        return -1;
+    }
+    return result;
 }
