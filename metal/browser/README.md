@@ -21,12 +21,23 @@ and headers.
 
 ```sh
 patch -d /path/to/wpewebkit-2.54.0 -p1 < metal/browser/wpe-2.54-wors.patch
+mkdir -p .cache/wpe-wors-tools
+cc -std=gnu99 -O2 /path/to/wpewebkit-2.54.0/Source/ThirdParty/unifdef/unifdef.c \
+  -o .cache/wpe-wors-tools/unifdef
 cmake -S /path/to/wpewebkit-2.54.0 -B .cache/wpe-wors -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DPORT=WPE -DUSE_HEADER_MAPS=OFF \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/metal/browser/cxx/clang-toolchain.cmake" \
   -DWORS_SYSROOT=/path/to/wors-sysroot \
+  -DENABLE_JIT=OFF -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_WPE_LEGACY_API=OFF -DENABLE_WPE_PLATFORM_DRM=OFF \
-  -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DUSE_GBM=OFF -DUSE_LIBDRM=OFF
+  -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DENABLE_INTROSPECTION=OFF -DENABLE_DOCUMENTATION=OFF \
+  -DENABLE_JOURNALD_LOG=OFF -DENABLE_VIDEO=OFF -DENABLE_WEB_AUDIO=OFF -DENABLE_MEDIA_STREAM=OFF \
+  -DENABLE_WEB_CODECS=OFF -DUSE_GSTREAMER=OFF -DENABLE_SPELLCHECK=OFF -DENABLE_XSLT=OFF \
+  -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_GAMEPAD=OFF -DENABLE_WEBGL=OFF -DENABLE_WEBDRIVER=OFF \
+  -DUSE_ATK=OFF -DUSE_AVIF=OFF -DUSE_LCMS=OFF -DUSE_JPEGXL=OFF -DUSE_WOFF2=OFF \
+  -DUSE_LIBHYPHEN=OFF -DUSE_LIBBACKTRACE=OFF -DUSE_SYSPROF_CAPTURE=OFF -DUSE_SYSTEM_UNIFDEF=ON \
+  -DUNIFDEF_EXECUTABLE="$PWD/.cache/wpe-wors-tools/unifdef" -DUSE_GBM=OFF -DUSE_LIBDRM=OFF
+cmake --build .cache/wpe-wors --target WebKit --parallel 4
 ```
 
 The CMake toolchain selects freestanding x86-64 and restricts target dependency
@@ -34,9 +45,11 @@ lookups to the WOrS sysroot. The WPE engine test currently runs on Linux. The
 standalone guest runs the framebuffer adapter compiled against the WOrS ABI.
 The cross-configure recognizes WOrS and finds the native GLib, HarfBuzz,
 ICU, JPEG, Epoxy, LibGcrypt, libsoup, LibTASN1, libxkbcommon, libxml2,
-PNG, SQLite and WebP packages in the target sysroot. The initial native
+PNG, SQLite, WebP, Fontconfig and Expat packages in the target sysroot. The initial native
 build uses the low-level JavaScript interpreter and disables the optional
 sampling profiler and JIT while native machine-context support is developed.
+The full WPE configuration succeeds with these options. WebKit is built as
+a static library for WOrS, with headless WPEPlatform support enabled.
 
 ## Build the WOrS mlibc sysroot
 
@@ -149,4 +162,36 @@ bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-crypto.img .
     --user-program .cache/metal/crypto/crypto-smoke.elf
 python3 metal/test-boot.py .cache/metal/wors-crypto.img .cache/metal/crypto-smoke \
     --packaged-assets --cpu max --program-marker WORS_CRYPTO_SMOKE_PASSED
+```
+
+## Build the remaining WPE dependencies
+
+The next SDK adds the image codecs, EGL headers and Epoxy, XML and database
+libraries, HTTP/2 and libsoup, keyboard handling, and Fontconfig. It combines
+the text and cryptography sysroots with the current mlibc headers and libraries.
+The initial libsoup build uses its GLib TLS interface; a native TLS backend
+is still needed for HTTPS.
+
+```sh
+bash metal/browser/deps/fetch.sh .cache/metal/wpe-archives
+bash metal/browser/deps/build.sh .cache/metal/wpe-archives \
+    .cache/metal/text/sysroot .cache/metal/crypto/sysroot .cache/metal/mlibc/sysroot .cache/metal/wpe-deps
+```
+
+## Boot JavaScriptCore directly
+
+The JavaScriptCore fixture statically links WebKit 2.54.0 and the native
+runtime. WOrS provides the thread suspension and saved-register API used by
+WebKit's garbage collector. The fixture evaluates JavaScript and ICU-backed
+collation in the guest.
+
+```sh
+curl -fL https://wpewebkit.org/releases/wpewebkit-2.54.0.tar.xz \
+    -o .cache/metal/wpewebkit-2.54.0.tar.xz
+bash metal/browser/jsc/build.sh .cache/metal/wpewebkit-2.54.0.tar.xz \
+    .cache/metal/wpe-deps/sysroot .cache/metal/jsc
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-jsc.img . \
+    --user-program .cache/metal/jsc/jsc-smoke.elf
+python3 metal/test-boot.py .cache/metal/wors-jsc.img .cache/metal/jsc-smoke \
+    --packaged-assets --cpu max --program-marker WORS_JSC_SMOKE_PASSED
 ```

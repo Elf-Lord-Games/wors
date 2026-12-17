@@ -77,3 +77,152 @@ diff --git a/Source/JavaScriptCore/heap/BlockDirectory.cpp b/Source/JavaScriptCo
 -#if OS(UNIX) && !PLATFORM(PLAYSTATION) && !OS(QNX) && !OS(HAIKU)
 +#if OS(UNIX) && !PLATFORM(PLAYSTATION) && !OS(QNX) && !OS(HAIKU) && !OS(WORS)
      size_t pageSize = WTF::pageSize();
+diff --git a/Source/WTF/wtf/PlatformRegisters.h b/Source/WTF/wtf/PlatformRegisters.h
+--- a/Source/WTF/wtf/PlatformRegisters.h
++++ b/Source/WTF/wtf/PlatformRegisters.h
+@@ -29,7 +29,9 @@
+ #include <wtf/Platform.h>
+ #include <wtf/StdLibExtras.h>
+
+-#if OS(DARWIN)
++#if OS(WORS)
++#include <wors/thread.h>
++#elif OS(DARWIN)
+ #include <mach/exception_types.h>
+ #include <mach/thread_act.h>
+ #include <signal.h>
+@@ -72,6 +74,10 @@
+
+ using PlatformRegisters = CONTEXT;
+
++#elif OS(WORS)
++
++using PlatformRegisters = wors_thread_registers;
++
+ #elif HAVE(MACHINE_CONTEXT)
+
+ struct PlatformRegisters {
+diff --git a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
+--- a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
++++ b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
+@@ -85,7 +85,7 @@
+
+ Thread::~Thread() = default;
+
+-#if !OS(DARWIN)
++#if !OS(DARWIN) && !OS(WORS)
+ class Semaphore final {
+     WTF_MAKE_NONCOPYABLE(Semaphore);
+     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Semaphore);
+@@ -192,7 +192,7 @@
+     }
+     g_wtfConfig.isThreadSuspendResumeSignalConfigured = true;
+
+-#if !OS(DARWIN)
++#if !OS(DARWIN) && !OS(WORS)
+     globalSemaphoreForSuspendResume.construct(0);
+
+     // Signal handlers are process global configuration.
+@@ -233,7 +233,7 @@
+
+ void Thread::initializeCurrentThreadEvenIfNonWTFCreated()
+ {
+-#if !OS(DARWIN)
++#if !OS(DARWIN) && !OS(WORS)
+     RELEASE_ASSERT(g_wtfConfig.isThreadSuspendResumeSignalConfigured);
+     sigset_t mask;
+     sigemptyset(&mask);
+@@ -486,6 +486,13 @@
+     if (result != KERN_SUCCESS)
+         return makeUnexpected(result);
+     return { };
++#elif OS(WORS)
++    if (!m_suspendCount) {
++        if (int result = wors_thread_suspend(m_handle))
++            return makeUnexpected(result);
++    }
++    ++m_suspendCount;
++    return { };
+ #else
+     if (!m_suspendCount) {
+         targetThread.store(this);
+@@ -512,6 +519,10 @@
+ {
+ #if OS(DARWIN)
+     thread_resume(m_platformThread);
++#elif OS(WORS)
++    RELEASE_ASSERT(m_suspendCount);
++    if (!--m_suspendCount)
++        RELEASE_ASSERT(!wors_thread_resume(m_handle));
+ #else
+     if (m_suspendCount == 1) {
+         // When allowing sigThreadSuspendResume interrupt in the signal handler by sigsuspend and SigThreadSuspendResume is actually issued,
+@@ -575,6 +586,10 @@
+         CRASH_WITH_INFO(result, KERN_SUCCESS);
+     }
+     return metadata.userCount * sizeof(uintptr_t);
++#elif OS(WORS)
++    RELEASE_ASSERT(m_suspendCount);
++    RELEASE_ASSERT(!wors_thread_get_registers(m_handle, &registers));
++    return sizeof(PlatformRegisters);
+ #else
+     ASSERT_WITH_MESSAGE(m_suspendCount, "We can get registers only if the thread is suspended.");
+     ASSERT(m_platformRegisters);
+diff --git a/Source/cmake/OptionsWPE.cmake b/Source/cmake/OptionsWPE.cmake
+--- a/Source/cmake/OptionsWPE.cmake
++++ b/Source/cmake/OptionsWPE.cmake
+@@ -203,6 +203,9 @@
+ set(WTF_LIBRARY_TYPE OBJECT)
+ set(JavaScriptCore_LIBRARY_TYPE OBJECT)
+ set(WebCore_LIBRARY_TYPE OBJECT)
++if (WTF_OS_WORS)
++    set(WebKit_LIBRARY_TYPE STATIC)
++endif ()
+
+ # These are shared variables, but we special case their definition so that we can use the
+ # CMAKE_INSTALL_* variables that are populated by the GNUInstallDirs macro.
+diff --git a/Source/WebKit/PlatformWPE.cmake b/Source/WebKit/PlatformWPE.cmake
+--- a/Source/WebKit/PlatformWPE.cmake
++++ b/Source/WebKit/PlatformWPE.cmake
+@@ -599,15 +599,17 @@
+
+ install(FILES "${CMAKE_BINARY_DIR}/share/inspector.gresource" DESTINATION "${CMAKE_INSTALL_FULL_DATADIR}/wpe-webkit-${WPE_API_VERSION}")
+
+-add_library(WPEInjectedBundle MODULE "${WEBKIT_DIR}/WebProcess/InjectedBundle/API/glib/WebKitInjectedBundleMain.cpp")
+-WEBKIT_ADD_PREFIX_HEADER(WPEInjectedBundle WebKitPrefix.h PREFIX_LANGUAGES CXX)
+-target_link_libraries(WPEInjectedBundle WebKit)
+-
+-target_include_directories(WPEInjectedBundle PRIVATE $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
+-
+-target_include_directories(WPEInjectedBundle SYSTEM PRIVATE
+-    ${WebKit_SYSTEM_INCLUDE_DIRECTORIES}
+-)
++if (NOT WTF_OS_WORS)
++    add_library(WPEInjectedBundle MODULE "${WEBKIT_DIR}/WebProcess/InjectedBundle/API/glib/WebKitInjectedBundleMain.cpp")
++    WEBKIT_ADD_PREFIX_HEADER(WPEInjectedBundle WebKitPrefix.h PREFIX_LANGUAGES CXX)
++    target_link_libraries(WPEInjectedBundle WebKit)
++
++    target_include_directories(WPEInjectedBundle PRIVATE $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
++
++    target_include_directories(WPEInjectedBundle SYSTEM PRIVATE
++        ${WebKit_SYSTEM_INCLUDE_DIRECTORIES}
++    )
++endif ()
+
+ if (ENABLE_WPE_QT_API)
+     list(APPEND WPE_QT_API_INSTALLED_HEADERS
+@@ -671,9 +673,11 @@
+         ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/qt6/qml/org/wpewebkit/qtwpe)
+ endif ()
+
+-install(TARGETS WPEInjectedBundle
+-        DESTINATION "${LIB_INSTALL_DIR}/wpe-webkit-${WPE_API_VERSION}/injected-bundle"
+-)
++if (TARGET WPEInjectedBundle)
++    install(TARGETS WPEInjectedBundle
++            DESTINATION "${LIB_INSTALL_DIR}/wpe-webkit-${WPE_API_VERSION}/injected-bundle"
++    )
++endif ()
+
+ if (ENABLE_2022_GLIB_API)
+     install(FILES "${CMAKE_BINARY_DIR}/wpe-webkit-${WPE_API_VERSION}.pc"
