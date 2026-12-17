@@ -11,6 +11,13 @@ pub const Frames = struct {
     free: Pages = .empty,
     next_word: usize = first_page / 64,
 
+    pub fn countPages(self: *const Frames, free_only: bool) usize {
+        const bitmap = if (free_only) &self.free else &self.managed;
+        var pages: usize = 0;
+        for (&bitmap.masks) |word| pages += @popCount(word);
+        return pages;
+    }
+
     /// Until the kernel owns its page tables, only use conventional pages
     /// within the low identity-mapped address space of the QEMU target.
     pub fn addMap(self: *Frames, map: uefi.tables.MemoryMapSlice) void {

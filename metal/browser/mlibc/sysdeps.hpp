@@ -7,7 +7,7 @@ namespace mlibc {
 struct WorsSysdepTags :
     Access, AnonAllocate, AnonFree, ClockGet, Clone, Close, Dup, Dup2, Exit, Fcntl, FutexWait, FutexWake,
     GetCurrentStackInfo, GetEntropy, GetPid, GetTid, Isatty, LibcLog, LibcPanic, Open, Openat, Pipe, Poll, PosixMadvise, Ppoll, Pread,
-    PrepareStack, Read, Seek, Stat, TcbSet, ThreadExit, VmMap, VmProtect,
+    PrepareStack, Read, Seek, Stat, Sysconf, TcbSet, ThreadExit, VmMap, VmProtect,
     VmUnmap, Write {};
 
 template<typename Tag>

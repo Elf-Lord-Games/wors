@@ -51,10 +51,14 @@ static int verify_file(void) {
 static int verify_mappings(void) {
     const size_t page = 4096;
     const size_t initial = wors_resident_memory();
+    const long total = sysconf(_SC_PHYS_PAGES);
+    const long available = sysconf(_SC_AVPHYS_PAGES);
+    if (total <= 0 || available < 3 || available > total || sysconf(_SC_NPROCESSORS_ONLN) != 1)
+        return 9;
     char *area = mmap(NULL, 3 * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (area == MAP_FAILED || wors_resident_memory() != initial
         || mprotect(area, 3 * page, PROT_READ | PROT_WRITE)
-        || wors_resident_memory() != initial + 3 * page)
+        || wors_resident_memory() != initial + 3 * page || sysconf(_SC_AVPHYS_PAGES) != available - 3)
         return 1;
     if (area[0] || area[page] || area[2 * page])
         return 2;
@@ -75,7 +79,8 @@ static int verify_mappings(void) {
     char *replacement = mmap(area + page, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (replacement != area + page || replacement[0] || area[0] != 'a' || area[2 * page] != 'c')
         return 6;
-    return munmap(area, 3 * page) || wors_resident_memory() != initial ? 7 : 0;
+    return munmap(area, 3 * page) || wors_resident_memory() != initial ||
+        sysconf(_SC_AVPHYS_PAGES) != available ? 7 : 0;
 }
 
 struct thread_test {

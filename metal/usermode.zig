@@ -41,6 +41,7 @@ var file_buffer: [8192]u8 = undefined;
 var display: Display = undefined;
 var scanline: [4096]u8 = undefined;
 var active_heap: *user_heap.Heap = undefined;
+var active_frames: ?*memory.Frames = null;
 var active_mappings: user_map.Mappings = undefined;
 var active_endpoint: ?ipc.Endpoint = null;
 var active_thread_pointer: usize = 0;
@@ -740,6 +741,7 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             return 0;
         },
         38, 39, 40 => return controlThread(number, address, length, destination),
+        41 => return if (active_frames) |frames| @intCast(frames.countPages(address != 0)) else -38,
         else => return -38, // ENOSYS
     }
 }
@@ -972,12 +974,14 @@ fn flushActive() void {
 }
 
 const AddressSpace = struct {
+    frames: *memory.Frames,
     pages: []align(page_size) u8,
     mappings: *[table_count * entries_per_table]u64,
     heap: user_heap.Heap,
     virtual: user_map.Mappings,
 
-    fn init(allocator: std.mem.Allocator) !AddressSpace {
+    fn init(frames: *memory.Frames) !AddressSpace {
+        const allocator = frames.allocator();
         const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (2 + table_count + stack_pages) * page_size);
         @memset(pages, 0);
         const tables: *[2 + table_count][entries_per_table]u64 = @ptrCast(pages.ptr);
@@ -989,6 +993,7 @@ const AddressSpace = struct {
             entry.* = @intFromPtr(stack.ptr + index * page_size) | user_writable | cpu.no_execute;
         }
         return .{
+            .frames = frames,
             .pages = pages,
             .mappings = mappings,
             .heap = .{
@@ -1021,6 +1026,7 @@ const AddressSpace = struct {
         root[1] = @intFromPtr(self.pages.ptr) | user_writable;
         flush(cr3);
         active_heap = &self.heap;
+        active_frames = self.frames;
         active_mappings = self.virtual;
         active_pages = self.mappings;
         mounted = storage;
@@ -1038,6 +1044,7 @@ const Activation = struct {
     fn restore(self: Activation) void {
         self.gates.restore();
         active_pages = null;
+        active_frames = null;
         mounted = null;
         self.root[1] = 0;
         flush(self.cr3);
@@ -1063,7 +1070,7 @@ pub const Program = struct {
             .file = storage.volume.fileReader(storage.disk, file),
             .buffer = buffer,
         };
-        var space = try AddressSpace.init(allocator);
+        var space = try AddressSpace.init(frames);
         errdefer space.deinit();
         const entry = try elf.loadFrom(allocator, &file_reader, code_address, space.mappings[0..image_pages]);
         const pipes = try allocator.create(Pipes);
@@ -1132,7 +1139,7 @@ pub const Program = struct {
 pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool, screen: Display) !void {
     try cpu.enableNoExecute();
     const allocator = frames.allocator();
-    var space = try AddressSpace.init(allocator);
+    var space = try AddressSpace.init(frames);
     defer space.deinit();
     const code = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), page_size);
     defer allocator.free(code);

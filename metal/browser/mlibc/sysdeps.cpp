@@ -110,6 +110,20 @@ int Sysdeps<GetCurrentStackInfo>::operator()(void **base, size_t *size) {
     return 0;
 }
 
+int Sysdeps<Sysconf>::operator()(int number, long *value) {
+    if (number == _SC_NPROCESSORS_CONF || number == _SC_NPROCESSORS_ONLN) {
+        *value = 1;
+        return 0;
+    }
+    if (number != _SC_PHYS_PAGES && number != _SC_AVPHYS_PAGES)
+        return EINVAL;
+    auto result = wors_call(WORS_MEMORY_PAGES, number == _SC_AVPHYS_PAGES, 0, 0, 0);
+    if (result < 0)
+        return -result;
+    *value = result;
+    return 0;
+}
+
 void Sysdeps<ThreadExit>::operator()() {
     wors_call(WORS_EXIT_THREAD, 0, 0, 0, 0);
     __builtin_trap();
