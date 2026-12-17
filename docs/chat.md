@@ -67,7 +67,7 @@ Sign-in fits WOrS well, though: it's real OAuth. matrix.org lets a web app regis
 | **Encrypted** | Always | Always | Usually; some rooms aren't | **Never** |
 | **The server sees** | Who receives, when, size, IP addresses | The same | Who talks to whom, when, IP addresses | Everything, text included |
 | **Strangers see** | On many relays: who receives, and when | Nothing | Usually nothing | Nothing |
-| **If your keys are stolen** | Old messages can be read, if someone kept them | The same | Better protected | There are no keys |
+| **If your keys are stolen** | Old messages can be read, if someone kept them. [Signal-style encryption](#9-signal-style-encryption) would stop that | The same | Better protected | There are no keys |
 | **While you're offline** | Held, but nobody promises how long | Held for 30 days | Held by your server | Held by the phone company for a while |
 | **Sender is who they say** | Yes, by key | Yes, by key | Yes, once verified | No, numbers can be faked |
 | **Says it was delivered** | No | No | When they've read it, if they share that | Sometimes |
@@ -199,6 +199,93 @@ Owners prove themselves by signing each request with their key, using Nostr's [H
 
 After that come the WOrS relay, if someone wants to run one, then Matrix, then text messages.
 
+## 9. Signal-style encryption
+
+**Status: a proposal, waiting for the owner.** Nothing here is built.
+
+**The question:** can Chat use the Signal protocol? Yes, its kind of encryption. That doesn't mean messaging people on the Signal app: Signal is a closed network, and Chat can't reach it.
+
+**The recommendation: not yet.** The library that fits best is young and nobody independent has checked it. What it protects is also narrower than it sounds. If you want it sooner, it should be a choice for each conversation, marked experimental, with today's encryption staying the default.
+
+### What it would protect
+
+Today one long-lived key opens every message you've ever been sent. With Signal's Double Ratchet, the keys change as you talk and the old ones are deleted.
+
+| What happens | Today | With a ratchet |
+| --- | --- | --- |
+| Someone recorded your encrypted messages, and later gets your key (from a key backup, say) | They can read everything sent to you | Old messages stay locked |
+| Someone gets into your WOrS, or an app you installed is hostile | They can read `~/Chat` | **The same** |
+| Someone has your key and pretends to be you | They can | **The same** |
+| Strangers on a public relay | See that your key is receiving messages | See messages, but not who they're for |
+
+The second row is the big one. Chat keeps conversations as readable files, because that's how WOrS works, so the ratchet only protects copies held by *other* people. Deleting messages after a while would help there, with or without a ratchet.
+
+### The options
+
+| | Licence | Independent audit | Size | Verdict |
+| --- | --- | --- | --- | --- |
+| [**nostr-double-ratchet**](https://github.com/irislib/nostr-double-ratchet) 0.0.191 | MIT | **None found** | About 140 KB | **Best fit.** Uses the relays and keys we have |
+| [**vodozemac**](https://github.com/matrix-org/vodozemac), Matrix's ratchet | Apache-2.0 | [Yes, in 2022](https://leastauthority.com/blog/audit-of-matrix-vodozemac/), for the Rust code | 400 to 450 KB of WebAssembly | Best checked, but we'd design how it travels over Nostr, and only WOrS would understand it |
+| [**Marmot**](https://github.com/marmot-protocol/marmot), group encryption (MLS) over Nostr | MIT | [Yes, in March 2026](https://leastauthority.com/blog/audit-of-white-noise-marmot-development-kit-mdk/), for the Rust version only | Not measured | Look again for groups. The [JavaScript version](https://github.com/marmot-protocol/marmot-ts) calls itself alpha and unaudited |
+| [**libsignal**](https://www.npmjs.com/package/@signalapp/libsignal-client), Signal's own | AGPL-3.0 | Not checked | Not measured | Its licence doesn't fit WOrS, which is MIT |
+
+Two warnings about audits. The one for Marmot found several critical bugs, including ways to pretend to be someone else. Those were fixed or judged harmless, but an unaudited library may well have some too. And vodozemac's browser packages are made by other people, outside its audit.
+
+**What nostr-double-ratchet really is.** Its ratchet follows Signal's, with encrypted headers. Its **handshake doesn't**: it isn't X3DH or PQXDH. You publish an invite, and the other person combines one key from it with a new one of their own. Two things follow:
+
+- With a public invite, whoever gets your saved invite key and your main key can read the first messages of a conversation, up to your first reply. We tested this. Single-use invites avoid it, once the key is deleted.
+- It doesn't protect against future quantum computers. Nor does vodozemac's handshake. Signal's newer one does.
+
+**Who else could read it:** the Iris apps, and WOrS. Nostr has no agreed standard for this, only [an open proposal](https://github.com/nostr-protocol/nips/pull/1813). Today's encryption (NIP-17) is a standard that many Nostr apps read. The library has had breaking changes, and warns of more.
+
+### How it would work
+
+**Starting.** People still meet the way they do now. Once both have accepted, either can press **Protect old messages**. Chat sends a single-use invite inside an ordinary encrypted message, so nothing new is published, and the other person's WOrS accepts it and answers straight away, because whoever accepts has to speak first. Until then, the conversation stays as it was and says so. Using Iris's public invites could come later.
+
+**Showing it.** The line under the name always says which encryption is in use:
+
+- `Nostr, encrypted.`
+- `Nostr, encrypted. Old messages stay locked if your key is stolen.`
+
+**No silent step back.** Once a conversation has changed over, it's recorded, and Chat never sends with the old encryption there. If a message can't go, it waits and says why. One that *arrives* the old way is shown with a warning on it. Going back takes a button and a yes.
+
+**Comparing codes** still works, and still proves the same thing: whose key it is.
+
+### What has to be saved, and when
+
+A ratchet has state that changes with every message, so a crash at the wrong moment matters. We tested the library without any relays:
+
+| What we tried | What happened |
+| --- | --- |
+| Messages out of order, or twice | Fine |
+| A crash after sending but before saving, then a different message | **The second message vanished.** No error on either side |
+| Restoring an old copy of the state | **Messages vanished in both directions.** No error on either side |
+
+So the rules are:
+
+1. **Sending:** write the new state and the finished encrypted message to one file, together. Then send. A retry sends those same bytes, and never encrypts again.
+2. **Receiving:** write the new state and the decrypted message to one file, together. Then add it to the day's log, skipping it if it's already there. Only then does it count as received.
+3. **Two tabs:** only the one holding the lock touches this state, as now. The window and `chat` only write to the outbox.
+4. **Backups leave the state out.** An old copy is worse than none.
+5. **When the state is gone** (a restored backup, cleared site data), Chat can't just carry on, and the other person gets no error. The restored WOrS sends a new invite. The other side shows "Ada's WOrS started over", and asks before using it, because a thief with Ada's key could send the same thing. Messages sent in between are lost, and Chat says so.
+6. **Where files are only in memory**, as on a live USB without storage, the choice isn't offered (`507 Insufficient Storage`).
+
+The state would live in `~/.config/chat/ratchet/`. Other apps can read that too.
+
+### What it changes elsewhere
+
+- **Size:** about 140 KB, in a file of its own that's downloaded only by people who use it. Nearly half is a second copy of maths code that Chat already has, so it could shrink.
+- **The interface:** small. Encryption already belongs to a conversation, not a backend. `describe()` would name the kind, and a backend needs a way to save its state and a message together.
+- **The WOrS relay:** it still works, because it stores messages without looking inside. But ratchet messages don't name who they're for, so the sender has to say which mailbox. The relay knows that already. It would carry two kinds of encryption, not one.
+- **Public relays:** ratchet messages are a different kind (1060). Whether relays accept them is **untested**, above all ones like `auth.nostr1.com` that only show you your own messages.
+
+### To decide
+
+1. **Wait (recommended).** Keep today's encryption. Look again when the library has been audited, or when Chat gets groups. Deleting old messages automatically would protect more people sooner.
+2. **Build it now, as an experiment.** Off by default, for each conversation, labelled as unaudited.
+
+We won't write our own cryptography either way.
+
 ## What was tested
 
 Throwaway tests on 16 December 2026, inside WOrS's own QuickJS page runtime (Edge 159):
@@ -209,3 +296,5 @@ Throwaway tests on 16 December 2026, inside WOrS's own QuickJS page runtime (Edg
 - The runtime needs one small change: passing `WebSocket` through to apps.
 
 **Not tested:** sending through a public relay (we only read), Matrix beyond its sign-in answers, Firefox, Safari, phones, the desktop app and bare metal.
+
+For [Signal-style encryption](#9-signal-style-encryption), we ran `nostr-double-ratchet` 0.0.191 in Node with made-up keys and no relays, read its ratchet and handshake code, and measured it. We haven't run it in QuickJS or tried it with Iris.
