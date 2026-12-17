@@ -12,6 +12,8 @@
 
 import { chatStore, cleanText, oneLine, problem, statusText, CHAT, OUTBOX, PEOPLE, STATUS, accountFile, stateFile, MAX_REQUESTS, MAX_REQUEST_MESSAGES } from './chat/store.js';
 
+export { default as backends } from './chat/backends.js';
+
 const browserTurn = (signal, fn) => navigator.locks.request('wors-chat', { signal }, fn).catch((e) => { if (e.name !== 'AbortError') throw e; });
 
 /**

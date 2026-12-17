@@ -465,7 +465,7 @@ const CHAT_ENTRY = 'apps/chat/index.html';
 let chat = null; // the chat service (os/chat.js), once Chat has been set up
 let chatStarting = null;
 
-/** Starts the chat service if Chat has ever been turned on. Before that none of its code runs. */
+/** Starts the chat service if Chat has ever been turned on. Before that its code isn't even downloaded. */
 function startChat() {
   if (KIOSK || NESTED || machine !== 'main') return null;
   return (chatStarting ||= (async () => {
@@ -473,17 +473,19 @@ function startChat() {
     for (const [dir, name] of [['/home/user', '.config'], ['/home/user/.config', 'chat']]) {
       if (!(await fs.list(dir)).some((e) => e.name === name)) { chatStarting = null; return; }
     }
-    const [{ createChat }, { default: backends }] = await Promise.all([import('./chat.js'), import('./chat/backends.js')]);
+    const { createChat, backends } = await import('./chat.js'); // a bundle of its own: see scripts/build.mjs
     chat = createChat({
       fs, backends, WebSocket, fetch, log: (e) => console.error('chat:', e),
       isLocked: () => locked,
       isWatching: (person) => !document.hidden && !locked && [...wins.values()].some((w) => w.proc.entry === CHAT_ENTRY && w.el.classList.contains('wors-focused') && w.titleText.textContent === `Chat: ${person.name}`),
       notify: ({ title, body, person }) => toast(body, 'wors-toast-chat', title, { notification: { title, icon: '💬' }, icon: '💬', actions: locked ? [] : [{ label: 'Open', action: () => openChat(person) }] }),
     });
-    addEventListener('online', () => chat.wake());
     await chat.start();
   })().catch((e) => { chatStarting = null; console.error('chat:', e); }));
 }
+
+// Offline when the service was needed? Its code may not have downloaded, so this tries again.
+addEventListener('online', () => { if (chat) chat.wake(); else startChat(); });
 
 /** Brings up a conversation, in the Chat window that's already open if there is one. */
 async function openChat(person) {

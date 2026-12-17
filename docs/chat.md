@@ -208,6 +208,7 @@ Next come the WOrS relay, if someone wants to run one, then Matrix, then text me
 - **Chat doesn't send a copy to yourself**, though Nostr suggests it. Copies are for having one identity on several devices, which isn't supported yet, and each would show strangers when you send.
 - **Sending uses separate connections from reading.** On a shared one, a relay could tell that whoever reads your mailbox also wrote the message. It still sees the same IP address for both.
 - **Messages carry milliseconds.** Nostr's dates are whole seconds, so a quick answer could appear above its question.
+- **Chat's code is a download of its own.** Its cryptography nearly doubled the desktop's script, for everyone. Now the desktop only checks whether Chat is set up, and fetches the rest (170 KB) if it is. A test keeps it that way.
 - **Ignoring isn't blocking.** Ignoring deletes the request, and they can ask again. Blocking is for good.
 - **A message can be up to 10,000 bytes**, because it's encrypted twice and relays usually stop at 64 KB.
 - **Group messages from other Nostr apps are refused**, with a `415` in the status bar, rather than shown as if only you could read them.

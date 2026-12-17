@@ -1,6 +1,8 @@
 // Two people, each with a WOrS of their own, talking through two relays that
 // run in this test. Nothing here uses a public relay.
 import { test, expect } from '@playwright/test';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { openTerminal } from './terminal.js';
 import { startRelay } from '../chat/relay.js';
 import { nip19, generateSecretKey, getPublicKey } from '../../os/chat/vendor/nostr-tools.js';
@@ -27,10 +29,10 @@ test.beforeEach(async () => { relays = [await startRelay(), await startRelay()];
 test.afterEach(async () => { for (const r of relays) await r.stop(); });
 
 /** A WOrS of their own. `outside` collects every request and socket that leaves it. */
-async function person(browser, options = {}) {
-  const context = await browser.newContext({ storageState: { cookies: [], origins: [{ origin: ORIGIN, localStorage: [{ name: 'wors-setup-done', value: '1' }, { name: 'wors-welcomed', value: '1' }] }] }, baseURL: ORIGIN, ...options });
+async function person(browser, { origin = ORIGIN, ...options } = {}) {
+  const context = await browser.newContext({ storageState: { cookies: [], origins: [{ origin, localStorage: [{ name: 'wors-setup-done', value: '1' }, { name: 'wors-welcomed', value: '1' }] }] }, baseURL: origin, ...options });
   const page = await context.newPage();
-  const me = { context, page, outside: [], errors: [] };
+  const me = { context, page, origin, outside: [], requests: [], errors: [] };
   watch(me);
   await page.goto('/');
   await page.keyboard.press('Space');
@@ -48,7 +50,10 @@ async function anotherTab(me) {
   return page;
 }
 function watch(me) {
-  me.page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && !r.url().startsWith(`${ORIGIN}/`)) me.outside.push(r.url()); });
+  me.page.on('request', (r) => {
+    if (r.url().startsWith(`${me.origin}/`)) me.requests.push(r.url().slice(me.origin.length + 1));
+    else if (/^(https?|wss?):/.test(r.url())) me.outside.push(r.url());
+  });
   me.page.on('websocket', (s) => me.outside.push(s.url()));
   me.page.on('pageerror', (e) => me.errors.push(e.message));
   me.page.on('console', (m) => { if (m.type() === 'error' && /WOrS application failed|QuickJS job:|WOrS runtime failed|^chat:/.test(m.text())) me.errors.push(m.text()); });
@@ -115,6 +120,68 @@ test('Chat contacts nobody until it is turned on, and says first what others can
   expect(await file(ada, '.config/chat/nostr.json')).toBe('HTTP 404');
   expect(ada.errors).toEqual([]);
   await ada.context.close();
+});
+
+// The chat service and its cryptography are 170 KB that most people never need.
+const SERVICE = 'runtime/dist/os-chat.js';
+test("Chat's code is downloaded only when it's needed, and a failed download is tried again", async ({ browser }) => {
+  const ada = await person(browser);
+  // Terminal has a chat command, and looking at it is no reason to download anything.
+  const terminal = await openTerminal(ada.page);
+  const input = terminal.getByRole('textbox', { name: 'Command', exact: true });
+  await input.fill('chat'); await input.press('Enter');
+  await expect(terminal.locator('body')).toContainText('Chat is off. Open Chat to turn it on.');
+  await ada.page.waitForTimeout(1500);
+  expect(ada.requests).toContain('runtime/dist/index-0.js');
+  expect(ada.requests.filter((u) => /^(apps|os)\/chat|^runtime\/dist\/.*chat/.test(u))).toEqual([]);
+
+  // Opening Chat loads its window. The service waits for a yes.
+  await openChat(ada);
+  await expect(ada.chat.locator('#turnOn')).toBeVisible();
+  expect(ada.requests).toContain('runtime/dist/apps-chat-0.js');
+  expect(ada.requests).not.toContain(SERVICE);
+
+  // The download fails. When the connection comes back, Chat starts without a reload.
+  await ada.context.route(`**/${SERVICE}`, (route) => route.abort());
+  await onlyTestRelays(ada.chat);
+  await ada.chat.getByLabel('Other relays').fill(relays.map((r) => r.url).join('\n'));
+  await ada.chat.getByRole('button', { name: 'Turn on Chat…' }).click();
+  await ada.chat.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect.poll(() => ada.errors.filter((e) => e.startsWith('chat:')).length).toBeGreaterThan(0);
+  expect(relays.flatMap((r) => r.log)).toEqual([]);
+  await ada.context.unroute(`**/${SERVICE}`);
+  await ada.page.evaluate(() => dispatchEvent(new Event('online')));
+  await expect(ada.chat.locator('#pill')).toHaveText('Nostr: 2 of 2 relays', { timeout: 20000 });
+  await ada.context.close();
+});
+
+test('Chat still starts when the server WOrS came from is gone', async ({ browser }) => {
+  // A web server that can be stopped, with GitHub Pages' cache header. The relays stay up.
+  const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' };
+  const server = createServer(async (req, res) => {
+    const name = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/\/$/, '/index.html');
+    try {
+      const body = await readFile(new URL(`../..${name}`, import.meta.url));
+      res.writeHead(200, { 'Content-Type': types[name.split('.').pop()] || 'application/octet-stream', 'Cache-Control': 'max-age=600' }).end(body);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const stop = () => new Promise((done) => { server.close(done); server.closeAllConnections(); });
+  try {
+    const ada = await person(browser, { origin });
+    await turnOn(ada);
+    await stop();
+    expect(await fetch(origin).then(() => true, () => false)).toBe(false);
+    await ada.page.close();
+    const before = relays[0].log.filter((l) => l.type === 'REQ').length;
+    ada.page = await anotherTab(ada); watch(ada);
+    await expect.poll(() => relays[0].log.filter((l) => l.type === 'REQ').length, { timeout: 20000 }).toBeGreaterThan(before);
+    await openChat(ada);
+    await expect(ada.chat.locator('#pill')).toHaveText('Nostr: 2 of 2 relays');
+    expect(ada.errors).toEqual([]);
+    await ada.context.close();
+  } finally { await stop(); }
 });
 
 test('two people talk: request, accept, both ways, closed windows, blocking', async ({ browser }) => {
@@ -239,7 +306,7 @@ test('a message sent while WOrS is closed, a relay that is down, and a backup', 
   const other = await person(browser);
   await openChat(other);
   await expect(other.chat.locator('#turnOn')).toBeVisible();
-  await other.chat.locator('#pick').setInputFiles({ name: 'chat-backup.json', mimeType: 'application/json', buffer: await (await import('node:fs/promises')).readFile(backup) });
+  await other.chat.locator('#pick').setInputFiles({ name: 'chat-backup.json', mimeType: 'application/json', buffer: await readFile(backup) });
   await expect(other.chat.locator('h1')).toHaveText('Restore from a backup');
   await ada.context.close();
   await other.chat.getByRole('button', { name: 'Turn on Chat…' }).click();
