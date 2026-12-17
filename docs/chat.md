@@ -67,7 +67,7 @@ Sign-in fits WOrS well, though: it's real OAuth. matrix.org lets a web app regis
 | **Encrypted** | Always | Always | Usually; some rooms aren't | **Never** |
 | **The server sees** | Who receives, when, size, IP addresses | The same | Who talks to whom, when, IP addresses | Everything, text included |
 | **Strangers see** | On many relays: who receives, and when | Nothing | Usually nothing | Nothing |
-| **If your keys are stolen** | Old messages can be read, if someone kept them | The same | Better protected | There are no keys |
+| **If your keys are stolen** | Old messages can be read, if someone kept them. [Signal-style encryption](#9-signal-style-encryption) would stop that | The same | Better protected | There are no keys |
 | **While you're offline** | Held, but nobody promises how long | Held for 30 days | Held by your server | Held by the phone company for a while |
 | **Sender is who they say** | Yes, by key | Yes, by key | Yes, once verified | No, numbers can be faked |
 | **Says it was delivered** | No | No | When they've read it, if they share that | Sometimes |
@@ -82,10 +82,10 @@ In every case, [apps installed in WOrS can read all your files](roadmap.md#secur
 
 ## 3. The backend interface
 
-A backend is one file, `os/chat/<name>.js`. It knows nothing about windows, files or notifications.
+A backend is one object with this shape. It knows nothing about windows, files or notifications. Where it comes from is [below](#where-a-backend-comes-from).
 
 ```js
-export default {
+{
   name: 'Nostr',
   schemes: ['nostr:'],              // the addresses it handles
   retrySafe: true,                  // is sending the same message again harmless?
@@ -99,7 +99,7 @@ export default {
   measure(text) {},                 // -> { fits, parts }
   send(account, message, io) {},    // -> { state, status, ref }
   receive(account, io) {},          // runs until stopped, calling io.on(event)
-};
+}
 ```
 
 `io` gives it `fetch`, `WebSocket`, a place to keep its own state, and a signal to stop. It reports four events: a **message**, a change of **state**, a message it **refused**, and its **connection**.
@@ -112,6 +112,33 @@ Some rules come from how different these networks are:
 - **A message counts as received only once it's saved.** `io.on()` finishes after the file is written, and only then may the backend delete its copy. If it answers `false`, the message stays on the server for later.
 - **A sent message is** `waiting`, `sent`, `delivered`, `read`, `failed` or **`unknown`**, each with a status code. Backends without HTTP translate: a Nostr relay's `rate-limited:` becomes `429`.
 - **Only the backend says whether a retry is safe.** Nostr, the WOrS relay and Matrix recognise a repeat. SMS doesn't, so an `unknown` text is never sent again unless you ask. If WOrS stops halfway through sending one, that's `unknown` too.
+
+### Where a backend comes from
+
+WOrS doesn't ship one. Turning Chat on installs it from npm, with the same installer as `npm install`, into `/node_modules`.
+
+[`os/chat/catalog.js`](../os/chat/catalog.js) lists each backend's package, one exact version, its size and its sha512. Nostr's is [`nostr-tools`](https://www.npmjs.com/package/nostr-tools), which does the encryption and the addresses. WOrS's own part, `os/chat/nostr.js`, decides which checks are made on a message. It stays in the repo, as a small download of its own.
+
+1. **You see it first.** The screen names the package, version, size, the registry and the relays. Nothing is contacted until you agree, and if any of it changes in between, the answer is `409` and you're asked again.
+2. **It's checked twice.** The download has to match the registry's sha512 and ours. The registry's alone wouldn't help if someone took over the package, because they'd publish a matching one. The package has to come from the registry you were shown.
+3. **It runs from your files.** The one file that runs is checked again each time Chat starts, so a changed copy is never used. After the install, nothing more is fetched from npm.
+4. **It's updated only if you say so.** A new version of WOrS can list a newer package and still accept the old one. Then **My address** offers the update. If the old one isn't safe to keep, WOrS stops listing it, and Chat waits for you.
+
+When it can't be used, Chat says why. Conversations stay readable, and new messages wait:
+
+| Status | Meaning |
+| --- | --- |
+| `503 Service Unavailable` | You're offline, or the registry is down |
+| `404 Not Found` | That version is gone from the registry |
+| `422 Unprocessable Content` | It isn't the copy WOrS checked. It isn't installed, or isn't run |
+| `424 Failed Dependency` | The package was removed. **Install it…** puts it back |
+| `426 Upgrade Required` | Another version is installed |
+
+**The whole package has to be one script**, because QuickJS, which runs WOrS's pages, can't import modules. `nostr-tools` ships one with everything inside, so there are no dependencies to install or pin. If a package did need some, the installer would refuse any that weren't pinned as well.
+
+**The risk:** an installed backend can do anything WOrS can. It can read your files and your chat keys, like every app. The checks prove it's the copy we tested. They don't prove that copy is safe, so someone has to read what changed before a version goes in the catalog. `node scripts/chat-backend.mjs <package>@<version> <file>` prints the entry.
+
+**A whole backend can be a package too.** If a package's script exports the shape above, it needs only a catalog entry, and nothing in `os/chat/`. `nostr.js` could move out that way later. The [Signal-style library](#9-signal-style-encryption) also ships as one script, so it could be installed the same way, with a small part of ours like `nostr.js`.
 
 ### Does it hold text messages?
 
@@ -137,9 +164,9 @@ Nostr, the WOrS relay and Matrix need only a browser, so they work in all three.
 | --- | --- |
 | **WOrS Lite** | Works while the tab is open. Servers must be secure (`wss:` or `https:`). Clearing the site's data deletes your keys, so back them up |
 | **Desktop app** | Works while the app is open. Notifications appear inside WOrS, not in Windows or macOS |
-| **Bare metal** | If files are only in memory, your keys vanish at power-off. Chat says so (`507 Insufficient Storage`) and offers Settings > Storage first |
+| **Bare metal** | If files are only in memory, your keys vanish at power-off. Chat says so (`507 Insufficient Storage`) and offers Settings > Storage first. The backend goes too, so each start needs a network, and your agreement, to install it again |
 
-When chat can't work, the window says why. Not turned on: what chat is, what others can see, and a button. Offline: `503`, with old messages readable and new ones waiting.
+When chat can't work, the window says why. Not turned on: what chat is, what others can see, and a button. Offline: `503`, with old messages readable and new ones waiting. Turning Chat on for the first time needs a network, on bare metal too. Without one it says `503`, keeps what you picked, and you can try again.
 
 ## 5. Who you are
 
@@ -147,7 +174,7 @@ When chat can't work, the window says why. Not turned on: what chat is, what oth
 
 **Adding someone takes one paste:** their address, and a first message. Their address contains their key, so a relay can't swap in someone else's. On their side, a message from a new key waits under **Wants to chat** until they accept, ignore or block. You name people yourself, because a name in a message is only a claim. **Compare codes** gives both of you the same short code to read out over the phone.
 
-**"Sign in with WOrS" isn't an account.** It's a local consent screen where everyone is `user`, so Chat can't use it to prove who you are. It does use the screen: turning chat on asks for a new `chat` scope, which names the servers it will contact.
+**"Sign in with WOrS" isn't an account.** It's a local consent screen where everyone is `user`, so Chat can't use it to prove who you are. It does use the screen: turning chat on asks for a new `chat` scope, which names the servers it will contact, and an `install` scope, which names the package.
 
 At first, one identity belongs to one WOrS. Lite and the desktop app on the same PC are two addresses.
 
@@ -208,14 +235,101 @@ Next come the WOrS relay, if someone wants to run one, then Matrix, then text me
 - **Chat doesn't send a copy to yourself**, though Nostr suggests it. Copies are for having one identity on several devices, which isn't supported yet, and each would show strangers when you send.
 - **Sending uses separate connections from reading.** On a shared one, a relay could tell that whoever reads your mailbox also wrote the message. It still sees the same IP address for both.
 - **Messages carry milliseconds.** Nostr's dates are whole seconds, so a quick answer could appear above its question.
-- **Chat's code is a download of its own.** Its cryptography nearly doubled the desktop's script, for everyone. Now the desktop only checks whether Chat is set up, and fetches the rest (170 KB) if it is. A test keeps it that way.
+- **Chat's code is a download of its own, and its cryptography isn't in WOrS at all.** Together they nearly doubled the desktop's script, for everyone. Now the desktop only checks whether Chat is set up, and fetches its part (55 KB) if it is. The cryptography comes [from npm](#where-a-backend-comes-from). Tests keep it that way.
 - **Ignoring isn't blocking.** Ignoring deletes the request, and they can ask again. Blocking is for good.
 - **A message can be up to 10,000 bytes**, because it's encrypted twice and relays usually stop at 64 KB.
 - **Group messages from other Nostr apps are refused**, with a `415` in the status bar, rather than shown as if only you could read them.
 
+## 9. Signal-style encryption
+
+**Status: a proposal, waiting for the owner.** Nothing here is built.
+
+**The question:** can Chat use the Signal protocol? Yes, its kind of encryption. That doesn't mean messaging people on the Signal app: Signal is a closed network, and Chat can't reach it.
+
+**The recommendation: not yet.** The library that fits best is young and nobody independent has checked it. What it protects is also narrower than it sounds. If you want it sooner, it should be a choice for each conversation, marked experimental, with today's encryption staying the default.
+
+### What it would protect
+
+Today one long-lived key opens every message you've ever been sent. With Signal's Double Ratchet, the keys change as you talk and the old ones are deleted.
+
+| What happens | Today | With a ratchet |
+| --- | --- | --- |
+| Someone recorded your encrypted messages, and later gets your key (from a key backup, say) | They can read everything sent to you | Old messages stay locked |
+| Someone gets into your WOrS, or an app you installed is hostile | They can read `~/Chat` | **The same** |
+| Someone has your key and pretends to be you | They can | **The same** |
+| Strangers on a public relay | See that your key is receiving messages | See messages, but not who they're for |
+
+The second row is the big one. Chat keeps conversations as readable files, because that's how WOrS works, so the ratchet only protects copies held by *other* people. Deleting messages after a while would help there, with or without a ratchet.
+
+### The options
+
+| | Licence | Independent audit | Size | Verdict |
+| --- | --- | --- | --- | --- |
+| [**nostr-double-ratchet**](https://github.com/irislib/nostr-double-ratchet) 0.0.191 | MIT | **None found** | About 140 KB | **Best fit.** Uses the relays and keys we have |
+| [**vodozemac**](https://github.com/matrix-org/vodozemac), Matrix's ratchet | Apache-2.0 | [Yes, in 2022](https://leastauthority.com/blog/audit-of-matrix-vodozemac/), for the Rust code | 400 to 450 KB of WebAssembly | Best checked, but we'd design how it travels over Nostr, and only WOrS would understand it |
+| [**Marmot**](https://github.com/marmot-protocol/marmot), group encryption (MLS) over Nostr | MIT | [Yes, in March 2026](https://leastauthority.com/blog/audit-of-white-noise-marmot-development-kit-mdk/), for the Rust version only | Not measured | Look again for groups. The [JavaScript version](https://github.com/marmot-protocol/marmot-ts) calls itself alpha and unaudited |
+| [**libsignal**](https://www.npmjs.com/package/@signalapp/libsignal-client), Signal's own | AGPL-3.0 | Not checked | Not measured | Its licence doesn't fit WOrS, which is MIT |
+
+Two warnings about audits. The one for Marmot found several critical bugs, including ways to pretend to be someone else. Those were fixed or judged harmless, but an unaudited library may well have some too. And vodozemac's browser packages are made by other people, outside its audit.
+
+**What nostr-double-ratchet really is.** Its ratchet follows Signal's, with encrypted headers. Its **handshake doesn't**: it isn't X3DH or PQXDH. You publish an invite, and the other person combines one key from it with a new one of their own. Two things follow:
+
+- With a public invite, whoever gets your saved invite key and your main key can read the first messages of a conversation, up to your first reply. We tested this. Single-use invites avoid it, once the key is deleted.
+- It doesn't protect against future quantum computers. Nor does vodozemac's handshake. Signal's newer one does.
+
+**Who else could read it:** the Iris apps, and WOrS. Nostr has no agreed standard for this, only [an open proposal](https://github.com/nostr-protocol/nips/pull/1813). Today's encryption (NIP-17) is a standard that many Nostr apps read. The library has had breaking changes, and warns of more.
+
+### How it would work
+
+**Starting.** People still meet the way they do now. Once both have accepted, either can press **Protect old messages**. Chat sends a single-use invite inside an ordinary encrypted message, so nothing new is published, and the other person's WOrS accepts it and answers straight away, because whoever accepts has to speak first. Until then, the conversation stays as it was and says so. Using Iris's public invites could come later.
+
+**Showing it.** The line under the name always says which encryption is in use:
+
+- `Nostr, encrypted.`
+- `Nostr, encrypted. Old messages stay locked if your key is stolen.`
+
+**No silent step back.** Once a conversation has changed over, it's recorded, and Chat never sends with the old encryption there. If a message can't go, it waits and says why. One that *arrives* the old way is shown with a warning on it. Going back takes a button and a yes.
+
+**Comparing codes** still works, and still proves the same thing: whose key it is.
+
+### What has to be saved, and when
+
+A ratchet has state that changes with every message, so a crash at the wrong moment matters. We tested the library without any relays:
+
+| What we tried | What happened |
+| --- | --- |
+| Messages out of order, or twice | Fine |
+| A crash after sending but before saving, then a different message | **The second message vanished.** No error on either side |
+| Restoring an old copy of the state | **Messages vanished in both directions.** No error on either side |
+
+So the rules are:
+
+1. **Sending:** write the new state and the finished encrypted message to one file, together. Then send. A retry sends those same bytes, and never encrypts again.
+2. **Receiving:** write the new state and the decrypted message to one file, together. Then add it to the day's log, skipping it if it's already there. Only then does it count as received.
+3. **Two tabs:** only the one holding the lock touches this state, as now. The window and `chat` only write to the outbox.
+4. **Backups leave the state out.** An old copy is worse than none.
+5. **When the state is gone** (a restored backup, cleared site data), Chat can't just carry on, and the other person gets no error. The restored WOrS sends a new invite. The other side shows "Ada's WOrS started over", and asks before using it, because a thief with Ada's key could send the same thing. Messages sent in between are lost, and Chat says so.
+6. **Where files are only in memory**, as on a live USB without storage, the choice isn't offered (`507 Insufficient Storage`).
+
+The state would live in `~/.config/chat/ratchet/`. Other apps can read that too.
+
+### What it changes elsewhere
+
+- **Size:** WOrS itself wouldn't grow much, because the library would be installed from npm, like `nostr-tools`. Its ready-made script is about 320 KB, partly a second copy of maths code that `nostr-tools` has too. Bundled without that copy it added about 140 KB, but WOrS would have to ship that itself.
+- **The interface:** small. Encryption already belongs to a conversation, not a backend. `describe()` would name the kind, and a backend needs a way to save its state and a message together.
+- **The WOrS relay:** it still works, because it stores messages without looking inside. But ratchet messages don't name who they're for, so the sender has to say which mailbox. The relay knows that already. It would carry two kinds of encryption, not one.
+- **Public relays:** ratchet messages are a different kind (1060). Whether relays accept them is **untested**, above all ones like `auth.nostr1.com` that only show you your own messages.
+
+### To decide
+
+1. **Wait (recommended).** Keep today's encryption. Look again when the library has been audited, or when Chat gets groups. Deleting old messages automatically would protect more people sooner.
+2. **Build it now, as an experiment.** Off by default, for each conversation, labelled as unaudited.
+
+We won't write our own cryptography either way.
+
 ## What was tested
 
-The tests run two or more WOrSes against small relays on the same computer. They cover asking and accepting, both directions, tampering, forged senders, duplicates, relays going down, blocking, and messages that arrive while WOrS is closed. Nostr's encryption is checked against all its [published test vectors](https://github.com/nostr-protocol/nips/blob/master/44.md). The browser they use can't reach the internet.
+The tests run two or more WOrSes against small relays on the same computer. They cover asking and accepting, both directions, tampering, forged senders, duplicates, relays going down, blocking, and messages that arrive while WOrS is closed. Nostr's encryption is checked against all its [published test vectors](https://github.com/nostr-protocol/nips/blob/master/44.md). They also cover installing the backend, being offline, a package that isn't the pinned one, one that was removed, and one that was changed on disk. The browser they use can't reach the internet.
 
 Before that, throwaway tests on 16 December 2026, inside WOrS's own QuickJS page runtime (Edge 159), found:
 
@@ -223,4 +337,6 @@ Before that, throwaway tests on 16 December 2026, inside WOrS's own QuickJS page
 - **Public relays can be reached from WOrS.** Of six, four let anyone read encrypted messages (`nos.lol`, `relay.primal.net`, `nostr.mom`, `offchain.pub`), `auth.nostr1.com` asked us to sign in first, and `relay.damus.io` answered `503`.
 - **A request held open across origins, and the lock, both work.**
 
-**Not tested:** sending a message through a public relay, or with another Nostr app. Nor Matrix beyond its sign-in answers, Firefox, Safari, phones, the desktop app and bare metal.
+**Not tested:** sending a message through a public relay, or with another Nostr app. Nor installing from the real npm registry: the tests fake it, and install the published package from a copy on disk. Nor Matrix beyond its sign-in answers, Firefox, Safari, phones, the desktop app and bare metal.
+
+For [Signal-style encryption](#9-signal-style-encryption), we ran `nostr-double-ratchet` 0.0.191 in Node with made-up keys and no relays, read its ratchet and handshake code, and measured it. We haven't run it in QuickJS or tried it with Iris.
