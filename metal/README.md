@@ -113,6 +113,12 @@ its saved stack pointer is in its pthread stack, and it resumes successfully.
 Call 41 reports managed and presently free physical-page counts from the
 frame allocator. mlibc exposes these through `sysconf()` for WebKit's heap
 sizing and memory-pressure handling.
+Calls 42 and 43 request a native child executable and collect its exit
+status. The scheduler loads the executable from the boot disk into a new
+address space and initializes its command-line arguments. The child fixture
+starts two programs and receives their distinct exit statuses. Auxiliary
+executables can be bundled with the repeatable `--auxiliary-program` option
+to `make-image.sh`.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

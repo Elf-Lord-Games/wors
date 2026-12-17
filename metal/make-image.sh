@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# -lt 2 || ! -f "$1" ]]; then
-    echo 'Usage: bash metal/make-image.sh BOOTX64.EFI output.img [desktop-git-checkout] [--user-program program.elf] [--worker-program worker.elf]' >&2
+    echo 'Usage: bash metal/make-image.sh BOOTX64.EFI output.img [desktop-git-checkout] [--user-program program.elf] [--worker-program worker.elf] [--auxiliary-program child.elf]' >&2
     exit 2
 fi
 boot=$1
@@ -11,6 +11,7 @@ shift 2
 checkout=''
 program=''
 worker=''
+auxiliary=()
 if [[ $# -gt 0 && "$1" != --* ]]; then
     checkout=$1
     shift
@@ -23,6 +24,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --user-program) program=$2 ;;
         --worker-program) worker=$2 ;;
+        --auxiliary-program) auxiliary+=("$2") ;;
         *) echo "Unknown option $1." >&2; exit 2 ;;
     esac
     shift 2
@@ -35,7 +37,7 @@ assets=''
 trap 'rm -f -- "$image"; if [[ -n "$assets" ]]; then rm -r -- "$assets"; fi' EXIT
 
 payload=$(stat -c %s "$boot")
-for executable in "$program" "$worker"; do
+for executable in "$program" "$worker" "${auxiliary[@]}"; do
     if [[ -n "$executable" ]]; then
         payload=$((payload + $(stat -c %s "$executable")))
     fi
@@ -63,7 +65,7 @@ if [[ -n "$checkout" ]]; then
     mmd -i "$esp" ::/wors
     mcopy -s -i "$esp" "$assets"/* ::/wors/
 fi
-if [[ -n "$program" || -n "$worker" ]]; then
+if [[ -n "$program" || -n "$worker" || ${#auxiliary[@]} -gt 0 ]]; then
     mmd -i "$esp" ::/EFI/WORS
 fi
 if [[ -n "$program" ]]; then
@@ -72,4 +74,11 @@ fi
 if [[ -n "$worker" ]]; then
     mcopy -i "$esp" "$worker" ::/EFI/WORS/WORKER.ELF
 fi
+for executable in "${auxiliary[@]}"; do
+    name=$(basename -- "$executable")
+    case "${name,,}" in
+        user.elf|worker.elf) echo "Reserved startup program name: $name" >&2; exit 2 ;;
+    esac
+    mcopy -i "$esp" "$executable" "::/EFI/WORS/$name"
+done
 mv -T -- "$image" "$output"

@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -251,7 +252,7 @@ int main(void) {
     if (getauxval(AT_SECURE) != 0 || errno != 0 || getauxval(AT_PAGESZ) != 4096)
         return 5;
     char *buffer = malloc(32);
-    if (!buffer)
+    if (!buffer || malloc_usable_size(buffer) < 32)
         return 1;
     memcpy(buffer, "mlibc guest", sizeof("mlibc guest"));
     struct timespec before;

@@ -68,6 +68,17 @@ python3 metal/test-boot.py .cache/metal/wors-mlibc.img .cache/metal/mlibc-smoke 
     --packaged-assets --mlibc
 ```
 
+The native process-launch fixture checks argument passing and exit status
+collection for two independently scheduled child executables:
+
+```sh
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-process.img . \
+    --user-program .cache/metal/mlibc/process-parent.elf \
+    --auxiliary-program .cache/metal/mlibc/process-child.elf
+python3 metal/test-boot.py .cache/metal/wors-process.img .cache/metal/process-smoke \
+    --packaged-assets --program-marker WORS_PROCESS_SPAWN_PASSED
+```
+
 Build `runtime.efi` with the QuickJS build in [the boot image
 instructions](../README.md) before making the disk image. The guest test
 checks memory allocation, console output, monotonic time, thread-local

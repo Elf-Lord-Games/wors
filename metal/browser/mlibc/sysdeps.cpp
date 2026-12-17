@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wors/thread.h>
+#include <wors/process.h>
 #include "user-api.h"
 
 namespace mlibc {
@@ -490,4 +491,37 @@ int wors_thread_resume(pthread_t thread) {
 
 int wors_thread_get_registers(pthread_t thread, struct wors_thread_registers *registers) {
     return control_thread(thread, WORS_THREAD_REGISTERS, registers);
+}
+
+int wors_spawn_program(const char *path, const char *const argv[], pid_t *pid) {
+    if (!path || !pid)
+        return EINVAL;
+    struct Argument { uintptr_t address; size_t length; };
+    Argument arguments[16];
+    size_t count = 0;
+    if (argv) {
+        for (; argv[count]; ++count) {
+            if (count == sizeof(arguments) / sizeof(arguments[0]))
+                return E2BIG;
+            arguments[count] = {reinterpret_cast<uintptr_t>(argv[count]), strlen(argv[count])};
+        }
+    }
+    auto result = wors_call(WORS_SPAWN_PROGRAM, reinterpret_cast<uintptr_t>(path), strlen(path),
+            reinterpret_cast<uintptr_t>(arguments), count);
+    if (result < 0)
+        return -result;
+    *pid = result;
+    return 0;
+}
+
+int wors_wait_program(pid_t pid, int *status) {
+    if (pid <= 0 || !status)
+        return EINVAL;
+    intptr_t result;
+    do {
+        result = wors_call(WORS_WAIT_PROGRAM, pid, reinterpret_cast<uintptr_t>(status), 0, 0);
+        if (result == -EAGAIN)
+            wors_call(WORS_YIELD, 0, 0, 0, 0);
+    } while (result == -EAGAIN);
+    return result < 0 ? -result : 0;
 }

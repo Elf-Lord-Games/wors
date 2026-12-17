@@ -288,6 +288,7 @@ fn run(framebuffer: Framebuffer, kernel_heap: *heap.Heap) !noreturn {
                 serial(try std.fmt.bufPrint(&line, "WORS_METAL: optional background program exited with status {d}\r\n", .{status}));
             }
         }
+        try usermode.stepChildren(&frames, &serial, user_storage, background);
     }
 }
 

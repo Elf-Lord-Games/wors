@@ -30,6 +30,8 @@ const map_base = code_address + map_index * page_size;
 const table_count = (map_index + user_map.page_count) / entries_per_table;
 const demo = @embedFile(".cache/user-demo.elf");
 const max_disk_program_size = 96 * 1024 * 1024;
+const max_spawn_arguments = 16;
+const max_spawn_bytes = 4096;
 const user_readonly: u64 = 0x05; // Present and user-accessible.
 const user_writable: u64 = user_readonly | 0x02;
 const user_address_end = map_base + user_map.page_count * page_size;
@@ -581,6 +583,60 @@ fn controlThread(operation: usize, tid: usize, thread_pointer: usize, output: us
     return 0;
 }
 
+const SpawnArgument = extern struct { address: usize, length: usize };
+const SpawnRequest = struct {
+    path: [1024]u8 = undefined,
+    path_length: usize,
+    bytes: [max_spawn_bytes]u8 = undefined,
+    arguments: [max_spawn_arguments]struct { offset: usize, length: usize } = undefined,
+    count: usize,
+};
+
+fn spawnProgram(path_address: usize, path_length: usize, arguments: usize, count: usize) isize {
+    const storage = mounted orelse return -19;
+    if (active_process_id == 0) return -38;
+    if (path_length == 0 or path_length > 1024 or count > max_spawn_arguments) return -22;
+    const slot = for (&children) |*entry| {
+        if (entry.* == null) break entry;
+    } else return -11;
+    var request: SpawnRequest = .{ .path_length = path_length, .count = count };
+    const path = request.path[0..path_length];
+    if (!readUser(path_address, path)) return -14;
+    if (std.mem.indexOfScalar(u8, path, 0) != null) return -22;
+    const file = (storage.volume.lookup(storage.disk, path) catch |err| return pathError(err)) orelse return -2;
+    if (file.directory or file.size == 0 or file.size > max_disk_program_size) return -8;
+    var descriptors: [max_spawn_arguments]SpawnArgument = undefined;
+    if (!readUser(arguments, std.mem.sliceAsBytes(descriptors[0..count]))) return -14;
+    var used: usize = 0;
+    for (descriptors[0..count], 0..) |argument, index| {
+        if (argument.length > request.bytes.len - used) return -7;
+        const buffer = request.bytes[used..][0..argument.length];
+        if (!readUser(argument.address, buffer)) return -14;
+        if (std.mem.indexOfScalar(u8, buffer, 0) != null) return -22;
+        request.arguments[index] = .{ .offset = used, .length = argument.length };
+        used += argument.length;
+    }
+    const pid = allocateProcessId();
+    // Loading another address space and an entire ELF belongs to the kernel
+    // scheduler's main loop, after the caller has left its syscall frame.
+    slot.* = .{ .parent = active_process_id, .pid = pid, .request = request };
+    return @intCast(pid);
+}
+
+fn waitProgram(pid: usize, output: usize) isize {
+    for (&children) |*slot| {
+        const child = if (slot.*) |*entry| entry else continue;
+        if (child.pid != pid or child.parent != active_process_id) continue;
+        const status = child.status orelse return -11;
+        const exit_status: u32 = @truncate(status);
+        if (!userWritable(output, @sizeOf(u32))) return -14;
+        writeUser(output, std.mem.asBytes(&exit_status));
+        slot.* = null;
+        return 0;
+    }
+    return -10;
+}
+
 fn waitWord(address: usize, expected: u32, milliseconds: usize, timed: bool) isize {
     const threads = active_threads orelse return -38;
     if (address % @sizeOf(u32) != 0) return -22;
@@ -742,6 +798,8 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         },
         38, 39, 40 => return controlThread(number, address, length, destination),
         41 => return if (active_frames) |frames| @intCast(frames.countPages(address != 0)) else -38,
+        42 => return spawnProgram(address, length, destination, capacity),
+        43 => return waitProgram(address, length),
         else => return -38, // ENOSYS
     }
 }
@@ -1017,6 +1075,28 @@ const AddressSpace = struct {
         allocator.free(self.pages);
     }
 
+    fn initialStack(self: *AddressSpace, arguments: []const []const u8) usize {
+        const stack = self.pages[(2 + table_count) * page_size ..];
+        var offset = stack.len;
+        var pointers: [max_spawn_arguments]usize = undefined;
+        for (arguments, 0..) |argument, index| {
+            offset -= argument.len + 1;
+            @memcpy(stack[offset..][0..argument.len], argument);
+            stack[offset + argument.len] = 0;
+            pointers[index] = stack_base + offset;
+        }
+        // argc, argv, argv terminator, environment terminator and auxv.
+        const word_count = arguments.len + 9;
+        offset = std.mem.alignBackward(usize, offset - word_count * @sizeOf(usize), 16);
+        const words: [*]usize = @ptrFromInt(@intFromPtr(stack.ptr) + offset);
+        words[0] = arguments.len;
+        @memcpy(words[1..][0..arguments.len], pointers[0..arguments.len]);
+        words[1 + arguments.len] = 0;
+        words[2 + arguments.len] = 0;
+        words[3 + arguments.len ..][0..6].* = .{ 23, 0, 6, page_size, 0, 0 };
+        return stack_base + offset;
+    }
+
     fn activate(self: *AddressSpace, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display) !Activation {
         const cr3 = asm volatile ("mov %%cr3, %[out]"
             : [out] "=r" (-> usize),
@@ -1061,6 +1141,10 @@ pub const Program = struct {
     pipes: *Pipes,
 
     pub fn open(frames: *memory.Frames, storage: Storage, path: []const u8) !?Program {
+        return openWithArgs(frames, storage, path, &.{}, allocateProcessId());
+    }
+
+    fn openWithArgs(frames: *memory.Frames, storage: Storage, path: []const u8, args: []const []const u8, process_id: u32) !?Program {
         const file = try storage.volume.lookup(storage.disk, path) orelse return null;
         if (file.directory or file.size == 0 or file.size > max_disk_program_size) return error.InvalidDiskUserProgram;
         const allocator = frames.allocator();
@@ -1075,12 +1159,11 @@ pub const Program = struct {
         const entry = try elf.loadFrom(allocator, &file_reader, code_address, space.mappings[0..image_pages]);
         const pipes = try allocator.create(Pipes);
         pipes.* = @splat(.{});
-        const process_id = next_process_id;
-        next_process_id += 1;
-        return .{ .space = space, .process_id = process_id, .threads = user_threads.Group.init(entry, stack_top), .pipes = pipes };
+        const stack = space.initialStack(args);
+        return .{ .space = space, .process_id = process_id, .threads = user_threads.Group.init(entry, stack), .pipes = pipes };
     }
 
-    pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display, endpoint: ipc.Endpoint) !?usize {
+    pub fn step(self: *Program, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display, endpoint: ?ipc.Endpoint) !?usize {
         const index = self.threads.schedule(timer.ticks() * 10) orelse return if (self.threads.live == 0) 0 else null;
         const thread = &self.threads.threads[index];
         const activation = try self.space.activate(log, storage, screen);
@@ -1131,10 +1214,63 @@ pub const Program = struct {
     }
 
     pub fn close(self: *Program) void {
+        for (&children) |*slot| {
+            const child = if (slot.*) |*entry| entry else continue;
+            if (child.parent != self.process_id) continue;
+            if (child.status != null) {
+                slot.* = null;
+            } else {
+                child.parent = 0;
+            }
+        }
         self.space.heap.allocator.destroy(self.pipes);
         self.space.deinit();
     }
 };
+
+const Child = struct {
+    parent: u32,
+    pid: u32,
+    program: ?Program = null,
+    request: ?SpawnRequest = null,
+    status: ?usize = null,
+};
+
+var children: [4]?Child = @splat(null);
+
+fn allocateProcessId() u32 {
+    const pid = next_process_id;
+    next_process_id += 1;
+    return pid;
+}
+
+pub fn stepChildren(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, screen: Display) !void {
+    for (&children) |*slot| {
+        const child = if (slot.*) |*entry| entry else continue;
+        if (child.request) |*request| {
+            var args: [max_spawn_arguments][]const u8 = undefined;
+            for (request.arguments[0..request.count], 0..) |argument, index| {
+                args[index] = request.bytes[argument.offset..][0..argument.length];
+            }
+            child.program = if (storage) |disk| Program.openWithArgs(frames, disk, request.path[0..request.path_length], args[0..request.count], child.pid) catch null else null;
+            child.request = null;
+            if (child.program == null) {
+                log("WORS_METAL: child program load failed\r\n");
+                if (child.parent == 0) slot.* = null else child.status = 127;
+                continue;
+            }
+        }
+        const program = if (child.program) |*entry| entry else continue;
+        const status = (try program.step(log, storage, screen, null)) orelse continue;
+        program.close();
+        if (child.parent == 0) {
+            slot.* = null;
+        } else {
+            child.program = null;
+            child.status = status;
+        }
+    }
+}
 
 pub fn verify(frames: *memory.Frames, log: *const fn ([]const u8) void, storage: ?Storage, test_disk: bool, screen: Display) !void {
     try cpu.enableNoExecute();
