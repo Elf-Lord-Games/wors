@@ -473,9 +473,10 @@ function startChat() {
     for (const [dir, name] of [['/home/user', '.config'], ['/home/user/.config', 'chat']]) {
       if (!(await fs.list(dir)).some((e) => e.name === name)) { chatStarting = null; return; }
     }
-    const { createChat, backends } = await import('./chat.js'); // a bundle of its own: see scripts/build.mjs
+    const { createChat, chatBackends } = await import('./chat.js'); // a bundle of its own: see scripts/build.mjs
+    const installed = chatBackends({ fs, npm: W.npm });
     chat = createChat({
-      fs, backends, WebSocket, fetch, log: (e) => console.error('chat:', e),
+      fs, backends: Object.fromEntries(installed.names.map((name) => [name, () => installed.load(name)])), WebSocket, fetch, log: (e) => console.error('chat:', e),
       isLocked: () => locked,
       isWatching: (person) => !document.hidden && !locked && [...wins.values()].some((w) => w.proc.entry === CHAT_ENTRY && w.el.classList.contains('wors-focused') && w.titleText.textContent === `Chat: ${person.name}`),
       notify: ({ title, body, person }) => toast(body, 'wors-toast-chat', title, { notification: { title, icon: '💬' }, icon: '💬', actions: locked ? [] : [{ label: 'Open', action: () => openChat(person) }] }),

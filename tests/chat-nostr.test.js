@@ -3,12 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import nostr, { relayUrl, theirRelays, refusal, wrap, unwrap } from '../os/chat/nostr.js';
-import { nip44, nip19, generateSecretKey, getPublicKey, finalizeEvent, getEventHash, bytesToHex, hexToBytes } from '../os/chat/vendor/nostr-tools.js';
+import { relayUrl, theirRelays, refusal, wrap, unwrap } from '../os/chat/nostr.js';
+import nostr, { tools } from './chat/nostr.js';
 import { contract } from './chat/contract.js';
 import { machine, until } from './chat/machine.js';
 import { startRelay } from './chat/relay.js';
 
+const { nip44, nip19, generateSecretKey, getPublicKey, finalizeEvent, getEventHash, utils: { bytesToHex, hexToBytes } } = tools;
 const T = { timeout: 30000 };
 const npub = nip19.npubEncode(getPublicKey(generateSecretKey()));
 

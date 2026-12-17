@@ -18,9 +18,13 @@ test('the desktop bundle has no chat code in it', () => {
   assert.ok(size < 200_000, `index-0.js is ${size} bytes`);
 });
 
-test("only Chat's own bundles have Nostr and its cryptography", () => {
-  const having = readdirSync(dist).filter((f) => modules(f).some((m) => m.startsWith('os/chat/vendor/') || m === 'os/chat/nostr.js'));
-  assert.deepEqual(having.sort(), ['apps-chat-0.js', 'os-chat.js']);
+test('no bundle has nostr-tools or its cryptography: they come from npm', () => {
+  const files = readdirSync(dist).filter((f) => f.endsWith('.js'));
+  for (const f of files) {
+    assert.ok(!/secp256k1|chacha20|nprofileEncode\s*[:=(]\s*(function|\()|node_modules\/(@noble|@scure|nostr-tools)\//.test(read(f)), f);
+  }
+  // Our part is a bundle of its own, which the two that use it fetch.
+  assert.deepEqual(files.filter((f) => modules(f).includes('os/chat/nostr.js')), ['os-chat-nostr.js']);
   // Terminal's `chat` reads and writes files in ~/Chat, so the file format is all it needs.
   assert.deepEqual(modules('apps-terminal-0.js').filter(isChat), ['os/chat/store.js']);
 });

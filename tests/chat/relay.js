@@ -3,7 +3,9 @@
 import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { onCleanUp } from './machine.js';
-import { verifyEvent } from '../../os/chat/vendor/nostr-tools.js';
+import { tools } from './nostr.js';
+
+const { verifyEvent } = tools;
 
 /** Just enough of RFC 6455 to read: text messages, fragments, ping and close. */
 function listen(socket, onText) {

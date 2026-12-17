@@ -16,6 +16,7 @@ export function memoryFs() {
     async write(p, text) { if (fs.full) throw Object.assign(new Error('the disk is full'), { status: 507 }); files.set(p, String(text)); told(p); },
     async exists(p) { return files.has(p); },
     async list(p) {
+      if (p === '/') p = '';
       const names = new Map();
       for (const f of under(p)) { const [name, ...rest] = f.slice(p.length + 1).split('/'); names.set(name, rest.length ? 'dir' : 'file'); }
       if (!names.size) throw gone(p);

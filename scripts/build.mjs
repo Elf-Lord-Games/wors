@@ -80,6 +80,5 @@ const notices = [
   ['quickjs-emscripten-core', 'node_modules/quickjs-emscripten-core/LICENSE'],
   ['QuickJS WebAssembly', 'node_modules/@jitl/quickjs-singlefile-browser-release-sync/LICENSE'],
   ['gba.js ARM7TDMI interpreter', 'vendor/gbajs/COPYING'],
-  ['nostr-tools and the cryptography it uses', 'os/chat/vendor/LICENSES.md'],
 ];
 await writeFile('runtime/THIRD_PARTY_NOTICES.md', (await Promise.all(notices.map(async ([name, file]) => `## ${name}\n\n${await readFile(file, 'utf8')}`))).join('\n\n'));

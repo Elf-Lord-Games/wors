@@ -174,6 +174,12 @@ async function untgz(tgz) {
   }
   return files2;
 }
+async function sha512(blob) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  if (!subtle) throw fail(501, "there's no SubtleCrypto here (not a secure context), so nothing can be checked");
+  const digest = new Uint8Array(await blob.arrayBuffer().then(subtle.digest.bind(subtle, "SHA-512")));
+  return `sha512-${btoa(String.fromCharCode(...digest))}`;
+}
 async function verify(blob, dist, name) {
   const subtle = globalThis.crypto && globalThis.crypto.subtle;
   const sri = String(dist.integrity || "").split(/\s+/).find((s) => s.startsWith("sha512-"));
@@ -217,19 +223,24 @@ async function place(ctx, name, range, root, top) {
   const dir = `${root}/${name}`;
   const alias = unalias(range);
   if (alias) range = alias.range;
+  const pin = ctx.pins && ctx.pins[name];
+  if (ctx.pins && !(pin && !alias && pin.version === range)) throw fail(422, `${name}@${range} isn't on the list of packages to install. Not installing it.`);
   const doc = await packument(ctx, alias ? alias.name : name);
+  if (pin && !(doc.versions && doc.versions[pin.version])) throw fail(404, `${name}@${pin.version} is no longer in the registry`);
   const v = pickVersion(doc, range);
   const existing = await readPkg(dir);
-  if (existing && (existing.version === v.version || !top && satisfies(existing.version, range))) {
+  if (existing && !pin && (existing.version === v.version || !top && satisfies(existing.version, range))) {
     ctx.claimed.set(dir, existing.version);
     return { name, version: existing.version, dir, pkg: existing, fresh: false };
   }
   ctx.claimed.set(dir, v.version);
   const dist = v.dist || {};
   if (!dist.tarball) throw fail(502, `${name}@${v.version} has no tarball`);
+  if (pin && new URL(dist.tarball).origin !== new URL(ctx.registry).origin) throw fail(502, `${name}@${v.version}: the registry points to another server, ${new URL(dist.tarball).host}. Not downloading it.`);
   ctx.log(`GET ${dist.tarball}`);
   const tgz = await (await get(dist.tarball, `${name}@${v.version}`)).blob();
   const checked = await verify(tgz, dist, `${name}@${v.version}`);
+  if (pin && await sha512(tgz) !== pin.integrity) throw fail(422, `${name}@${v.version} isn't the copy WOrS checked: its sha512 is different. Not installing it.`);
   const files2 = await untgz(tgz);
   if (existing) await fs.rm(dir, { recursive: true });
   let pkg = null;
@@ -248,6 +259,7 @@ async function place(ctx, name, range, root, top) {
     ctx.log(`  ${name} ships a built site, with its dependencies bundled in: not installing them`);
     return { name, version: v.version, dir, pkg, fresh: true };
   }
+  if (pin && pin.complete) return { name, version: v.version, dir, pkg, fresh: true };
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
@@ -335,17 +347,17 @@ ${tag}`) : tag + "\n" + html);
   return path;
 }
 async function install(specs, { log = () => {
-} } = {}) {
+}, pins = null } = {}) {
   if (typeof specs === "string") specs = [specs];
   if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT };
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT, pins };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
     const { name, range } = parseSpec(spec);
     const placed = await place(ctx, name, range, ROOT, true);
-    const app = await makeApp(placed.pkg, placed.dir);
+    const app = pins ? null : await makeApp(placed.pkg, placed.dir);
     world.explicit[name] = { version: placed.version, range: range === "latest" ? `^${placed.version}` : range, ...app ? { app } : {} };
     packages.push({ name, version: placed.version, dir: placed.dir, app, fresh: placed.fresh });
   }
@@ -512,7 +524,7 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
 
 // os/prefs.js
 var blockRe = (tag) => new RegExp(`/\\* wors:${tag} \\*/[\\s\\S]*?/\\* /wors:${tag} \\*/\\n?`);
@@ -6284,6 +6296,9 @@ var TEXTS = {
   409: "Conflict",
   413: "Content Too Large",
   415: "Unsupported Media Type",
+  422: "Unprocessable Content",
+  424: "Failed Dependency",
+  426: "Upgrade Required",
   428: "Precondition Required",
   429: "Too Many Requests",
   500: "Internal Server Error",

@@ -5,12 +5,15 @@
  * is in a "rumor", sealed by your key, inside a "gift wrap" signed by a key
  * used once. A relay sees who a wrap is for, when it arrived and how big it is,
  * but not who it's from or what it says. The encryption and signatures come
- * from nostr-tools; the wrapping is here, because which checks are made on the
+ * from nostr-tools, which os/chat/backends.js installs from npm and hands to
+ * this file's default export; the wrapping is here, because which checks are made on the
  * way in is the part that matters.
  */
 
-import { generateSecretKey, getPublicKey, finalizeEvent, verifyEvent, getEventHash, nip44, nip19, sha256, bytesToHex, hexToBytes } from './vendor/nostr-tools.js';
 import { problem, statusText } from './store.js';
+
+// nostr-tools, once it's here.
+let generateSecretKey, getPublicKey, finalizeEvent, verifyEvent, getEventHash, nip44, nip19, bytesToHex, hexToBytes;
 
 const SEAL = 13, MESSAGE = 14, FILE = 15, WRAP = 1059, RELAY_LIST = 10050, AUTH = 22242;
 const DAY = 86400;
@@ -255,7 +258,25 @@ async function inboxOf(key, hints, account, io) {
 
 /* --------------------------------------------------------- the backend */
 
-export default {
+/** Looks over what someone typed: {relays, secret?}. Needs no nostr-tools, so it can come before installing it. */
+export function check(answers) {
+  const relays = [...new Set((answers.relays || []).map((r) => {
+    const url = relayUrl(r);
+    if (!url) throw problem(400, `"${r}" isn't a relay's address. One looks like wss://relay.example.org`);
+    return url;
+  }))];
+  if (relays.length < 2) throw problem(400, 'Pick at least two relays. Any one of them can lose messages or disappear.');
+  if (answers.secret && !isHex(answers.secret)) throw problem(400, "The key in that backup isn't a Nostr key.");
+  return { relays, secret: answers.secret };
+}
+
+/** The backend, made with nostr-tools. */
+export default function nostr(tools) {
+  ({ generateSecretKey, getPublicKey, finalizeEvent, verifyEvent, getEventHash, nip44, nip19, utils: { bytesToHex, hexToBytes } } = tools);
+  return backend;
+}
+
+const backend = {
   name: 'Nostr',
   schemes: ['nostr:'],
   /** Nostr recognises a repeat by its id, so sending the same message again is harmless. */
@@ -270,14 +291,8 @@ export default {
 
   /** answers: {relays, secret?: a key from a backup}. Contacts nobody. */
   setUp(answers) {
-    const relays = [...new Set((answers.relays || []).map((r) => {
-      const url = relayUrl(r);
-      if (!url) throw problem(400, `"${r}" isn't a relay's address. One looks like wss://relay.example.org`);
-      return url;
-    }))];
-    if (relays.length < 2) throw problem(400, 'Pick at least two relays. Any one of them can lose messages or disappear.');
-    if (answers.secret && !isHex(answers.secret)) throw problem(400, "The key in that backup isn't a Nostr key.");
-    return { secret: answers.secret || bytesToHex(generateSecretKey()), relays, created: new Date().toISOString() };
+    const { relays, secret } = check(answers);
+    return { secret: secret || bytesToHex(generateSecretKey()), relays, created: new Date().toISOString() };
   },
 
   address: (account) => addressOf(getPublicKey(hexToBytes(account.secret)), account.relays),
@@ -294,7 +309,8 @@ export default {
   /** The same 24 digits for both people, to compare over the phone. */
   code(account, address) {
     const keys = [getPublicKey(hexToBytes(account.secret)), decode(address).key].sort();
-    const hash = sha256(new TextEncoder().encode(`wors-chat-code-1:${keys.join(':')}`));
+    // A SHA-256 of both keys: nostr-tools exports it only as the id of an event.
+    const hash = hexToBytes(getEventHash({ kind: 0, pubkey: keys[0], created_at: 0, tags: [], content: `wors-chat-code-1:${keys[1]}` }));
     const digits = (i) => ((hash[i] * 2 ** 24 + hash[i + 1] * 2 ** 16 + hash[i + 2] * 2 ** 8 + hash[i + 3]) % 10000);
     return [0, 4, 8, 12, 16, 20].map((i) => String(digits(i)).padStart(4, '0')).join(' ');
   },

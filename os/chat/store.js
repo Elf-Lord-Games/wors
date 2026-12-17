@@ -24,7 +24,7 @@ export const MAX_REQUEST_MESSAGES = 20;
 
 const TEXTS = {
   0: 'Connecting', 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 202: 'Accepted', 300: 'Multiple Choices', 400: 'Bad Request', 401: 'Unauthorized',
-  403: 'Forbidden', 404: 'Not Found', 409: 'Conflict', 413: 'Content Too Large', 415: 'Unsupported Media Type', 428: 'Precondition Required', 429: 'Too Many Requests',
+  403: 'Forbidden', 404: 'Not Found', 409: 'Conflict', 413: 'Content Too Large', 415: 'Unsupported Media Type', 422: 'Unprocessable Content', 424: 'Failed Dependency', 426: 'Upgrade Required', 428: 'Precondition Required', 429: 'Too Many Requests',
   500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 507: 'Insufficient Storage',
 };
 export const statusText = (status) => TEXTS[status] || 'Unknown';

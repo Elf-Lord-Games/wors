@@ -12,14 +12,17 @@
 
 import { chatStore, cleanText, oneLine, problem, statusText, CHAT, OUTBOX, PEOPLE, STATUS, accountFile, stateFile, MAX_REQUESTS, MAX_REQUEST_MESSAGES } from './chat/store.js';
 
-export { default as backends } from './chat/backends.js';
+export { chatBackends } from './chat/backends.js';
 
+const NPM_WORLD = '/var/lib/npm/world.json'; // written last, when an install is finished
 const browserTurn = (signal, fn) => navigator.locks.request('wors-chat', { signal }, fn).catch((e) => { if (e.name !== 'AbortError') throw e; });
 
 /**
  * Makes the service. `notify({title, body, person, kind})` shows a
  * notification, `isLocked()` says if the screen is locked, and `isWatching(person)`
- * if their conversation is in front of the user already.
+ * if their conversation is in front of the user already. `backends` is
+ * {name: the backend, or a function that gets it}: one that has to be installed
+ * can be missing, and the rest still work.
  */
 export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, isLocked = () => false, isWatching = () => false, lock, turn = browserTurn, retryMs = 8000, log = () => {} }) {
   const store = chatStore(fs, { lock });
@@ -99,10 +102,12 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
     let person, backend, account, result;
     try {
       person = await store.find(item.to);
-      backend = backends[person.backend];
+      backend = current.backends[person.backend];
       account = current.accounts[person.backend];
       if (person.state !== 'accepted') throw problem(403, `${person.name} is blocked`);
-      if (!backend || !account) throw problem(503, `${person.backend} is turned off`);
+      if (!account) throw problem(503, `${person.backend} is turned off`);
+      // Not the message's fault, so it waits until the backend is back.
+      if (!backend) { const why = current.missing[person.backend] || problem(503, 'Chat is starting'); throw Object.assign(problem(why.status, why.message), { wait: true }); }
       if (!item.at || Number.isNaN(Date.parse(item.at))) { item.at = new Date().toISOString(); await store.saveOutbox(item); }
       const text = cleanText(item.text);
       if (!text.trim()) throw problem(400, 'there is nothing in it');
@@ -127,7 +132,7 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
       }
     } catch (e) {
       if (current.signal.aborted) return false;
-      result = { state: e.status && e.status < 500 ? 'failed' : 'waiting', status: e.status || 500, detail: e.message };
+      result = { state: e.status && e.status < 500 && !e.wait ? 'failed' : 'waiting', status: e.status || 500, detail: e.message };
     }
     if (current.signal.aborted) { if (item.state !== 'sending' && backend && !backend.retrySafe) await store.saveOutbox({ ...item, state: result.state === 'waiting' ? 'waiting' : 'unknown' }); return false; }
     const next = { ...item, state: result.state, status: result.status, statusText: statusText(result.status), detail: result.detail && oneLine(result.detail, 200) };
@@ -185,14 +190,23 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
   function begin(accounts) {
     const controller = new AbortController();
     const { signal } = controller;
-    const mine = { accounts, signal, io: null, stop: () => controller.abort() };
+    const mine = { accounts, signal, io: null, backends: {}, missing: {}, stop: () => controller.abort() };
     mine.done = turn(signal, async () => {
       if (signal.aborted) return;
       status = { on: true, since: new Date().toISOString(), refused: 0, backends: {} };
       tries = new Map();
+      await Promise.all(Object.keys(accounts).map(async (name) => {
+        try { mine.backends[name] = typeof backends[name] === 'function' ? await backends[name]() : backends[name]; } catch (e) {
+          if (!e.status) log(e);
+          const { status: code = 500, message } = e;
+          mine.missing[name] = { status: code, message };
+          setStatus({ backends: { ...status.backends, [name]: { connected: 0, total: 0, servers: [], problem: { status: code, statusText: statusText(code), detail: message } } } });
+        }
+      }));
+      if (signal.aborted) return;
       mine.io = {};
-      const jobs = Object.entries(accounts).map(([name, account]) => {
-        const backend = backends[name];
+      const jobs = Object.entries(accounts).filter(([name]) => mine.backends[name]).map(([name, account]) => {
+        const backend = mine.backends[name];
         const io = mine.io[name] = {
           fetch, WebSocket, signal,
           state: { get: () => store.readJson(stateFile(name), null).catch(() => null), set: (s) => store.writeJson(stateFile(name), s) },
@@ -215,12 +229,12 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
 
   // Changes to the account files come in bursts; they're taken one at a time.
   let changing = Promise.resolve();
-  const refresh = () => {
+  const refresh = (again = false) => {
     changing = changing.then(async () => {
       let accounts;
       try { accounts = await readAccounts(); } catch (e) { log(e); return; }
       const on = Object.keys(accounts).length > 0;
-      if (run && JSON.stringify(run.accounts) === JSON.stringify(accounts)) return;
+      if (run && !again && JSON.stringify(run.accounts) === JSON.stringify(accounts)) return;
       if (run) { run.stop(); await run.done; run = null; }
       if (on) run = begin(accounts);
     });
@@ -229,14 +243,20 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
 
   return {
     store,
-    start: refresh,
+    start: () => refresh(),
     async stop() { await changing; if (run) { run.stop(); await run.done; run = null; } },
     /** A file changed: is it one of ours? */
     changed(...paths) {
       if (paths.some((p) => Object.keys(backends).some((name) => p === accountFile(name)))) refresh();
+      // npm installed or removed something. Was it what we're missing?
+      else if (paths.includes(NPM_WORLD) && run && Object.keys(run.missing).length) refresh(true);
       if (paths.some((p) => p === CHAT || p === OUTBOX || p?.startsWith(`${OUTBOX}/`) || p === PEOPLE)) pump();
     },
     /** The network is back, or the computer woke up: don't wait for the next try. */
-    wake() { tries = new Map(); for (const fn of [...wakers]) fn(); pump(); },
+    wake() {
+      if (run && Object.keys(run.missing).length) refresh(true);
+      tries = new Map(); for (const fn of [...wakers]) fn();
+      pump();
+    },
   };
 }

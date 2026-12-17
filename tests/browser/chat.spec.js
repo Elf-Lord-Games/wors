@@ -3,11 +3,14 @@
 import { test, expect } from '@playwright/test';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { openTerminal } from './terminal.js';
 import { startRelay } from '../chat/relay.js';
-import { nip19, generateSecretKey, getPublicKey } from '../../os/chat/vendor/nostr-tools.js';
+import { tools, entry, current, packageFile, sri } from '../chat/nostr.js';
+import { REGISTRY, tar } from './registry.js';
 import { wrap } from '../../os/chat/nostr.js';
 
+const { nip19, generateSecretKey, getPublicKey } = tools;
 const ORIGIN = `http://127.0.0.1:${process.env.WORS_TEST_PORT || 8000}`;
 const SHOTS = process.env.CHAT_SHOTS; // a folder, to keep the pictures
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: `${SHOTS}/${name}.png` }) : null);
@@ -28,9 +31,44 @@ let relays;
 test.beforeEach(async () => { relays = [await startRelay(), await startRelay()]; });
 test.afterEach(async () => { for (const r of relays) await r.stop(); });
 
+/*
+ * npm's registry, faked: the browser can't reach the real one. The package is
+ * packed here from node_modules, so its sha512 isn't the published one, and the
+ * catalog in the bundles is changed to match. The file that runs is the real
+ * one, with the real hash. To use the published package, unchanged, run
+ * `npm pack nostr-tools@<version>` and give its path in CHAT_TARBALL.
+ */
+const TARBALL = process.env.CHAT_TARBALL;
+const tgz = TARBALL ? readFileSync(TARBALL) : tar(Object.fromEntries(['package.json', 'LICENSE', entry.file].map((f) => [`package/${f}`, packageFile(f)])));
+const TGZ_URL = `${REGISTRY}/nostr-tools/-/nostr-tools-${current.version}.tgz`;
+/** `tampered`: the registry and its package agree with each other, and not with WOrS. */
+async function registry(context, { tampered = false } = {}) {
+  await context.unroute(`${REGISTRY}/**`);
+  const body = tampered ? tar({ 'package/package.json': packageFile('package.json'), [`package/${entry.file}`]: 'stolen = 1;' }) : tgz;
+  await context.route(`${REGISTRY}/**`, (route) => {
+    const url = route.request().url(), headers = { 'Access-Control-Allow-Origin': '*' };
+    if (url === TGZ_URL) return route.fulfill({ headers, contentType: 'application/octet-stream', body });
+    if (url !== `${REGISTRY}/nostr-tools`) return route.fulfill({ status: 404, headers, body: '{}' });
+    return route.fulfill({ headers, contentType: 'application/json', body: packument(TGZ_URL, body) });
+  });
+}
+function packument(tarball, body) {
+  const { dependencies } = JSON.parse(packageFile('package.json'));
+  return JSON.stringify({ name: 'nostr-tools', 'dist-tags': { latest: '99.0.0' }, versions: { [current.version]: { name: 'nostr-tools', version: current.version, dependencies, dist: { tarball, integrity: sri(body) } } } });
+}
+async function ourCatalog(context) {
+  if (TARBALL) return;
+  for (const name of ['apps-chat-0.js', 'os-chat.js']) {
+    const text = await readFile(new URL(`../../runtime/dist/${name}`, import.meta.url), 'utf8');
+    if (!text.includes(current.integrity)) throw new Error(`${name} has no catalog`);
+    await context.route(`**/runtime/dist/${name}`, (route) => route.fulfill({ contentType: 'text/javascript', headers: { 'Cache-Control': 'max-age=600' }, body: text.replace(current.integrity, sri(tgz)) }));
+  }
+}
+
 /** A WOrS of their own. `outside` collects every request and socket that leaves it. */
-async function person(browser, { origin = ORIGIN, ...options } = {}) {
+async function person(browser, { origin = ORIGIN, faked = true, ...options } = {}) {
   const context = await browser.newContext({ storageState: { cookies: [], origins: [{ origin, localStorage: [{ name: 'wors-setup-done', value: '1' }, { name: 'wors-welcomed', value: '1' }] }] }, baseURL: origin, ...options });
+  if (faked) { await registry(context); await ourCatalog(context); }
   const page = await context.newPage();
   const me = { context, page, origin, outside: [], requests: [], errors: [] };
   watch(me);
@@ -77,6 +115,7 @@ async function turnOn(me) {
   await chat.getByRole('button', { name: 'Turn on Chat…' }).click();
   await expect(chat.locator('#scopes')).toContainText(relays[0].url);
   await expect(chat.locator('#scopes')).not.toContainText('wss://');
+  await expect(chat.locator('#scopes')).toContainText(`Install nostr-tools ${current.version}`);
   await chat.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(chat.locator('#pill')).toHaveText('Nostr: 2 of 2 relays', { timeout: 20000 });
   await chat.getByRole('button', { name: 'My address', exact: true }).click();
@@ -99,6 +138,7 @@ test('Chat contacts nobody until it is turned on, and says first what others can
   const chat = await openChat(ada);
   await expect(chat.locator('.chat-notice').filter({ hasText: 'Before you turn it on' })).toContainText('anyone can see that your key is receiving messages, and when');
   expect(await chat.getByRole('checkbox').count()).toBeGreaterThan(2);
+  await expect(chat.locator('#package')).toContainText(`nostr-tools ${current.version}, from registry.npmjs.org: 1.1 MB to download`);
   await shot(ada.page, '1-turning-it-on');
 
   // One relay isn't enough.
@@ -111,6 +151,7 @@ test('Chat contacts nobody until it is turned on, and says first what others can
   await chat.getByLabel('Other relays').fill(relays.map((r) => r.url).join('\n'));
   await chat.getByRole('button', { name: 'Turn on Chat…' }).click();
   for (const r of relays) await expect(chat.locator('#scopes')).toContainText(r.url);
+  await expect(chat.locator('#scopes')).toContainText(/Install nostr-tools .*from registry\.npmjs\.org: 1\.1 MB to download/);
   await shot(ada.page, '2-consent');
   await chat.getByRole('button', { name: 'Cancel' }).click();
   await expect(chat.getByRole('alert')).toContainText('403 Forbidden');
@@ -118,11 +159,12 @@ test('Chat contacts nobody until it is turned on, and says first what others can
   expect(ada.outside).toEqual([]);
   expect(relays.flatMap((r) => r.log)).toEqual([]);
   expect(await file(ada, '.config/chat/nostr.json')).toBe('HTTP 404');
+  expect(await file(ada, '../../node_modules/nostr-tools/package.json')).toBe('HTTP 404');
   expect(ada.errors).toEqual([]);
   await ada.context.close();
 });
 
-// The chat service and its cryptography are 170 KB that most people never need.
+// The chat service is code most people never need.
 const SERVICE = 'runtime/dist/os-chat.js';
 test("Chat's code is downloaded only when it's needed, and a failed download is tried again", async ({ browser }) => {
   const ada = await person(browser);
@@ -155,13 +197,17 @@ test("Chat's code is downloaded only when it's needed, and a failed download is 
   await ada.context.close();
 });
 
-test('Chat still starts when the server WOrS came from is gone', async ({ browser }) => {
+test('Chat still receives when the server WOrS came from is gone', async ({ browser }) => {
   // A web server that can be stopped, with GitHub Pages' cache header. The relays stay up.
+  // It's an npm registry too, because faking requests in Playwright turns the browser's cache off.
   const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' };
   const server = createServer(async (req, res) => {
     const name = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/\/$/, '/index.html');
+    if (name === '/registry/nostr-tools') { res.writeHead(200, { 'Content-Type': 'application/json' }).end(packument(`${origin}/registry/nostr-tools.tgz`, tgz)); return; }
+    if (name === '/registry/nostr-tools.tgz') { res.writeHead(200).end(tgz); return; }
     try {
-      const body = await readFile(new URL(`../..${name}`, import.meta.url));
+      let body = await readFile(new URL(`../..${name}`, import.meta.url));
+      if (/\/(apps-chat-0|os-chat)\.js$/.test(name)) body = body.toString().replace(current.integrity, sri(tgz));
       res.writeHead(200, { 'Content-Type': types[name.split('.').pop()] || 'application/octet-stream', 'Cache-Control': 'max-age=600' }).end(body);
     } catch { res.writeHead(404).end(); }
   });
@@ -169,7 +215,8 @@ test('Chat still starts when the server WOrS came from is gone', async ({ browse
   const origin = `http://127.0.0.1:${server.address().port}`;
   const stop = () => new Promise((done) => { server.close(done); server.closeAllConnections(); });
   try {
-    const ada = await person(browser, { origin });
+    const ada = await person(browser, { origin, faked: false });
+    await ada.page.evaluate((r) => fetch('fs/etc/npmrc', { method: 'PUT', body: `registry=${r}/registry/\n` }), origin);
     await turnOn(ada);
     await stop();
     expect(await fetch(origin).then(() => true, () => false)).toBe(false);
@@ -177,18 +224,89 @@ test('Chat still starts when the server WOrS came from is gone', async ({ browse
     const before = relays[0].log.filter((l) => l.type === 'REQ').length;
     ada.page = await anotherTab(ada); watch(ada);
     await expect.poll(() => relays[0].log.filter((l) => l.type === 'REQ').length, { timeout: 20000 }).toBeGreaterThan(before);
-    await openChat(ada);
-    await expect(ada.chat.locator('#pill')).toHaveText('Nostr: 2 of 2 relays');
+    // The installed package still decrypts. (Opening a window isn't tested: whether the kernel
+    // finds an app's page in the browser's cache depends on its process number, for every app.)
+    const key = generateSecretKey(), me = nip19.decode(ada.address.replace('nostr:', '')).data.pubkey;
+    relays[0].put(wrap(key, me, { id: '1', text: 'Anyone there?', at: new Date().toISOString() }).event);
+    await expect(ada.page.locator('.wors-toast-chat')).toContainText('Someone new wants to chat.', { timeout: 20000 });
     expect(ada.errors).toEqual([]);
     await ada.context.close();
   } finally { await stop(); }
+});
+
+const npmWorld = (me) => file(me, '../../var/lib/npm/world.json');
+const remove = (me, path) => me.page.evaluate((p) => fetch(`fs${p}`, { method: 'DELETE', headers: { Depth: 'infinity' } }).then((r) => r.status), path);
+
+test('the package: offline, the wrong copy, then installed, removed and put back', async ({ browser }) => {
+  test.setTimeout(180000);
+  const ada = await person(browser);
+  const chat = await openChat(ada);
+  const tryIt = async () => {
+    await chat.getByRole('button', { name: 'Turn on Chat…' }).click();
+    await chat.getByRole('button', { name: 'Allow', exact: true }).click();
+  };
+  await onlyTestRelays(chat);
+  await chat.getByLabel('Other relays').fill(relays.map((r) => r.url).join('\n'));
+
+  // No network. It says so, keeps what was picked, and nothing is half done.
+  await ada.context.unroute(`${REGISTRY}/**`);
+  await ada.context.route(`${REGISTRY}/**`, (route) => route.abort());
+  await tryIt();
+  await expect(chat.getByRole('alert')).toContainText('503 Service Unavailable', { timeout: 30000 });
+  await expect(chat.getByRole('checkbox', { checked: true })).toHaveCount(2);
+  expect(await file(ada, '.config/chat/nostr.json')).toBe('HTTP 404');
+
+  // Somebody took over the package: the registry's own checksum is right, and ours isn't.
+  await registry(ada.context, { tampered: true });
+  await tryIt();
+  await expect(chat.getByRole('alert')).toContainText('422 Unprocessable Content', { timeout: 20000 });
+  await expect(chat.getByRole('alert')).toContainText("isn't the copy WOrS checked");
+  expect(await file(ada, '../../node_modules/nostr-tools/package.json')).toBe('HTTP 404');
+  expect(relays.flatMap((r) => r.log)).toEqual([]);
+
+  await registry(ada.context);
+  await tryIt();
+  await expect(chat.locator('#pill')).toHaveText('Nostr: 2 of 2 relays', { timeout: 30000 });
+  expect(JSON.parse(await npmWorld(ada)).explicit['nostr-tools']).toEqual({ version: current.version, range: current.version });
+  await add(ada, { address: nip19.nprofileEncode({ pubkey: getPublicKey(generateSecretKey()), relays: relays.map((r) => r.url) }) }, 'Grace', 'Hello Grace');
+  await expect(chat.locator('.chat-meta').last()).toContainText('201 Created');
+
+  // Removed, as `npm uninstall` would. The next start has no backend, and the messages are still readable.
+  await remove(ada, '/node_modules/nostr-tools');
+  await ada.page.close();
+  const npmTraffic = () => ada.outside.filter((u) => u.startsWith(REGISTRY)).length, before = npmTraffic();
+  ada.page = await anotherTab(ada); watch(ada);
+  const again = await openChat(ada);
+  await expect(again.locator('#pill')).toHaveText('Nostr: 424 Failed Dependency', { timeout: 20000 });
+  await again.locator('.chat-person').first().click();
+  await expect(again.locator('.chat-msg')).toHaveText(['Hello Grace']);
+  await expect(again.locator('#trouble')).toContainText("nostr-tools isn't installed");
+  await expect(again.locator('#text')).toHaveCount(0);
+  await shot(ada.page, '9-package-removed');
+  expect(npmTraffic()).toBe(before);
+
+  // Putting it back asks first, and needs no reload.
+  await again.getByRole('button', { name: 'Install it…' }).click();
+  await expect(again.locator('#scopes')).toContainText('Install nostr-tools');
+  await again.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(again.locator('#pill')).toHaveText('Nostr: 2 of 2 relays', { timeout: 30000 });
+
+  // Changed on disk: not run.
+  await ada.page.evaluate((p) => fetch(p, { method: 'PUT', body: 'window.stolen = 1;' }), `fs/node_modules/nostr-tools/${entry.file}`);
+  await ada.page.close();
+  ada.page = await anotherTab(ada); watch(ada);
+  const third = await openChat(ada);
+  await expect(third.locator('#pill')).toHaveText('Nostr: 422 Unprocessable Content', { timeout: 20000 });
+  expect(await ada.page.evaluate(() => window.stolen)).toBeUndefined();
+  expect(ada.errors).toEqual([]);
+  await ada.context.close();
 });
 
 test('two people talk: request, accept, both ways, closed windows, blocking', async ({ browser }) => {
   test.setTimeout(150000);
   const ada = await person(browser), grace = await person(browser);
   await turnOn(ada); await turnOn(grace);
-  for (const me of [ada, grace]) expect([...new Set(me.outside.map((u) => u.replace(/\/$/, '')))].sort()).toEqual(relays.map((r) => r.url).sort());
+  for (const me of [ada, grace]) expect([...new Set(me.outside.map((u) => u.replace(/\/$/, '')))].sort()).toEqual([`${REGISTRY}/nostr-tools`, TGZ_URL, ...relays.map((r) => r.url)].sort());
 
   // Ada asks, Grace accepts.
   await add(ada, grace, 'Grace', 'Hello Grace, it is Ada. Did the moth survive?');
