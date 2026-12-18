@@ -23,8 +23,11 @@ static int verify_file(void) {
     struct utsname system;
     if (uname(&system) || strcmp(system.sysname, "WOrS") || strcmp(system.machine, "x86_64"))
         return 11;
+    if (getuid() != 1000 || geteuid() != getuid() || getgid() != 1000 || getegid() != getgid()
+        || getgroups(0, NULL) != 0)
+        return 12;
     struct stat info;
-    if (stat("/wors", &info) || !S_ISDIR(info.st_mode))
+    if (stat("/wors", &info) || !S_ISDIR(info.st_mode) || info.st_uid != getuid() || info.st_gid != getgid())
         return 1;
     if (access("/wors", R_OK | X_OK) || access("/wors/os/kernel.js", F_OK | R_OK)
         || access("/wors/os/kernel.js", W_OK) != -1 || errno != EACCES

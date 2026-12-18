@@ -20,6 +20,10 @@
 
 namespace mlibc {
 
+// All native guest programs currently run as the standalone desktop user.
+static constexpr uid_t desktop_uid = 1000;
+static constexpr gid_t desktop_gid = 1000;
+
 extern "C" void __wors_start_thread();
 
 struct ThreadBootstrap {
@@ -93,6 +97,16 @@ pid_t Sysdeps<GetTid>::operator()() {
 
 pid_t Sysdeps<GetPid>::operator()() {
     return wors_call(WORS_GET_PID, 0, 0, 0, 0);
+}
+
+uid_t Sysdeps<GetUid>::operator()() { return desktop_uid; }
+uid_t Sysdeps<GetEuid>::operator()() { return desktop_uid; }
+gid_t Sysdeps<GetGid>::operator()() { return desktop_gid; }
+gid_t Sysdeps<GetEgid>::operator()() { return desktop_gid; }
+
+int Sysdeps<GetGroups>::operator()(size_t, gid_t *, int *count) {
+    *count = 0;
+    return 0;
 }
 
 int Sysdeps<Uname>::operator()(struct utsname *name) {
@@ -227,6 +241,8 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int 
         return -result;
     *out = {};
     out->st_size = info.size;
+    out->st_uid = desktop_uid;
+    out->st_gid = desktop_gid;
     switch (info.kind) {
     case WORS_CONSOLE: out->st_mode = S_IFCHR | 0666; break;
     case WORS_ENTROPY_DEVICE: out->st_mode = S_IFCHR | 0444; break;

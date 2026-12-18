@@ -647,3 +647,19 @@ diff --git a/Source/ThirdParty/xdgmime/src/xdgmimecache.h b/Source/ThirdParty/xd
  #define _xdg_mime_cache_new_from_file                 XDG_RESERVED_ENTRY(cache_new_from_file)
  #define _xdg_mime_cache_ref                           XDG_RESERVED_ENTRY(cache_ref)
  #define _xdg_mime_cache_unref                         XDG_RESERVED_ENTRY(cache_unref)
+diff --git a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
+--- a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
++++ b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
+@@ -96,10 +96,12 @@
+
+ void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationParameters&)
+ {
++#if !OS(WORS)
+     struct sigaction signalAction { };
+     RELEASE_ASSERT(!sigemptyset(&signalAction.sa_mask));
+     signalAction.sa_handler = SIG_IGN;
+     RELEASE_ASSERT(!sigaction(SIGPIPE, &signalAction, nullptr));
++#endif // WOrS sockets return EPIPE without delivering SIGPIPE.
+ #if ENABLE(LLVM_PROFILE_GENERATION) && USE(GLIB)
+     // __llvm_profile_dump() is not async-signal-safe but losing profile
+     // data from auxiliary processes would make PGO collection impractical.
