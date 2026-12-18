@@ -219,3 +219,20 @@ bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-jsc.img . \
 python3 metal/test-boot.py .cache/metal/wors-jsc.img .cache/metal/jsc-smoke \
     --packaged-assets --cpu max --program-marker WORS_JSC_SMOKE_PASSED
 ```
+
+## Package browser fonts
+
+Native Fontconfig reads a minimal configuration and the DejaVu font files from
+the guest's boot volume. Supply the matching font license along with the font
+directory. Fontconfig can discover and use these fonts with its in-memory cache
+when the FAT filesystem is read-only.
+
+On a Debian build host with `fonts-dejavu-core` installed:
+
+```sh
+bash metal/browser/runtime-root.sh /usr/share/fonts/truetype/dejavu \
+    /usr/share/doc/fonts-dejavu-core/copyright .cache/metal/browser-root
+```
+
+Pass `--guest-root .cache/metal/browser-root` to `metal/make-image.sh` so the
+font configuration and font files are available at their native guest paths.
