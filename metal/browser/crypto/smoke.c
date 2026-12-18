@@ -23,9 +23,14 @@ int main(void) {
             gpgrt_lock_lock(&lock) || gpgrt_lock_unlock(&lock) || gpgrt_lock_destroy(&lock))
         return 1;
     if (!gcry_check_version(GCRYPT_VERSION) ||
-            gcry_control(GCRYCTL_DISABLE_SECMEM, 0) ||
+            gcry_control(GCRYCTL_INIT_SECMEM, 16384, 0) ||
             gcry_control(GCRYCTL_INITIALIZATION_FINISHED, 0))
         return 2;
+    void *secure = gcry_malloc_secure(sizeof(first));
+    if (!secure || !gcry_is_secure(secure))
+        return 5;
+    gcry_randomize(secure, sizeof(first), GCRY_STRONG_RANDOM);
+    gcry_free(secure);
     gcry_md_hash_buffer(GCRY_MD_SHA256, digest, "abc", 3);
     if (memcmp(digest, expected_digest, sizeof(digest)))
         return 3;
