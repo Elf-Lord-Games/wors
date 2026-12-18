@@ -10,6 +10,7 @@
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 #include <wors/memory.h>
@@ -19,6 +20,9 @@
 static _Thread_local int counter = 41;
 
 static int verify_file(void) {
+    struct utsname system;
+    if (uname(&system) || strcmp(system.sysname, "WOrS") || strcmp(system.machine, "x86_64"))
+        return 11;
     struct stat info;
     if (stat("/wors", &info) || !S_ISDIR(info.st_mode))
         return 1;

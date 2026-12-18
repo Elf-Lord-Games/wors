@@ -7,7 +7,14 @@ WebKitWebView *wors_wpe_create_browser(GError **error)
     g_autoptr(WPEDisplay) display = wpe_display_headless_new();
     if (!wpe_display_connect(display, error))
         return NULL;
+#ifdef __wors__
+    wpe_display_set_primary(display);
+    g_autoptr(WebKitSettings) settings = webkit_settings_new();
+    g_autoptr(WebKitNetworkSession) session = webkit_network_session_new_ephemeral();
+    return g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "settings", settings, "network-session", session, NULL);
+#else
     return g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, NULL);
+#endif
 }
 
 static void render_frame(WPEView *view, WPEBuffer *buffer, gpointer data)

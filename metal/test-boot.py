@@ -46,6 +46,8 @@ DESKTOP = "WORS_METAL: QuickJS read WOrS desktop files from the boot disk"
 DISK_PROGRAM_STARTED = "WORS_METAL: disk program reached user mode"
 DISK_PROGRAM_SPINNING = "WORS_METAL: disk program polling without yielding"
 DISK_PROGRAM_EXITED = "WORS_METAL: executed user program from EFI disk"
+NATIVE_BROWSER_FRAME = "WORS_NATIVE_BROWSER_FRAME_VERIFIED"
+NATIVE_BROWSER_INPUT = "WORS_NATIVE_BROWSER_INPUT_VERIFIED"
 WORKER_STARTED = "WORS_METAL: background program reached user mode"
 WORKER_EXITED = "WORS_METAL: executed background program from EFI disk"
 HOST = "WORS_METAL: host core served the WOrS desktop through an in-memory connection"
@@ -261,7 +263,7 @@ def smoke_test(args, work, scratch=None, reboot=False):
     qmp = work / "qmp.sock"
     serial_path = work / "serial.log"
     command = [
-        "qemu-system-x86_64", "-machine", f"{args.machine},accel=tcg", "-m", "256",
+        "qemu-system-x86_64", "-machine", f"{args.machine},accel=tcg", "-m", str(args.memory),
         "-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf_code}",
         "-drive", f"if=pflash,format=raw,file={vars_path}",
         "-boot", "order=c", "-vga", "std", "-display", "none", "-monitor", "none",
@@ -308,13 +310,25 @@ def smoke_test(args, work, scratch=None, reboot=False):
                         check_network_host(port, args.image.resolve())
                 if args.worker_program:
                     wait_for_marker(process, serial_path, WORKER_EXITED)
+                if args.native_browser:
+                    wait_for_marker(process, serial_path, NATIVE_BROWSER_FRAME, timeout=90)
+                    picture = work / "framebuffer-native-browser.ppm"
+                    with open_qmp(qmp) as stream:
+                        set_key(stream, "b", True)
+                        set_key(stream, "b", False)
+                        wait_for_marker(process, serial_path, NATIVE_BROWSER_INPUT, timeout=30)
+                        wait_for_marker(process, serial_path, DISK_PROGRAM_EXITED)
+                        qmp_command(stream, "screendump", {"filename": str(picture)})
+                    width, _, pixels = read_framebuffer(picture)
+                    if pixel_at(pixels, width, 8, 14) != (51, 177, 83) or pixel_at(pixels, width, 80, 14) != (19, 51, 92):
+                        raise RuntimeError("Native WPE did not present the expected post-input CSS colors")
                 program_marker = args.program_marker
                 if args.mlibc:
                     program_marker = "mlibc guest passed"
                 if args.glib:
                     program_marker = "GLib guest passed"
                 if program_marker:
-                    wait_for_marker(process, serial_path, program_marker)
+                    wait_for_marker(process, serial_path, program_marker, timeout=args.program_timeout)
                     wait_for_marker(process, serial_path, DISK_PROGRAM_EXITED)
                 if args.user_program:
                     if DISK_PROGRAM_EXITED in serial_path.read_text(errors="replace"):
@@ -387,13 +401,16 @@ def main():
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--machine", default="q35", help="QEMU machine type, such as pc-q35-10.0")
     parser.add_argument("--cpu", help="QEMU CPU model, such as max")
+    parser.add_argument("--memory", type=int, default=256, help="guest physical memory in MiB")
     parser.add_argument("--quickjs", action="store_true", help="require a JavaScript evaluation marker")
     parser.add_argument("--packaged-assets", action="store_true", help="boot only the VirtIO disk and check its desktop files")
     startup = parser.add_mutually_exclusive_group()
     startup.add_argument("--user-program", action="store_true", help="require the disk-loaded user program demo")
     startup.add_argument("--mlibc", action="store_true", help="require the disk-loaded mlibc smoke test")
     startup.add_argument("--glib", action="store_true", help="require the disk-loaded GLib smoke test")
+    startup.add_argument("--native-browser", action="store_true", help="verify native WPE rendering and keyboard-driven DOM updates")
     startup.add_argument("--program-marker", help="require this serial message and a successful startup program exit")
+    parser.add_argument("--program-timeout", type=float, default=5, help="seconds to wait for a startup program marker")
     parser.add_argument("--worker-program", action="store_true", help="require the disk-loaded background program demo")
     parser.add_argument("--host-core", action="store_true", help="also require the WOrS HTTP host check")
     parser.add_argument("--network", action="store_true", help="use a QEMU VirtIO NIC with loopback-only forwarding")
@@ -406,6 +423,8 @@ def main():
         parser.error("--glib requires --packaged-assets")
     if args.program_marker and not args.packaged_assets:
         parser.error("--program-marker requires --packaged-assets")
+    if args.native_browser and not args.packaged_assets:
+        parser.error("--native-browser requires --packaged-assets")
     if args.worker_program and not args.packaged_assets:
         parser.error("--worker-program requires --packaged-assets")
     if args.host_core and not args.packaged_assets:
@@ -428,6 +447,8 @@ def main():
             print("The standalone guest ran the statically linked mlibc program to completion.")
         if args.glib:
             print("The standalone guest ran the GLib event loop, thread, and encoding test to completion.")
+        if args.native_browser:
+            print("Native WPE rendered JavaScript-generated DOM and CSS, then changed the guest framebuffer in response to keyboard input.")
         if args.network and args.host_core:
             print("The standalone host served the WOrS desktop files and host info over TCP.")
         return

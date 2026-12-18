@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #include <wors/thread.h>
 #include <wors/process.h>
@@ -92,6 +93,18 @@ pid_t Sysdeps<GetTid>::operator()() {
 
 pid_t Sysdeps<GetPid>::operator()() {
     return wors_call(WORS_GET_PID, 0, 0, 0, 0);
+}
+
+int Sysdeps<Uname>::operator()(struct utsname *name) {
+    if (!name)
+        return EFAULT;
+    *name = {};
+    strcpy(name->sysname, "WOrS");
+    strcpy(name->nodename, "wors");
+    strcpy(name->release, "experimental");
+    strcpy(name->version, "standalone");
+    strcpy(name->machine, "x86_64");
+    return 0;
 }
 
 int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {

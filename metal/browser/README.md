@@ -236,3 +236,25 @@ bash metal/browser/runtime-root.sh /usr/share/fonts/truetype/dejavu \
 
 Pass `--guest-root .cache/metal/browser-root` to `metal/make-image.sh` so the
 font configuration and font files are available at their native guest paths.
+
+## Build and exercise native WPE
+
+The WPE port statically links the browser, WebProcess, and NetworkProcess
+against the WOrS SDK. It uses the WPE headless view, software Skia rendering,
+native process launch, and a shared-memory framebuffer transport.
+
+```sh
+bash metal/browser/build.sh .cache/metal/wpewebkit-2.54.0.tar.xz \
+    .cache/metal/wpe-deps/sysroot .cache/metal/wpe-browser
+bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-browser.img . \
+    --user-program .cache/metal/wpe-browser/wors-browser.elf \
+    --auxiliary-program .cache/metal/wpe-browser/WPEWebProcess \
+    --auxiliary-program .cache/metal/wpe-browser/WPENetworkProcess \
+    --guest-root .cache/metal/browser-root
+python3 metal/test-boot.py .cache/metal/wors-browser.img .cache/metal/browser-smoke \
+    --packaged-assets --cpu max --memory 1024 --native-browser
+```
+
+The test requires the browser to execute JavaScript that creates a styled DOM
+element, present its pixels to the native framebuffer, and change the pixels
+in response to a keyboard event delivered by QEMU.
