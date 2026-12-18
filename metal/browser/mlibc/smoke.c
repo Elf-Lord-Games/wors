@@ -87,6 +87,8 @@ static int verify_mappings(void) {
         return 1;
     if (area[0] || area[page] || area[2 * page])
         return 2;
+    if (mlock(area + 1, 2 * page) || munlock(area + 1, 2 * page))
+        return 10;
     area[0] = 'a';
     area[page] = 'b';
     area[2 * page] = 'c';
@@ -99,7 +101,8 @@ static int verify_mappings(void) {
     if (posix_madvise(area, page, POSIX_MADV_DONTNEED) || area[0] != 'a'
         || madvise(area + page, page, MADV_DONTNEED) || area[page] != 0 || area[2 * page] != 'c')
         return 8;
-    if (munmap(area + page, page) || mprotect(area, 2 * page, PROT_READ) != -1 || errno != ENOMEM)
+    if (munmap(area + page, page) || mlock(area, 2 * page) != -1 || errno != ENOMEM
+        || mprotect(area, 2 * page, PROT_READ) != -1 || errno != ENOMEM)
         return 5;
     char *replacement = mmap(area + page, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (replacement != area + page || replacement[0] || area[0] != 'a' || area[2 * page] != 'c')

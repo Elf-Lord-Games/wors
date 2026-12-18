@@ -521,6 +521,14 @@ int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
     return -wors_call(WORS_SHARED_MEMORY_SIZE, fd, size, 0, 0);
 }
 
+int Sysdeps<Mlock>::operator()(const void *address, size_t size) {
+    return -wors_call(WORS_RESIDENT_RANGE, reinterpret_cast<uintptr_t>(address), size, 0, 0);
+}
+
+int Sysdeps<Munlock>::operator()(const void *address, size_t size) {
+    return -wors_call(WORS_RESIDENT_RANGE, reinterpret_cast<uintptr_t>(address), size, 0, 0);
+}
+
 int Sysdeps<VmUnmap>::operator()(void *address, size_t size) {
     return -wors_call(WORS_UNMAP, reinterpret_cast<uintptr_t>(address), size, 0, 0);
 }

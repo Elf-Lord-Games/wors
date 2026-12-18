@@ -186,6 +186,20 @@ fn userWritable(address: usize, length: usize) bool {
     return true;
 }
 
+fn residentRange(address: usize, length: usize) isize {
+    if (length == 0) return 0;
+    if (address < code_address or address >= user_address_end or length > user_address_end - address) return -12;
+    const pages = active_pages orelse return -38;
+    const first = (address - code_address) / page_size;
+    const last = (address - code_address + length - 1) / page_size;
+    for (pages[first .. last + 1]) |mapping| {
+        if (mapping & 0x000f_ffff_ffff_f000 == 0) return -12;
+    }
+    // The native kernel has no swap or page eviction. Every backed user
+    // page stays resident until its owner explicitly releases the mapping.
+    return 0;
+}
+
 fn writeUser(address: usize, source: []const u8) void {
     var copied: usize = 0;
     while (copied < source.len) {
@@ -1146,6 +1160,7 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             return if (shared_memory.size(descriptor.shared) == length) 0 else -95;
         },
         54 => return nextDirectory(address, length, destination),
+        55 => return residentRange(address, length),
         else => return -38, // ENOSYS
     }
 }

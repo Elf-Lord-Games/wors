@@ -126,6 +126,9 @@ Calls 51–53 allocate and map shared memory; mappings retain their backing
 after a descriptor is closed. Call 54 enumerates FAT directory entries for
 the native libc. The socket fixture verifies that data and changes to a
 shared page are visible across separate guest address spaces.
+Call 55 checks whether a user address range has physical backing. The native
+kernel does not swap or evict backed user pages, so mlibc uses this check to
+implement memory locking for WebKit's cryptographic memory pools.
 The smoke test sends a request from the worker and verifies the renderer's
 reply before the worker can exit.
 The test sends Space

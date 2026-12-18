@@ -120,7 +120,9 @@ def wait_for_marker(process, serial_path, marker, timeout=5, count=1):
         log = serial_path.read_text(errors="replace") if serial_path.exists() else ""
         if log.count(marker) >= count:
             return log
-        if "WORS_METAL: boot failed:" in log or process.poll() is not None:
+        if ("WORS_METAL: boot failed:" in log
+                or "WORS_METAL: optional disk program exited with status " in log
+                or process.poll() is not None):
             raise RuntimeError(f"QEMU stopped before {marker!r}:\n{log}")
         time.sleep(0.1)
     raise RuntimeError(f"Timed out waiting for {marker!r}:\n{log}")
