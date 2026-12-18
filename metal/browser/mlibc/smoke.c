@@ -59,6 +59,10 @@ static int verify_file(void) {
     rewinddir(directory);
     if (!found || !readdir(directory) || closedir(directory))
         return 9;
+    char link_target[64];
+    if (readlink("/wors/os/kernel.js", link_target, sizeof(link_target)) != -1 || errno != EINVAL
+        || readlink("/wors/nonexistent-file", link_target, sizeof(link_target)) != -1 || errno != ENOENT)
+        return 10;
     return 0;
 }
 

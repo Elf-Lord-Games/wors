@@ -251,6 +251,14 @@ int Sysdeps<Access>::operator()(const char *path, int mode) {
     return 0;
 }
 
+int Sysdeps<Readlink>::operator()(const char *path, void *, size_t, ssize_t *) {
+    // The native FAT filesystem has no symbolic links. Preserve lookup errors
+    // for missing paths and report EINVAL for existing regular files or directories.
+    struct stat info;
+    int error = sysdep<Stat>(fsfd_target::path, -1, path, AT_SYMLINK_NOFOLLOW, &info);
+    return error ? error : EINVAL;
+}
+
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int origin, off_t *out) {
     auto result = wors_call(WORS_SEEK_FD, fd, offset, origin, 0);
     if (result < 0)
