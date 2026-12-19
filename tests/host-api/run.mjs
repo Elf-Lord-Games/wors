@@ -19,6 +19,7 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 
 function arg(name) {
   const i = process.argv.indexOf(name);
@@ -295,6 +296,31 @@ describe('the header and origin guard', () => {
 });
 
 // ------------------------------------------------------------ static files
+
+/** Sends raw bytes and gives back the status of the first answer (0 if the host just hangs up). */
+function rawStatus(text) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: BASE.hostname, port: Number(PORT) }, () => socket.write(text));
+    let got = '';
+    socket.setTimeout(10000, () => { socket.destroy(); reject(new Error('no answer')); });
+    socket.on('data', (c) => { got += c.toString('latin1'); if (got.includes('\r\n')) socket.destroy(); });
+    socket.on('close', () => resolve(Number((/^HTTP\/1\.[01] (\d{3})/.exec(got) || [])[1] || 0)));
+    socket.on('error', reject);
+  });
+}
+
+describe('the engine\'s network is not for network clients', () => {
+  it('CONNECT is refused, with or without the header', async () => {
+    for (const head of ['', 'X-WOrS-Host: 1\r\n']) {
+      const status = await rawStatus(`CONNECT 127.0.0.1:${PORT} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\n${head}\r\n`);
+      assert.ok(status === 0 || status >= 400, `CONNECT answered ${status}`);
+    }
+  });
+
+  it('GET /_host/dns is 404, with or without the header', async () => {
+    for (const headers of [{}, H]) assert.equal((await request('GET', '/_host/dns?name=example.org', { headers })).status, 404);
+  });
+});
 
 describe('static files', () => {
   it('/ is WOrS', async () => {

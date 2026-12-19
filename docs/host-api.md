@@ -196,6 +196,18 @@ Leaves the current Wi-Fi network (it stays saved). **200** with the `GET /_host/
 
 `{"ssid": "Home"}`. Deletes the saved network. **200** `{"ok": true, "forgotten": 1}`. **404** nothing saved by that name.
 
+## The engine's network
+
+On the WOrS kernel, the browser engine is native programs, and they reach the network through the host. These answer **only connections the platform marks as coming from such a program** ([`conn.guest`](host-hooks.md#listenhost-port-onconnection)), and need no `X-WOrS-Host` header. Anything else gets **403** for `CONNECT` (**501** from a host without them) and **404** for `/_host/dns`, as if they weren't there. Web pages can't send `CONNECT` at all: `fetch()` forbids it. A host without the hooks behind them answers **501**.
+
+### `CONNECT host:port`
+
+`CONNECT 93.184.215.14:443 HTTP/1.1`, with an IPv4 address, `[IPv6]` or a name. **200 Connection Established**, then the connection carries bytes both ways unchanged until either side closes it. TLS stays inside the engine; the host never sees what's in it. **400** not `host:port` with a port from 1 to 65535, **403** the machine won't connect there, **502** refused, **503** no network, **504** no answer.
+
+### `GET /_host/dns?name=example.org`
+
+**200** `{"name": "example.org", "addresses": ["93.184.215.14"]}`, IPv4 first. **400** not a host name, **404** the name has no address, **503** no network or DNS server, **504** no DNS server answered.
+
 ## Test mode
 
 Power, disks and Wi-Fi can't be used for real in CI, and nobody wants a test to erase their disk. So every host has a **test mode**: the same HTTP API, guard and static files, in front of a **fake machine** that never touches hardware, runs no tool, and behaves exactly as described here. Any host that implements the fake machine can be checked by the same conformance suite, [`tests/host-api/run.mjs`](../tests/host-api/run.mjs):

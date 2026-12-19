@@ -55,6 +55,7 @@ The core always passes `'127.0.0.1'` and the configured port. A TCP socket liste
 | `conn.onData` | Set by the core, inside `onConnection`. Call it with each chunk of bytes received (`Uint8Array`), and with `null` when the client closes its side. |
 | `conn.write(bytes)` | Send all of these bytes. It may queue a copy and return at once, or block until they're sent. The core may reuse `bytes` afterwards. It returns `false` if the connection is gone or closing. |
 | `conn.close()` | Close the connection, **after** sending everything written to it. Calling it twice is harmless. |
+| `conn.guest` | Set by the platform, before `onConnection`. `true` only when the connection comes from a program on this machine that the platform vouches for: on the WOrS kernel, a stream a native program opened with `WORS_HOST_CONNECT`. Never set it for a TCP client. It unlocks `CONNECT` and `GET /_host/dns`. |
 
 Two ordering rules follow from how the core uses a connection:
 
@@ -111,6 +112,9 @@ machine = {
   wifiConnect(ssid, password | null),
   wifiDisconnect(device),
   wifiForget(ssid) → count,
+  // the engine's network, optional
+  dial(host, port) → conn,
+  resolve(name) → [address],
   // test mode only
   fake: { reset(scenario), state() → {scenario, power} },
 }
@@ -182,6 +186,14 @@ The core works out `state` and `internet` from this. It answers **404** for Wi-F
 Throw **401** `'wrong password'` or `'this network needs a password'`, **404** if no network by that name is in range, **502** if it wouldn't connect, and **504** if that took more than 45 seconds.
 
 **`wifiDisconnect(device)`** leaves the current network; it stays saved. **`wifiForget(ssid)`** deletes the saved network and returns how many profiles were deleted. The core answers **404** for `0`. Forgetting the connected network disconnects it.
+
+### The engine's network
+
+A browser engine running as native programs on this machine, as on the WOrS kernel, has no network of its own. It opens connections and looks up names through the host, which calls these. Both are optional: without them the core answers **501**.
+
+**`dial(host, port)`** opens a TCP connection and returns it once it's established, as an object shaped like a `listen` connection: the core sets `onData`, and calls `write` and `close`. `host` is an IPv4 or IPv6 address, or a name the machine resolves itself. Throw **502** if it was refused, **503** with no network, **504** if it took too long, and **403** for an address the machine won't connect to.
+
+**`resolve(name)`** returns the name's addresses as strings, IPv4 first. The core has already checked the name and made it lower case, without a final dot. Return `[]` if it has none (the core answers **404**), and throw **503** with no network or DNS server, **504** if no server answered.
 
 ### Test mode
 
