@@ -4,6 +4,8 @@ import W, { fs, proc, req, norm, VERSION } from '../../os/sdk.js';
 import * as gh from '../../os/gh.js';
 import { runARM } from '../../os/arm/run.js';
 import { runWASI, runNode, isWasm } from '../../os/run.js';
+import { chatStore, cleanText, problem, OUTBOX } from '../../os/chat/store.js';
+import { formatDate, formatTime } from '../../os/prefs.js';
 import { INSTALLABLE } from '../store/installable.js';
 import { install as installApp, slugOf, sourceId } from '../store/install.js';
 
@@ -345,6 +347,7 @@ WASI       wasm <file.wasm> [args...]   WebAssembly on the browser's engine; see
            Try wasi-hello, wasi-wc, wasi-cp, qjs. Pipes, redirects and Ctrl+C work for both.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
+People     chat   chat <name> [-n N]   chat <name> <message>   (lists people, shows a conversation, sends)
 npm        npm install <pkg>[@range]..   npm uninstall <pkg>..   npm ls   npm search <words>   npm apps [words]
            in a project: npm install (its package.json, into ./node_modules)   npm run [script]   node <script>
            npx <pkg> (install and launch a WOrS app package)   Packages go in /node_modules.
@@ -789,6 +792,30 @@ const COMMANDS = {
     if (sub !== 'install') return lines.concat(`426 Upgrade Required. Run \`update install\` to install ${u.latest.tag}.`).join('\n');
     const r = await W.update.install(u.latest.tag);
     return lines.concat(r.note || 'Installed.', r.reboot ? 'Run `reboot` to start using it.' : '').filter(Boolean).join('\n');
+  },
+  // Everything here is a file in ~/Chat: sending writes one to ~/Chat/.outbox and the desktop does the rest.
+  async chat(args) {
+    const store = chatStore(fs);
+    const on = (await store.status())?.on;
+    if (!args.length) {
+      const people = await store.people();
+      const known = people.filter((p) => p.state === 'accepted'), waiting = people.filter((p) => p.state === 'request').length;
+      const lines = known.map((p) => `${`${p.backend}/${p.id}`.padEnd(24)} ${p.name}${p.unread ? `  (${p.unread} unread)` : ''}`);
+      if (waiting) lines.push(`${waiting} ${waiting === 1 ? 'stranger wants' : 'strangers want'} to chat. Open Chat to see.`);
+      if (!lines.length) lines.push('Nobody yet. Open Chat to add someone.');
+      if (!on) lines.push('Chat is off. Open Chat to turn it on.');
+      return lines.join('\n');
+    }
+    const [name, ...rest] = args;
+    const person = await store.find(name);
+    if (!rest.length || rest[0] === '-n') {
+      const n = Math.max(1, parseInt(rest[1] || '20', 10) || 20);
+      const messages = await store.messages(person, n);
+      return messages.map((m) => `${formatDate(new Date(m.at))} ${formatTime(new Date(m.at))}  ${m.from === 'me' ? 'You' : person.name}: ${cleanText(m.text).replace(/\n/g, '\n    ')}`).join('\n') || `Nothing said yet to ${person.name}.`;
+    }
+    if (!on) throw problem(503, 'Chat is off. Open Chat to turn it on.');
+    const { id } = await store.queue(person, rest.join(' '));
+    return `202 Accepted: ${OUTBOX}/${id}.json, to ${person.name}.`;
   },
   async notify(args) {
     if (!args.length) throw new Error('usage: notify <title> [body]');

@@ -68,7 +68,7 @@ function toHttpError(e) {
 const str = (description) => ({ type: 'string', description });
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
 const PATH = str('Absolute WOrS path. ~ means /home/user.');
-const APPS = ['terminal', 'files', 'notepad', 'code', 'browser', 'taskmgr', 'settings', 'photos', 'media', 'store', 'assistant', 'calendar', 'clock', 'weather', 'contacts', 'writer', 'sheets', 'slides'];
+const APPS = ['terminal', 'files', 'notepad', 'code', 'browser', 'taskmgr', 'settings', 'photos', 'media', 'store', 'assistant', 'calendar', 'clock', 'weather', 'contacts', 'chat', 'writer', 'sheets', 'slides'];
 
 const TOOLS = [
   { name: 'list_directory', description: 'List a directory (GET fs/<path>). Returns one line per entry: type, size, name.', input_schema: object({ path: PATH }) },
@@ -128,13 +128,15 @@ const trashName = (p) => p.split('/').pop();
  * Settings > Assistant > Ask before (--assistant-ask in /etc/kernel.css)
  * decides: changes that can be undone just happen, with an Undo button,
  * unless it is "everything"; destructive ones ask unless it is "nothing";
- * turning on code (a JS snippet) always asks. guides.js askFor() sorts them.
+ * turning on code (a JS snippet) always asks, and so does anything that could
+ * send a chat message. guides.js askFor() sorts them.
  */
 async function confirmation(name, input) {
   const level = readAsk(await fs.read('/etc/kernel.css').catch(() => ''));
   const kind = askFor(name, input, wpath, { safeCommand: commandIsSafe, exists: await existing(name, input) });
   if (kind === 'none') return null;
   if (kind === 'code') return codeConfirmation(name, input);
+  if (kind === 'chat') return chatConfirmation(name, input);
   if (kind === 'reversible' && level !== 'everything') return null;
   if (kind === 'destructive' && level === 'nothing') return null;
   return describeConfirmation(name, input);
@@ -146,6 +148,11 @@ async function existing(name, input) {
 }
 function codeConfirmation(name, input) {
   return { title: 'Turn on JavaScript? It is code, and it will run in the WOrS shell with full access.', requests: [`${name} ${describe(name, input)}`, input.content ? input.content.slice(0, 400) : ''].filter(Boolean) };
+}
+/** Shows all of it: what would be sent is what you're agreeing to. */
+function chatConfirmation(name, input) {
+  const to = [input.path, input.from, input.to].filter(Boolean).join(' -> ');
+  return { title: 'Let the Assistant use Chat? This could send a message to someone, or use your chat keys. A message can\'t be unsent.', requests: [name === 'run_command' ? `$ ${input.command}` : `${input.method || name} ${to}`, input.content || (typeof input.body === 'string' ? input.body : input.body ? JSON.stringify(input.body) : '')].filter(Boolean) };
 }
 async function describeConfirmation(name, input) {
   switch (name) {
@@ -433,7 +440,7 @@ The filesystem:
 - /apps/*.wapp are installed apps (JSON: name, icon, entry). /boot/kernel.js is the kernel's source. Never delete it.
 - Writing under /boot needs sudo: use the syscall tool with sudo: true, or "sudo" in run_command. /etc does not.
 
-System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts, writer, sheets, slides. Notepad, code, writer (.docx), sheets (.xlsx, .csv) and slides (.pptx) take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: Unix-like, with pipes, > and >>.
+System apps for launch_app: terminal, files, notepad, code, browser, taskmgr, settings, photos, media, store, calendar, clock, weather, contacts, chat, writer, sheets, slides. Notepad, code, writer (.docx), sheets (.xlsx, .csv) and slides (.pptx) take {"path"}, files takes {"path"}, browser takes {"url"}. The Terminal shell is wsh: Unix-like, with pipes, > and >>.
 
 Guides: reference text you load with read_guide when a task needs it, instead of guessing. Load the one that fits before you start; you don't need to say so. Some writes answer 428 Precondition Required until you have read their guide.
 {{guides}}

@@ -46,6 +46,21 @@ Everything happens in the browser: the registry and its tarballs send CORS heade
 `os/npm.js` does the rest. It works the same in WOrS Lite, the desktop
 app and on bare metal.
 
+## Pinning
+
+Code that installs a package for you can insist on one exact copy:
+
+```js
+WOrS.npm.install(['nostr-tools@2.26.1'], {
+  pins: { 'nostr-tools': { version: '2.26.1', integrity: 'sha512-…', complete: true } },
+});
+```
+
+The tarball then has to match that sha512 as well as the registry's. Anything that
+isn't listed, dependencies included, is refused with a `422`. `complete` says the
+package works without its dependencies, so none are installed. [Chat](chat.md#where-a-backend-comes-from)
+gets its backend this way.
+
 ## Projects: `npm install` and `npm run`
 
 In a folder with a `package.json` (a clone of WOrS, say), `npm install` with no

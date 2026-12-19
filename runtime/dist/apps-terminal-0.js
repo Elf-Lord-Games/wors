@@ -174,6 +174,12 @@ async function untgz(tgz) {
   }
   return files2;
 }
+async function sha512(blob) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  if (!subtle) throw fail(501, "there's no SubtleCrypto here (not a secure context), so nothing can be checked");
+  const digest = new Uint8Array(await blob.arrayBuffer().then(subtle.digest.bind(subtle, "SHA-512")));
+  return `sha512-${btoa(String.fromCharCode(...digest))}`;
+}
 async function verify(blob, dist, name) {
   const subtle = globalThis.crypto && globalThis.crypto.subtle;
   const sri = String(dist.integrity || "").split(/\s+/).find((s) => s.startsWith("sha512-"));
@@ -217,19 +223,24 @@ async function place(ctx, name, range, root, top) {
   const dir = `${root}/${name}`;
   const alias = unalias(range);
   if (alias) range = alias.range;
+  const pin = ctx.pins && ctx.pins[name];
+  if (ctx.pins && !(pin && !alias && pin.version === range)) throw fail(422, `${name}@${range} isn't on the list of packages to install. Not installing it.`);
   const doc = await packument(ctx, alias ? alias.name : name);
+  if (pin && !(doc.versions && doc.versions[pin.version])) throw fail(404, `${name}@${pin.version} is no longer in the registry`);
   const v = pickVersion(doc, range);
   const existing = await readPkg(dir);
-  if (existing && (existing.version === v.version || !top && satisfies(existing.version, range))) {
+  if (existing && !pin && (existing.version === v.version || !top && satisfies(existing.version, range))) {
     ctx.claimed.set(dir, existing.version);
     return { name, version: existing.version, dir, pkg: existing, fresh: false };
   }
   ctx.claimed.set(dir, v.version);
   const dist = v.dist || {};
   if (!dist.tarball) throw fail(502, `${name}@${v.version} has no tarball`);
+  if (pin && new URL(dist.tarball).origin !== new URL(ctx.registry).origin) throw fail(502, `${name}@${v.version}: the registry points to another server, ${new URL(dist.tarball).host}. Not downloading it.`);
   ctx.log(`GET ${dist.tarball}`);
   const tgz = await (await get(dist.tarball, `${name}@${v.version}`)).blob();
   const checked = await verify(tgz, dist, `${name}@${v.version}`);
+  if (pin && await sha512(tgz) !== pin.integrity) throw fail(422, `${name}@${v.version} isn't the copy WOrS checked: its sha512 is different. Not installing it.`);
   const files2 = await untgz(tgz);
   if (existing) await fs.rm(dir, { recursive: true });
   let pkg = null;
@@ -248,6 +259,7 @@ async function place(ctx, name, range, root, top) {
     ctx.log(`  ${name} ships a built site, with its dependencies bundled in: not installing them`);
     return { name, version: v.version, dir, pkg, fresh: true };
   }
+  if (pin && pin.complete) return { name, version: v.version, dir, pkg, fresh: true };
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
@@ -335,17 +347,17 @@ ${tag}`) : tag + "\n" + html);
   return path;
 }
 async function install(specs, { log = () => {
-} } = {}) {
+}, pins = null } = {}) {
   if (typeof specs === "string") specs = [specs];
   if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT };
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT, pins };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
     const { name, range } = parseSpec(spec);
     const placed = await place(ctx, name, range, ROOT, true);
-    const app = await makeApp(placed.pkg, placed.dir);
+    const app = pins ? null : await makeApp(placed.pkg, placed.dir);
     world.explicit[name] = { version: placed.version, range: range === "latest" ? `^${placed.version}` : range, ...app ? { app } : {} };
     packages.push({ name, version: placed.version, dir: placed.dir, app, fresh: placed.fresh });
   }
@@ -512,7 +524,7 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
 
 // os/prefs.js
 var blockRe = (tag) => new RegExp(`/\\* wors:${tag} \\*/[\\s\\S]*?/\\* /wors:${tag} \\*/\\n?`);
@@ -598,20 +610,20 @@ var SHORTCUTS_FILE = "/etc/shortcuts.json";
 function themeSlug(name) {
   return String(name || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "theme";
 }
-var themePath = (slug2) => `${THEMES_DIR}/${slug2}.css`;
+var themePath = (slug3) => `${THEMES_DIR}/${slug3}.css`;
 var activeRe = /\/\* wors:active-theme \*\/\n?@import url\("themes\/([a-z0-9-]+)\.css"\);\n?\/\* \/wors:active-theme \*\/\n?/;
 function activeTheme(userCss) {
   const m = String(userCss || "").match(activeRe);
   return m ? m[1] : "";
 }
-function setActiveTheme(userCss, slug2) {
+function setActiveTheme(userCss, slug3) {
   const t = String(userCss || "").replace(activeRe, "");
-  return slug2 ? `/* wors:active-theme */
-@import url("themes/${themeSlug(slug2)}.css");
+  return slug3 ? `/* wors:active-theme */
+@import url("themes/${themeSlug(slug3)}.css");
 /* /wors:active-theme */
 ${t}` : t;
 }
-function themeMeta(css, slug2 = "") {
+function themeMeta(css, slug3 = "") {
   const m = String(css || "").match(/^\s*\/\* wors-theme (\{.*?\}) \*\//);
   let meta = {};
   if (m) {
@@ -621,7 +633,7 @@ function themeMeta(css, slug2 = "") {
       meta = {};
     }
   }
-  return { ...meta, name: String(meta.name || slug2 || "Untitled") };
+  return { ...meta, name: String(meta.name || slug3 || "Untitled") };
 }
 function setThemeMeta(css, meta) {
   const body = String(css || "").replace(/^\s*\/\* wors-theme \{.*?\} \*\/\n?/, "");
@@ -850,6 +862,7 @@ var SYSTEM = {
   clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
   weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
   contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" },
+  chat: { name: "Chat", icon: "\u{1F4AC}", entry: "apps/chat/index.html" },
   writer: { name: "Writer", icon: "\u{1F4D8}", entry: "apps/writer/index.html" },
   sheets: { name: "Sheets", icon: "\u{1F4D7}", entry: "apps/sheets/index.html" },
   slides: { name: "Slides", icon: "\u{1F4D9}", entry: "apps/slides/index.html" }
@@ -951,8 +964,8 @@ var themes = {
     const out = [];
     for (const e of await fs.list(THEMES_DIR).catch(() => [])) {
       if (e.type === "dir" || !e.name.endsWith(".css")) continue;
-      const slug2 = e.name.slice(0, -4);
-      out.push({ slug: slug2, path: themePath(slug2), ...themeMeta(await fs.read(themePath(slug2)).catch(() => ""), slug2) });
+      const slug3 = e.name.slice(0, -4);
+      out.push({ slug: slug3, path: themePath(slug3), ...themeMeta(await fs.read(themePath(slug3)).catch(() => ""), slug3) });
     }
     return out.sort((a, b) => a.name.localeCompare(b.name));
   },
@@ -967,9 +980,9 @@ var themes = {
   /** A slug for `name` that isn't taken yet. */
   async freeSlug(name) {
     const base2 = themeSlug(name);
-    let slug2 = base2;
-    for (let i = 2; await fs.exists(themePath(slug2)); i++) slug2 = `${base2}-${i}`;
-    return slug2;
+    let slug3 = base2;
+    for (let i = 2; await fs.exists(themePath(slug3)); i++) slug3 = `${base2}-${i}`;
+    return slug3;
   },
   /**
    * Make `slug` the active theme ('' for none). The first switch moves what
@@ -977,9 +990,9 @@ var themes = {
    * theme called "My look", so nothing is lost. Returns the previous user.css,
    * for Undo.
    */
-  async switch(slug2) {
+  async switch(slug3) {
     const before = await fs.read("/etc/user.css").catch(() => "");
-    if (slug2 && !await fs.exists(themePath(slug2))) throw new SysError({ status: 404, statusText: "Not Found" }, `no theme ${themePath(slug2)}`);
+    if (slug3 && !await fs.exists(themePath(slug3))) throw new SysError({ status: 404, statusText: "Not Found" }, `no theme ${themePath(slug3)}`);
     let css = before;
     if (!activeTheme(before)) {
       const legacy = splitLegacy(before);
@@ -989,7 +1002,7 @@ var themes = {
       }
       css = legacy.user;
     }
-    const next = setActiveTheme(css, slug2);
+    const next = setActiveTheme(css, slug3);
     if (next !== before) await fs.write("/etc/user.css", next);
     return before;
   }
@@ -1288,7 +1301,7 @@ function forwardHotkeys() {
   }, true);
 }
 async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = true } = {}) {
-  const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const slug3 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
   const names = files2.map((f) => f.name.replace(/^\/+/, ""));
   const tops = new Set(names.map((n) => n.split("/")[0]));
   let strip = "";
@@ -1296,7 +1309,7 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
   const rel = files2.map((f, i) => ({ path: names[i].slice(strip.length), blob: f.blob }));
   const index = rel.find((f) => f.path.toLowerCase() === "index.html") || rel.find((f) => /(^|\/)index\.html$/i.test(f.path));
   if (!index) throw new Error("no index.html found: a web app needs one");
-  const root = `/apps/${slug2}`;
+  const root = `/apps/${slug3}`;
   if (await fs.exists(root)) await fs.rm(root, { recursive: true });
   for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
   const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
@@ -1308,14 +1321,14 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
     size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
     installed: (/* @__PURE__ */ new Date()).toISOString()
   };
-  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
-  return `/apps/${slug2}.wapp`;
+  await fs.write(`/apps/${slug3}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug3}.wapp`;
 }
 async function installUrl(appName, url2, { icon = "\u{1F30D}", bundled = true } = {}) {
-  const slug2 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
+  const slug3 = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
   const wapp = { name: appName, icon, entry: url2, bundled, size: bundled ? "2.4 GB" : "0 B (it lives on someone else's computer)", installed: (/* @__PURE__ */ new Date()).toISOString() };
-  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
-  return `/apps/${slug2}.wapp`;
+  await fs.write(`/apps/${slug3}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug3}.wapp`;
 }
 var update = {
   async check() {
@@ -1594,10 +1607,10 @@ var META = ".git/wors.json";
 var DEFAULT_REPO = "Elf-Lord-Games/wors";
 var DEFAULT_DIR = "/home/user/src/wors";
 var GhError = class extends Error {
-  constructor(status2, statusText, message) {
+  constructor(status2, statusText2, message) {
     super(message);
     this.status = status2;
-    this.statusText = statusText;
+    this.statusText = statusText2;
   }
 };
 async function token() {
@@ -6262,6 +6275,260 @@ function runNode({ script, args: args2 = [], cwd: cwd2 = "/home/user", env = {},
   return runWorker("os/node/worker.js", { script, args: args2, cwd: cwd2, env }, io);
 }
 
+// os/chat/store.js
+var CHAT = "/home/user/Chat";
+var OUTBOX = `${CHAT}/.outbox`;
+var STATUS3 = `${CHAT}/.status.json`;
+var CONFIG = "/home/user/.config/chat";
+var PEOPLE = `${CONFIG}/people.json`;
+var accountFile = (backend) => `${CONFIG}/${backend}.json`;
+var TEXTS = {
+  0: "Connecting",
+  101: "Switching Protocols",
+  200: "OK",
+  201: "Created",
+  202: "Accepted",
+  300: "Multiple Choices",
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  409: "Conflict",
+  413: "Content Too Large",
+  415: "Unsupported Media Type",
+  422: "Unprocessable Content",
+  424: "Failed Dependency",
+  426: "Upgrade Required",
+  428: "Precondition Required",
+  429: "Too Many Requests",
+  500: "Internal Server Error",
+  502: "Bad Gateway",
+  503: "Service Unavailable",
+  504: "Gateway Timeout",
+  507: "Insufficient Storage"
+};
+var statusText = (status2) => TEXTS[status2] || "Unknown";
+var problem = (status2, message) => Object.assign(new Error(message), { status: status2, statusText: statusText(status2) });
+function cleanText(text) {
+  return String(text).replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "");
+}
+function oneLine(text, max = 80) {
+  const s = [...cleanText(text).replace(/\s+/g, " ").trim()];
+  return s.length > max ? `${s.slice(0, max - 1).join("")}\u2026` : s.join("");
+}
+function slug2(name) {
+  const s = String(name);
+  return (s.normalize ? s.normalize("NFKD") : s).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "someone";
+}
+var two = (n) => String(n).padStart(2, "0");
+var dayOf = (at) => {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+};
+var newId = () => `${Date.now()}-${[...crypto.getRandomValues(new Uint8Array(5))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+var browserLock = (fn) => navigator.locks.request("wors-chat-files", fn);
+function chatStore(fs2, { lock = browserLock } = {}) {
+  const missing = (e) => e.status === 404;
+  const readJson = async (path, otherwise) => {
+    let text;
+    try {
+      text = await fs2.read(path);
+    } catch (e) {
+      if (missing(e)) return otherwise;
+      throw e;
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw problem(500, `${path} isn't valid JSON. Fix it or move it away.`);
+    }
+  };
+  const writeJson = (path, value) => fs2.write(path, `${JSON.stringify(value, null, 2)}
+`, { parents: true });
+  const list = async (path) => {
+    try {
+      return await fs2.list(path);
+    } catch (e) {
+      if (missing(e)) return [];
+      throw e;
+    }
+  };
+  const readDay = async (path) => {
+    try {
+      return await fs2.read(path);
+    } catch (e) {
+      if (missing(e)) return "";
+      throw e;
+    }
+  };
+  const folder = (person) => `${CHAT}/${person.backend}/${person.id}`;
+  const days = async (person) => (await list(folder(person))).map((e) => e.name).filter((n) => /^\d{4}-\d\d-\d\d\.jsonl$/.test(n)).sort().reverse();
+  const parse2 = (text) => text.split("\n").flatMap((line) => {
+    try {
+      const m = JSON.parse(line);
+      return m && typeof m === "object" ? [m] : [];
+    } catch {
+      return [];
+    }
+  });
+  const join = (messages) => messages.map((m) => `${JSON.stringify(m)}
+`).join("");
+  const same = (a) => (b) => a.id === b.id && a.backend === b.backend;
+  const store = {
+    readJson,
+    writeJson,
+    folder,
+    lock,
+    people: () => readJson(PEOPLE, []),
+    account: (backend) => readJson(accountFile(backend), null),
+    saveAccount: (backend, account) => writeJson(accountFile(backend), account),
+    status: () => readJson(STATUS3, null).catch(() => null),
+    /** Changes people.json. `fn` gets the list and may change it; what it returns is the answer. */
+    updatePeople: (fn) => lock(async () => {
+      const people = await store.people();
+      const before = JSON.stringify(people);
+      const answer2 = await fn(people);
+      if (JSON.stringify(people) !== before) await writeJson(PEOPLE, people);
+      return answer2;
+    }),
+    /** An id no one else on this backend has, so each person gets their own folder. */
+    freeId(people, name, backend) {
+      const base2 = slug2(name);
+      let id = base2;
+      for (let i = 2; people.some((p) => p.id === id && p.backend === backend); i++) id = `${base2}-${i}`;
+      return id;
+    },
+    /** Adds someone by address, or accepts them if they were already waiting. `parsed` is the backend's parse(address). */
+    async add(backend, parsed, name) {
+      const mine = (p) => p.backend === backend && p.key === parsed.key;
+      const known = (await store.people()).find(mine);
+      if (known && known.state === "request") return store.accept(known, name, parsed.address);
+      return store.updatePeople((people) => {
+        const there = people.find(mine);
+        if (there) throw problem(409, there.state === "blocked" ? `You blocked this address, as ${there.name}. Unblock it first.` : `You already have this address, as ${there.name}.`);
+        const clean = oneLine(name || "") || parsed.short;
+        const person = { id: store.freeId(people, clean, backend), name: clean, backend, key: parsed.key, address: parsed.address, state: "accepted", checked: false, unread: 0 };
+        people.push(person);
+        return person;
+      });
+    },
+    /** Lets a stranger in under the name you give them. Their folder is renamed to match. */
+    accept: (person, name, address) => store.updatePeople(async (people) => {
+      const p = people.find(same(person));
+      if (!p) throw problem(404, "They are no longer waiting.");
+      const clean = oneLine(name || "") || p.name;
+      const id = store.freeId(people.filter((x) => x !== p), clean, p.backend);
+      if (id !== p.id) {
+        try {
+          await fs2.move(folder(p), folder({ ...p, id }));
+        } catch (e) {
+          if (!missing(e)) throw e;
+        }
+      }
+      Object.assign(p, { id, name: clean, state: "accepted" }, address ? { address } : {});
+      delete p.waiting;
+      return p;
+    }),
+    /** Forgets someone, and what was said. If they write again they are a stranger again. */
+    forget: (person) => store.updatePeople(async (people) => {
+      const i = people.findIndex(same(person));
+      if (i < 0) return;
+      try {
+        await fs2.rm(folder(person), { recursive: true });
+      } catch (e) {
+        if (!missing(e)) throw e;
+      }
+      people.splice(i, 1);
+    }),
+    update: (person, patch) => store.updatePeople((people) => {
+      const p = people.find(same(person));
+      if (p) Object.assign(p, patch);
+      return p;
+    }),
+    /** The last `count` messages, oldest first. */
+    async messages(person, count = 200) {
+      let out = [];
+      for (const day of await days(person)) {
+        out = [...parse2(await readDay(`${folder(person)}/${day}`)), ...out];
+        if (out.length >= count) break;
+      }
+      return out.map((m, i) => [m, i]).sort(([a, i], [b, j]) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0) || i - j).map(([m]) => m).slice(-count);
+    },
+    /** Writes a message to its day. Answers false if that day already has it. Call this holding the lock. */
+    async append(person, message) {
+      const path = `${folder(person)}/${dayOf(message.at)}.jsonl`;
+      const text = await readDay(path);
+      if (parse2(text).some((m) => m.id === message.id)) return false;
+      await fs2.write(path, (text && !text.endsWith("\n") ? `${text}
+` : text) + join([message]), { parents: true });
+      return true;
+    },
+    /** Changes a message already written, found by the backend's `ref`: a delivery report, say. */
+    amend: (person, ref, patch) => lock(async () => {
+      for (const day of (await days(person)).slice(0, 14)) {
+        const path = `${folder(person)}/${day}`;
+        const messages = parse2(await readDay(path));
+        const m = messages.find((x) => x.ref === ref);
+        if (!m) continue;
+        Object.assign(m, patch);
+        await fs2.write(path, join(messages));
+        return true;
+      }
+      return false;
+    }),
+    /** Someone by name, id or address; `nostr/ada` picks one backend's. 404 if nobody, 300 if more than one. */
+    async find(name) {
+      const said = String(name).trim();
+      const want = said.toLowerCase();
+      const hits = (await store.people()).filter((p) => p.state !== "request" && (`${p.backend}/${p.id}` === want || p.id === want || p.name.toLowerCase() === want || p.address === said));
+      if (!hits.length) throw problem(404, `Nobody called "${oneLine(said)}" in Chat.`);
+      if (hits.length > 1) throw problem(300, `More than one fits: ${hits.map((p) => `${p.backend}/${p.id}`).join(", ")}. Say which.`);
+      return hits[0];
+    },
+    /** Queues a message. The service sends it, now or as soon as it can. */
+    async queue(person, text) {
+      const clean = cleanText(text).trimEnd();
+      if (!clean.trim()) throw problem(400, "There is nothing to send.");
+      if (person.state !== "accepted") throw problem(403, person.state === "blocked" ? `You blocked ${person.name}.` : `Accept ${person.name} first.`);
+      const item = { to: `${person.backend}/${person.id}`, text: clean, at: (/* @__PURE__ */ new Date()).toISOString(), state: "waiting" };
+      const id = newId();
+      await writeJson(`${OUTBOX}/${id}.json`, item);
+      return { id, ...item };
+    },
+    /** What's waiting, oldest first. A file that can't be read is listed as failed rather than skipped. */
+    async outbox() {
+      const out = [];
+      for (const e of (await list(OUTBOX)).filter((x) => x.type === "file" && x.name.endsWith(".json")).sort((a, b) => a.name < b.name ? -1 : 1)) {
+        let item;
+        try {
+          item = await readJson(`${OUTBOX}/${e.name}`, null);
+        } catch {
+          item = { state: "failed", status: 400 };
+        }
+        if (item && typeof item === "object") out.push({ ...item, text: String(item.text ?? ""), to: String(item.to ?? ""), id: e.name.slice(0, -5) });
+      }
+      return out;
+    },
+    /** Only if it's still there: you may have taken the message back while it was being tried. */
+    async saveOutbox({ id, ...item }) {
+      const path = `${OUTBOX}/${id}.json`;
+      if (await fs2.exists(path)) await writeJson(path, item);
+    },
+    async unqueue(id) {
+      try {
+        await fs2.rm(`${OUTBOX}/${id}.json`);
+      } catch (e) {
+        if (!missing(e)) throw e;
+      }
+    },
+    async retry(id) {
+      const item = (await store.outbox()).find((x) => x.id === id);
+      if (item) await store.saveOutbox({ id, to: item.to, text: item.text, at: item.at, state: "waiting" });
+    }
+  };
+  return store;
+}
+
 // apps/store/installable.js
 var INSTALLABLE = [
   // Office
@@ -6404,10 +6671,10 @@ var GITHUB_API = "https://api.github.com";
 var GITHUB_RAW = "https://raw.githubusercontent.com";
 var ALWAYS_SKIP = [/(^|\/)\.[^/]+/, /(^|\/)node_modules\//, /\.(map|gz|br|zip)$/i];
 var InstallError = class extends Error {
-  constructor(status2, statusText, message) {
-    super(`${status2} ${statusText}: ${message}`);
+  constructor(status2, statusText2, message) {
+    super(`${status2} ${statusText2}: ${message}`);
     this.status = status2;
-    this.statusText = statusText;
+    this.statusText = statusText2;
   }
 };
 var slugOf2 = (app) => app.slug || app.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
@@ -6488,8 +6755,8 @@ async function download2(file) {
 async function install2(app, { bundled = true, onProgress = () => {
 }, concurrency = 6 } = {}) {
   const src = app.install;
-  const slug2 = slugOf2(app);
-  const root = `/apps/${slug2}`;
+  const slug3 = slugOf2(app);
+  const root = `/apps/${slug3}`;
   const entry = trimSlashes(src.entry || "index.html");
   const { via, files: files2 } = await listFiles(src);
   if (!files2.length) throw new InstallError(404, "Not Found", `no files at ${sourceId(src)}`);
@@ -6526,10 +6793,10 @@ async function install2(app, { bundled = true, onProgress = () => {
     size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB (${fmtBytes(totalBytes)} of app, the rest is WOrS)` : fmtBytes(totalBytes),
     installed: (/* @__PURE__ */ new Date()).toISOString(),
     description: app.desc,
-    store: { id: slug2, source: sourceId(src), url: sourceUrl(src), license: app.license, via, files: files2.length, bytes: totalBytes }
+    store: { id: slug3, source: sourceId(src), url: sourceUrl(src), license: app.license, via, files: files2.length, bytes: totalBytes }
   };
-  await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
-  return `/apps/${slug2}.wapp`;
+  await fs.write(`/apps/${slug3}.wapp`, JSON.stringify(wapp, null, 2));
+  return `/apps/${slug3}.wapp`;
 }
 
 // apps/terminal/terminal.js
@@ -6929,6 +7196,7 @@ WASI       wasm <file.wasm> [args...]   WebAssembly on the browser's engine; see
            Try wasi-hello, wasi-wc, wasi-cp, qjs. Pipes, redirects and Ctrl+C work for both.
 Web        curl [-i] [-X METHOD] [-d data] [-H "K: V"] <url|/sys/..>   wget <url> [file]   ping <host>
            install <url> [name]   uninstall <app>
+People     chat   chat <name> [-n N]   chat <name> <message>   (lists people, shows a conversation, sends)
 npm        npm install <pkg>[@range]..   npm uninstall <pkg>..   npm ls   npm search <words>   npm apps [words]
            in a project: npm install (its package.json, into ./node_modules)   npm run [script]   node <script>
            npx <pkg> (install and launch a WOrS app package)   Packages go in /node_modules.
@@ -7463,6 +7731,30 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
     if (sub !== "install") return lines.concat(`426 Upgrade Required. Run \`update install\` to install ${u.latest.tag}.`).join("\n");
     const r = await sdk_default.update.install(u.latest.tag);
     return lines.concat(r.note || "Installed.", r.reboot ? "Run `reboot` to start using it." : "").filter(Boolean).join("\n");
+  },
+  // Everything here is a file in ~/Chat: sending writes one to ~/Chat/.outbox and the desktop does the rest.
+  async chat(args2) {
+    const store = chatStore(fs);
+    const on2 = (await store.status())?.on;
+    if (!args2.length) {
+      const people = await store.people();
+      const known = people.filter((p) => p.state === "accepted"), waiting = people.filter((p) => p.state === "request").length;
+      const lines = known.map((p) => `${`${p.backend}/${p.id}`.padEnd(24)} ${p.name}${p.unread ? `  (${p.unread} unread)` : ""}`);
+      if (waiting) lines.push(`${waiting} ${waiting === 1 ? "stranger wants" : "strangers want"} to chat. Open Chat to see.`);
+      if (!lines.length) lines.push("Nobody yet. Open Chat to add someone.");
+      if (!on2) lines.push("Chat is off. Open Chat to turn it on.");
+      return lines.join("\n");
+    }
+    const [name, ...rest] = args2;
+    const person = await store.find(name);
+    if (!rest.length || rest[0] === "-n") {
+      const n = Math.max(1, parseInt(rest[1] || "20", 10) || 20);
+      const messages = await store.messages(person, n);
+      return messages.map((m) => `${formatDate(new Date(m.at))} ${formatTime(new Date(m.at))}  ${m.from === "me" ? "You" : person.name}: ${cleanText(m.text).replace(/\n/g, "\n    ")}`).join("\n") || `Nothing said yet to ${person.name}.`;
+    }
+    if (!on2) throw problem(503, "Chat is off. Open Chat to turn it on.");
+    const { id } = await store.queue(person, rest.join(" "));
+    return `202 Accepted: ${OUTBOX}/${id}.json, to ${person.name}.`;
   },
   async notify(args2) {
     if (!args2.length) throw new Error("usage: notify <title> [body]");

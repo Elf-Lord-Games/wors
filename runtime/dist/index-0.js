@@ -1,4 +1,42 @@
 (async () => {
+var __defProp = Object.defineProperty;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
+};
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+
+// lazy:os/chat.js
+var chat_exports = {};
+__export(chat_exports, {
+  then: () => then
+});
+async function load() {
+  const response = await fetch(new URL("runtime/dist/os-chat.js", globalThis.__worsBase));
+  if (!response.ok) throw new Error("Cannot load runtime/dist/os-chat.js: HTTP " + response.status);
+  return (0, eval)(await response.text());
+}
+function then(resolve, reject) {
+  loading ||= load().catch((e) => {
+    loading = null;
+    throw e;
+  });
+  loading.then(resolve, reject);
+}
+var loading;
+var init_chat = __esm({
+  "lazy:os/chat.js"() {
+  }
+});
+
 // os/npm.js
 var WORLD = "/var/lib/npm/world.json";
 var ROOT = "/node_modules";
@@ -174,6 +212,12 @@ async function untgz(tgz) {
   }
   return files2;
 }
+async function sha512(blob) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  if (!subtle) throw fail(501, "there's no SubtleCrypto here (not a secure context), so nothing can be checked");
+  const digest = new Uint8Array(await blob.arrayBuffer().then(subtle.digest.bind(subtle, "SHA-512")));
+  return `sha512-${btoa(String.fromCharCode(...digest))}`;
+}
 async function verify(blob, dist, name) {
   const subtle = globalThis.crypto && globalThis.crypto.subtle;
   const sri = String(dist.integrity || "").split(/\s+/).find((s) => s.startsWith("sha512-"));
@@ -217,19 +261,24 @@ async function place(ctx, name, range, root, top) {
   const dir = `${root}/${name}`;
   const alias = unalias(range);
   if (alias) range = alias.range;
+  const pin = ctx.pins && ctx.pins[name];
+  if (ctx.pins && !(pin && !alias && pin.version === range)) throw fail(422, `${name}@${range} isn't on the list of packages to install. Not installing it.`);
   const doc = await packument(ctx, alias ? alias.name : name);
+  if (pin && !(doc.versions && doc.versions[pin.version])) throw fail(404, `${name}@${pin.version} is no longer in the registry`);
   const v = pickVersion(doc, range);
   const existing = await readPkg(dir);
-  if (existing && (existing.version === v.version || !top && satisfies(existing.version, range))) {
+  if (existing && !pin && (existing.version === v.version || !top && satisfies(existing.version, range))) {
     ctx.claimed.set(dir, existing.version);
     return { name, version: existing.version, dir, pkg: existing, fresh: false };
   }
   ctx.claimed.set(dir, v.version);
   const dist = v.dist || {};
   if (!dist.tarball) throw fail(502, `${name}@${v.version} has no tarball`);
+  if (pin && new URL(dist.tarball).origin !== new URL(ctx.registry).origin) throw fail(502, `${name}@${v.version}: the registry points to another server, ${new URL(dist.tarball).host}. Not downloading it.`);
   ctx.log(`GET ${dist.tarball}`);
   const tgz = await (await get(dist.tarball, `${name}@${v.version}`)).blob();
   const checked = await verify(tgz, dist, `${name}@${v.version}`);
+  if (pin && await sha512(tgz) !== pin.integrity) throw fail(422, `${name}@${v.version} isn't the copy WOrS checked: its sha512 is different. Not installing it.`);
   const files2 = await untgz(tgz);
   if (existing) await fs.rm(dir, { recursive: true });
   let pkg = null;
@@ -248,6 +297,7 @@ async function place(ctx, name, range, root, top) {
     ctx.log(`  ${name} ships a built site, with its dependencies bundled in: not installing them`);
     return { name, version: v.version, dir, pkg, fresh: true };
   }
+  if (pin && pin.complete) return { name, version: v.version, dir, pkg, fresh: true };
   const optionalPeer = (d) => v.peerDependenciesMeta && v.peerDependenciesMeta[d] && v.peerDependenciesMeta[d].optional;
   const peers = Object.entries(v.peerDependencies || {}).filter(([d]) => !optionalPeer(d) && !(v.dependencies && d in v.dependencies));
   for (const [dep, depRange] of [...Object.entries(v.dependencies || {}), ...peers]) {
@@ -335,17 +385,17 @@ ${tag}`) : tag + "\n" + html);
   return path;
 }
 async function install(specs, { log = () => {
-} } = {}) {
+}, pins = null } = {}) {
   if (typeof specs === "string") specs = [specs];
   if (!specs.length) throw fail(400, "usage: npm install <package>[@version] ...");
   const t0 = performance.now();
-  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT };
+  const ctx = { registry: await registry(), packuments: /* @__PURE__ */ new Map(), claimed: /* @__PURE__ */ new Map(), added: [], log, root: ROOT, pins };
   const world = await readWorld();
   const packages = [];
   for (const spec of specs) {
     const { name, range } = parseSpec(spec);
     const placed = await place(ctx, name, range, ROOT, true);
-    const app = await makeApp(placed.pkg, placed.dir);
+    const app = pins ? null : await makeApp(placed.pkg, placed.dir);
     world.explicit[name] = { version: placed.version, range: range === "latest" ? `^${placed.version}` : range, ...app ? { app } : {} };
     packages.push({ name, version: placed.version, dir: placed.dir, app, fresh: placed.fresh });
   }
@@ -512,7 +562,7 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
 
 // os/prefs.js
 var varRe = (name) => new RegExp(`(--${name}\\s*:\\s*)([^;]*)(;)`);
@@ -642,8 +692,8 @@ function formatDate(d, { long = false } = {}) {
   if (long) return `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
   return `${DAYS[d.getDay()].slice(0, 3)} ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
 }
-function ago(then, now = Date.now()) {
-  const s = Math.max(0, Math.round((now - then) / 1e3));
+function ago(then2, now = Date.now()) {
+  const s = Math.max(0, Math.round((now - then2) / 1e3));
   if (s < 45) return "now";
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
@@ -1042,6 +1092,7 @@ var SYSTEM = {
   clock: { name: "Clock", icon: "\u23F0", entry: "apps/clock/index.html" },
   weather: { name: "Weather", icon: "\u{1F326}\uFE0F", entry: "apps/weather/index.html" },
   contacts: { name: "Contacts", icon: "\u{1F4C7}", entry: "apps/contacts/index.html" },
+  chat: { name: "Chat", icon: "\u{1F4AC}", entry: "apps/chat/index.html" },
   writer: { name: "Writer", icon: "\u{1F4D8}", entry: "apps/writer/index.html" },
   sheets: { name: "Sheets", icon: "\u{1F4D7}", entry: "apps/sheets/index.html" },
   slides: { name: "Slides", icon: "\u{1F4D9}", entry: "apps/slides/index.html" }
@@ -2378,7 +2429,52 @@ async function desktop() {
   if (!NESTED && machine === "main") {
     setTimeout(autoUpdate, 2e4);
     setInterval(autoUpdate, 24 * 3600 * 1e3);
+    startChat();
   }
+}
+var CHAT_ENTRY = "apps/chat/index.html";
+var chat = null;
+var chatStarting = null;
+function startChat() {
+  if (KIOSK || NESTED || machine !== "main") return null;
+  return chatStarting ||= (async () => {
+    for (const [dir, name] of [["/home/user", ".config"], ["/home/user/.config", "chat"]]) {
+      if (!(await fs.list(dir)).some((e) => e.name === name)) {
+        chatStarting = null;
+        return;
+      }
+    }
+    const { createChat, chatBackends } = await Promise.resolve().then(() => (init_chat(), chat_exports));
+    const installed = chatBackends({ fs, npm: sdk_default.npm });
+    chat = createChat({
+      fs,
+      backends: Object.fromEntries(installed.names.map((name) => [name, () => installed.load(name)])),
+      WebSocket,
+      fetch,
+      log: (e) => console.error("chat:", e),
+      isLocked: () => locked,
+      isWatching: (person) => !document.hidden && !locked && [...wins.values()].some((w) => w.proc.entry === CHAT_ENTRY && w.el.classList.contains("wors-focused") && w.titleText.textContent === `Chat: ${person.name}`),
+      notify: ({ title, body, person }) => toast2(body, "wors-toast-chat", title, { notification: { title, icon: "\u{1F4AC}" }, icon: "\u{1F4AC}", actions: locked ? [] : [{ label: "Open", action: () => openChat(person) }] })
+    });
+    await chat.start();
+  })().catch((e) => {
+    chatStarting = null;
+    console.error("chat:", e);
+  });
+}
+addEventListener("online", () => {
+  if (chat) chat.wake();
+  else startChat();
+});
+async function openChat(person) {
+  const open2 = [...wins].find(([, w]) => w.proc.entry === CHAT_ENTRY);
+  if (!open2) {
+    await sdk_default.run("chat", { person: person.key });
+    return;
+  }
+  restore(open2[0]);
+  focusWin(open2[0]);
+  open2[1].el.querySelector("iframe").contentWindow.postMessage({ wors: "chat-open", person: person.key }, location.origin);
 }
 async function autoUpdate() {
   const policy = kernelVar("--auto-update", "notify");
@@ -4231,6 +4327,8 @@ function onKernelMessage(msg) {
     }
     case "fs-change": {
       const paths = [msg.path, msg.to].filter(Boolean);
+      if (chat) chat.changed(...paths);
+      else if (paths.some((p) => p.startsWith("/home/user/.config/chat/"))) startChat();
       if (paths.some((p) => p === "/apps" || /^\/apps\/[^/]+\.wapp$/.test(p) || p === "/")) refreshApps();
       if (paths.some((p) => p === DESKTOP_DIR || p.startsWith(DESKTOP_DIR + "/") || DESKTOP_DIR.startsWith(p + "/"))) refreshDesktopFiles();
       const look = sdk_default.lookChange(msg);

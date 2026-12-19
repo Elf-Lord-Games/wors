@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<!-- Pictures of the Chat app, for docs/chat.md. Nothing here works: it is static HTML on WOrS's real theme. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat (mockup)</title>
+  <link rel="stylesheet" href="../os/theme.css">
+  <style>
+    /* Two stages, each a desktop with one window on it. */
+    html, body.wors { height: auto; }
+    body.wors { overflow: auto; }
+    .stage { position: relative; height: 700px; }
+    .wors-window { left: 50%; top: 34px; width: min(900px, calc(100% - 32px)); height: 600px; transform: translateX(-50%); animation: none; }
+    .wors-app { height: 100%; display: flex; flex-direction: column; font: 14px var(--wors-font); color: var(--wors-fg); }
+
+    /* The app. Every class starts with chat-, so /etc/user.css can restyle it. */
+    .chat-main { flex: 1; display: flex; min-height: 0; }
+    .chat-people { width: 250px; flex: none; border-right: 1px solid var(--wors-border); padding: 6px; overflow: auto; }
+    .chat-heading { font-size: 11.5px; font-weight: 700; color: var(--wors-muted); padding: 10px 8px 4px; }
+    .chat-person { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; }
+    .chat-person.sel { background: var(--wors-selected); }
+    .chat-avatar { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #fff; }
+    .chat-who { min-width: 0; flex: 1; }
+    .chat-who div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chat-sub { font-size: 12px; color: var(--wors-muted); }
+    .chat-unread { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--wors-accent); color: var(--wors-accent-fg); font: 700 11px/18px var(--wors-font); text-align: center; }
+    .chat-talk { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .chat-head { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px solid var(--wors-border); }
+    .chat-log { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; user-select: text; }
+    .chat-day { align-self: center; font-size: 12px; color: var(--wors-muted); margin: 2px 0 6px; }
+    .chat-msg { max-width: 72%; padding: 7px 11px; border-radius: 12px; background: var(--wors-surface-2); line-height: 1.4; overflow-wrap: anywhere; }
+    .chat-mine { align-self: flex-end; background: var(--wors-selected); }
+    .chat-meta { font-size: 11.5px; color: var(--wors-muted); margin: 0 4px 8px; }
+    .chat-meta.chat-mine-meta { align-self: flex-end; }
+    .chat-warning { display: flex; gap: 8px; padding: 8px 14px; border-top: 2px solid #ffb347; background: color-mix(in srgb, #ffb347 14%, transparent); font-size: 13px; }
+    .chat-compose { display: flex; gap: 8px; align-items: flex-end; padding: 10px 14px; border-top: 1px solid var(--wors-border); }
+    .chat-compose textarea { flex: 1; min-width: 0; height: 36px; resize: none; padding: 8px 10px; font-size: 14px; }
+    .chat-compose button { height: 36px; padding: 0 16px; }
+    @media (max-width: 640px) { .chat-people { display: none; } }
+  </style>
+</head>
+<body class="wors">
+  <section class="stage" id="encrypted">
+  <div class="wors-window wors-focused">
+    <div class="wors-titlebar">
+      <span class="wors-title-icon">💬</span><span class="wors-title">Chat: Ada</span>
+      <span class="wors-win-controls"><button class="wors-win-btn">–</button><button class="wors-win-btn">▢</button><button class="wors-win-btn wors-win-close">×</button></span>
+    </div>
+    <div class="wors-body"><div class="wors-app" data-app="chat">
+      <div class="toolbar">
+        <button class="primary">+ Add someone</button>
+        <button>My address</button>
+        <span class="grow"></span>
+        <span class="pill">Nostr: 0 of 2 relays. Reconnecting…</span>
+      </div>
+      <div class="chat-main">
+        <div class="chat-people">
+          <div class="chat-person sel"><span class="chat-avatar" style="background:#3d8bfd">A</span><div class="chat-who"><div>Ada</div><div class="chat-sub">You: Sending it now.</div></div></div>
+          <div class="chat-person"><span class="chat-avatar" style="background:#b8791f">G</span><div class="chat-who"><div>Grace</div><div class="chat-sub">Did the moth survive?</div></div><span class="chat-unread">2</span></div>
+          <div class="chat-heading">Wants to chat</div>
+          <div class="chat-person"><span class="chat-avatar" style="background:#7a6a8e">?</span><div class="chat-who"><div>npub1x7k…q4d</div><div class="chat-sub">New key</div></div><button>Review</button></div>
+        </div>
+        <div class="chat-talk">
+          <div class="chat-head">
+            <span class="chat-avatar" style="background:#3d8bfd">A</span>
+            <div class="chat-who"><div><b>Ada</b></div><div class="chat-sub">Nostr, encrypted. You haven't compared codes yet.</div></div>
+            <button>Compare codes</button>
+          </div>
+          <div class="chat-log">
+            <div class="chat-day">Today</div>
+            <div class="chat-msg">The kernel booted on the old laptop. It took nine minutes and I have never been prouder.</div>
+            <div class="chat-meta">10:41</div>
+            <div class="chat-msg chat-mine">Does the clock still poll itself every second?</div>
+            <div class="chat-meta chat-mine-meta">10:43 · <span class="status-2xx">201 Created</span></div>
+            <div class="chat-msg">Of course. Can you send me your theme? <a href="#">https://example.com/themes</a> only has beige.</div>
+            <div class="chat-meta">10:44</div>
+            <div class="chat-msg chat-mine">Sending it now.</div>
+            <div class="chat-meta chat-mine-meta">10:46 · <span class="status-5xx">503 Service Unavailable</span>. Trying again in 8 seconds.</div>
+          </div>
+          <div class="chat-compose"><textarea placeholder="Message Ada" aria-label="Message Ada"></textarea><button class="primary">Send</button></div>
+        </div>
+      </div>
+      <div class="statusbar">EVENT wss://relay.example.org -> 503 Service Unavailable</div>
+    </div></div>
+  </div>
+  <div class="wors-taskbar" style="position:absolute">
+    <button class="wors-start"><span class="wors-start-logo">W</span>WOrS</button>
+    <div class="wors-tasks"><button class="wors-task wors-task-active"><span>💬</span><span class="wors-task-label">Chat: Ada</span></button></div>
+    <div class="wors-tray"><button class="wors-tray-bell wors-has-unread" data-count="2">🔔</button><span>10:46</span></div>
+  </div>
+  </section>
+
+  <!-- Later: a text message conversation, to show how an unencrypted one looks. -->
+  <section class="stage" id="sms">
+  <div class="wors-window wors-focused">
+    <div class="wors-titlebar">
+      <span class="wors-title-icon">💬</span><span class="wors-title">Chat: Grace</span>
+      <span class="wors-win-controls"><button class="wors-win-btn">–</button><button class="wors-win-btn">▢</button><button class="wors-win-btn wors-win-close">×</button></span>
+    </div>
+    <div class="wors-body"><div class="wors-app" data-app="chat">
+      <div class="toolbar">
+        <button class="primary">+ Add someone</button>
+        <button>My address</button>
+        <span class="grow"></span>
+        <span class="pill">Nostr: 2 of 2 relays connected</span>
+        <span class="pill">Texts: ready</span>
+      </div>
+      <div class="chat-main">
+        <div class="chat-people">
+          <div class="chat-person"><span class="chat-avatar" style="background:#3d8bfd">A</span><div class="chat-who"><div>Ada</div><div class="chat-sub">Nostr, encrypted</div></div></div>
+          <div class="chat-person sel"><span class="chat-avatar" style="background:#b8791f">G</span><div class="chat-who"><div>Grace</div><div class="chat-sub">Text, not encrypted</div></div></div>
+        </div>
+        <div class="chat-talk">
+          <div class="chat-head">
+            <span class="chat-avatar" style="background:#b8791f">G</span>
+            <div class="chat-who"><div><b>Grace</b></div><div class="chat-sub">Text message to +1 555 0100. Not encrypted.</div></div>
+          </div>
+          <div class="chat-log">
+            <div class="chat-day">Today</div>
+            <div class="chat-msg">Did the moth survive?</div>
+            <div class="chat-meta">10:30</div>
+            <div class="chat-msg chat-mine">No. It is taped into the logbook.</div>
+            <div class="chat-meta chat-mine-meta">10:32 · <span class="status-2xx">200 OK</span>, delivered</div>
+            <div class="chat-msg chat-mine">Are you still coming at six?</div>
+            <div class="chat-meta chat-mine-meta">10:40 · <span class="status-5xx">504 Gateway Timeout</span>. It may have arrived. <a href="#">Send again</a></div>
+          </div>
+          <div class="chat-warning" role="note"><span aria-hidden="true">🔓</span><span><b>Not encrypted.</b> Phone companies can read these messages.</span></div>
+          <div class="chat-compose"><textarea placeholder="Text message" aria-label="Text message to Grace"></textarea><button>Send as text</button></div>
+        </div>
+      </div>
+      <div class="statusbar">POST _host/sms -> 504 Gateway Timeout</div>
+    </div></div>
+  </div>
+  <div class="wors-taskbar" style="position:absolute">
+    <button class="wors-start"><span class="wors-start-logo">W</span>WOrS</button>
+    <div class="wors-tasks"><button class="wors-task wors-task-active"><span>💬</span><span class="wors-task-label">Chat: Grace</span></button></div>
+    <div class="wors-tray"><button class="wors-tray-bell wors-has-unread" data-count="2">🔔</button><span>10:46</span></div>
+  </div>
+  </section>
+</body>
+</html>

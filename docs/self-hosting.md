@@ -50,7 +50,7 @@ Like every WOrS app, Code runs inside QuickJS (WebAssembly), where highlighting 
 Two things stand in the way of simply opening `~/src/wors/index.html` in a window:
 
 - **The kernel.** Your copy's `wm.js` would register `~/src/wors/sw.js` as its service worker, but browsers fetch service worker scripts straight from the network, never through a service worker, so a kernel that only exists in IndexedDB can't be registered. Running only the edited pages against the current kernel would test half the OS.
-- **The build.** WOrS's pages don't run their source. `npm run build` bundles each page's scripts with esbuild into `runtime/dist/`, and the page runs the bundle in QuickJS. Editing `os/wm.js` doesn't change the bundle until you build again (see [Building](#building-npm-run-build)).
+- **The build.** WOrS's pages don't run their source. `npm run build` bundles each page's scripts with esbuild into `runtime/dist/`, and the page runs the bundle in QuickJS. Editing `os/wm.js` doesn't change the bundle until you build again (see [Building](#building-npm-run-build)). Code that most people never need goes in a bundle of its own: write `await import('./chat.js')`, and the build makes `runtime/dist/os-chat.js`, fetched the first time that line runs. Chat's cryptography isn't in a bundle at all: it's [installed from npm](chat.md#where-a-backend-comes-from) when someone turns Chat on.
 
 So the running kernel runs the edited kernel for you, and serves the edited pages from source. `hack` (or `POST sys/hack/<name> {"src": "/home/user/src/wors"}`) makes a **dev machine** at `hack/<name>/`:
 

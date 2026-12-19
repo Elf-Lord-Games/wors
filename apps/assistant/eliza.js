@@ -17,7 +17,7 @@ const APPS = {
   terminal: 'terminal', shell: 'terminal', files: 'files', 'file manager': 'files', notepad: 'notepad', editor: 'code', code: 'code',
   browser: 'browser', 'web browser': 'browser', 'task manager': 'taskmgr', taskmgr: 'taskmgr', settings: 'settings',
   photos: 'photos', 'media player': 'media', music: 'media', 'app store': 'store', store: 'store', calculator: 'Calculator',
-  calendar: 'calendar', clock: 'clock', alarm: 'clock', timer: 'clock', stopwatch: 'clock', weather: 'weather', contacts: 'contacts', 'address book': 'contacts',
+  calendar: 'calendar', clock: 'clock', alarm: 'clock', timer: 'clock', stopwatch: 'clock', weather: 'weather', contacts: 'contacts', 'address book': 'contacts', chat: 'chat', messages: 'chat',
 };
 
 /** "my documents" -> /home/user/Documents, "notes.txt" -> /home/user/notes.txt, "~/x" -> /home/user/x. */

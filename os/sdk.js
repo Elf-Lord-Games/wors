@@ -161,6 +161,7 @@ const SYSTEM = {
   clock: { name: 'Clock', icon: '⏰', entry: 'apps/clock/index.html' },
   weather: { name: 'Weather', icon: '🌦️', entry: 'apps/weather/index.html' },
   contacts: { name: 'Contacts', icon: '📇', entry: 'apps/contacts/index.html' },
+  chat: { name: 'Chat', icon: '💬', entry: 'apps/chat/index.html' },
   writer: { name: 'Writer', icon: '📘', entry: 'apps/writer/index.html' },
   sheets: { name: 'Sheets', icon: '📗', entry: 'apps/sheets/index.html' },
   slides: { name: 'Slides', icon: '📙', entry: 'apps/slides/index.html' },

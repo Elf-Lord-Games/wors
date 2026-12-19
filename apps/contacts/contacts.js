@@ -37,6 +37,10 @@ const bdayText = (b) => {
   return `${MONTHS[+m[2] - 1]} ${+m[3]}${/^\d{4}$/.test(m[1]) ? ', ' + m[1] : ''}`;
 };
 
+// A chat address is the vCard's IMPP line, which the card keeps among the lines it doesn't otherwise read.
+const IMPP = /^(?:item\d+\.)?IMPP[^:]*:(nostr:.+)$/i;
+const chatAddress = (card) => (card.extra || []).map((l) => IMPP.exec(l)?.[1]).find(Boolean)?.trim() || '';
+
 let loads = 0;
 async function load() {
   const mine = ++loads; // fs-change events can start several loads at once; only the newest one wins
@@ -89,6 +93,8 @@ function renderDetail() {
   const rows = [];
   for (const p of c.phones) rows.push([p.type || 'phone', h('a', { href: `tel:${p.value}` }, p.value)]);
   for (const e of c.emails) rows.push([e.type ? `${e.type} email` : 'email', h('a', { href: `mailto:${e.value}`, target: '_blank' }, e.value)]);
+  const chat = chatAddress(c);
+  if (chat) rows.push(['chat', chat]);
   if (c.address) rows.push(['address', c.address]);
   if (c.birthday) rows.push(['birthday', bdayText(c.birthday)]);
   if (c.url) rows.push(['website', h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); W.open(/^https?:/i.test(c.url) ? c.url : 'https://' + c.url); } }, c.url)]);
@@ -98,6 +104,7 @@ function renderDetail() {
     rows.length ? h('dl', {}, ...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])) : h('p', { class: 'muted' }, 'No details. Just a name, floating in the void.'),
     h('div', { class: 'buttons' },
       h('button', { type: 'button', class: 'primary', onclick: () => { editing = JSON.parse(JSON.stringify(c)); editing.path = person.path; renderDetail(); } }, 'Edit'),
+      chat ? h('button', { type: 'button', onclick: () => W.run('chat', { address: chat, name: c.name }) }, 'Chat') : null,
       c.birthday ? h('button', { type: 'button', onclick: () => W.run('calendar') }, 'Calendar') : null,
       h('button', { type: 'button', onclick: () => W.run('notepad', { path: person.path }) }, 'Show .vcf'),
       h('button', { type: 'button', class: 'danger', onclick: () => remove(person) }, 'Delete')),
@@ -126,6 +133,7 @@ function renderForm(d) {
     h('div', { class: 'row' }, h('label', {}, 'Company', input('org', c.org)), h('label', {}, 'Job title', input('title', c.title))),
     h('label', {}, 'Phone', multi('phone', c.phones, ['cell', 'home', 'work', ''], '+1 555 0100')),
     h('label', {}, 'Email', multi('email', c.emails, ['home', 'work', ''], 'name@example.com')),
+    h('label', {}, 'Chat address', input('chat', chatAddress(c), { placeholder: 'nostr:nprofile1…', autocomplete: 'off', spellcheck: 'false' })),
     h('label', {}, 'Address', input('address', c.address)),
     h('div', { class: 'row' }, h('label', {}, 'Birthday', input('birthday', bday, { type: 'date' })), h('label', {}, 'Website', input('url', c.url))),
     h('label', {}, 'Notes', h('textarea', { name: 'notes' }, c.notes || '')),
@@ -143,6 +151,8 @@ function renderForm(d) {
       address: f.address.value.trim(), url: f.url.value.trim(), notes: f.notes.value,
       birthday: f.birthday.value || (/^--/.test(c.birthday || '') ? c.birthday : ''),
     };
+    const chat = f.chat.value.trim();
+    card.extra = [...(c.extra || []).filter((l) => !IMPP.test(l)), ...(chat ? [`IMPP:${/^nostr:/i.test(chat) ? chat : `nostr:${chat}`}`] : [])];
     card.name = [first, last].filter(Boolean).join(' ') || org || card.emails[0]?.value || card.phones[0]?.value || '';
     if (!card.name) { alert('400 Bad Request: a contact needs at least a name, a company, an email or a phone number.'); return; }
     delete card.path;

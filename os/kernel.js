@@ -461,6 +461,7 @@ const SYSTEM_APPS = [
   { file: 'clock', name: 'Clock', icon: '⏰', entry: 'apps/clock/index.html', size: '15 KB' },
   { file: 'weather', name: 'Weather', icon: '🌦️', entry: 'apps/weather/index.html', size: '12 KB (the sky not included)' },
   { file: 'contacts', name: 'Contacts', icon: '📇', entry: 'apps/contacts/index.html', size: '13 KB', opens: ['vcf'] },
+  { file: 'chat', name: 'Chat', icon: '💬', entry: 'apps/chat/index.html', size: '25 KB (plus the cryptography, 0.1 MB)' },
   { file: 'writer', name: 'Writer', icon: '📘', entry: 'apps/writer/index.html', size: '0.1 MB (plus mammoth and docx, 0.7 MB, loaded the first time you open or save a .docx)', opens: ['docx', 'odt'] },
   { file: 'sheets', name: 'Sheets', icon: '📗', entry: 'apps/sheets/index.html', size: '0.1 MB (plus SheetJS, 0.5 MB, loaded the first time you open or save an .xlsx or .ods)', opens: ['xlsx', 'xls', 'ods', 'csv', 'tsv'] },
   { file: 'slides', name: 'Slides', icon: '📙', entry: 'apps/slides/index.html', size: '0.1 MB (plus PptxGenJS and JSZip, 0.4 MB, loaded the first time you export or import a .pptx)', opens: ['wslides', 'pptx'] },
