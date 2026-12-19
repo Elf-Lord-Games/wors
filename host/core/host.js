@@ -25,6 +25,8 @@ const MAX_DOWNLOAD = 300 * 1024 * 1024;
 const MIN_FREE = 512 * 1024 * 1024;
 const MIN_DISK = 1024 * 1024 * 1024;
 const PERSISTENCE_LABEL = 'persistence';
+const HOST_NAME_RE = /^(?=.{1,254}$)(?!-)[A-Za-z0-9-]{1,63}(\.(?!-)[A-Za-z0-9-]{1,63})*\.?$/;
+const TARGET_RE = /^([A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\]):(\d{1,5})$/;
 
 const TYPES = {
   html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript',
@@ -362,7 +364,62 @@ export function startHost({ platform, machine, config }) {
     return out;
   }
 
+  // ------------------------------------------- the engine's network
+  // For a browser engine that runs as native programs on this machine (the
+  // WOrS kernel): it reaches the network through the host. Only connections
+  // the platform marks `guest` may use these, never one from the network.
+
+  async function dns(req) {
+    let name = null;
+    for (const pair of req.query.split('&')) {
+      if (!pair.startsWith('name=')) continue;
+      try {
+        name = decodeURIComponent(pair.slice(5));
+      } catch {
+        name = '';
+      }
+    }
+    if (typeof name !== 'string' || !HOST_NAME_RE.test(name)) throw new HostError(400, 'send ?name= with a host name');
+    if (!machine.resolve) throw new HostError(501, 'this machine has no DNS');
+    const addresses = await machine.resolve(name.replace(/\.$/, '').toLowerCase());
+    if (!Array.isArray(addresses) || !addresses.length) throw new HostError(404, `${name} has no address`);
+    return { name, addresses };
+  }
+
+  /** CONNECT host:port: once the machine has connected, bytes pass through unchanged. */
+  async function tunnel(conn, req, early) {
+    const m = TARGET_RE.exec(req.path);
+    const port = m ? Number(m[2]) : 0;
+    if (!m || !(port >= 1 && port <= 65535)) return sendJson(conn, 400, { error: 'CONNECT needs host:port' });
+    if (!machine.dial) return sendJson(conn, 501, { error: 'this machine has no network' });
+    const waiting = [early];
+    let gone = false;
+    conn.onData = (chunk) => {
+      if (chunk === null) gone = true;
+      else waiting.push(chunk.slice());
+    };
+    let remote;
+    try {
+      remote = await machine.dial(m[1].replace(/^\[|\]$/g, ''), port);
+    } catch (e) {
+      const err = asHostError(e);
+      return gone ? conn.close() : sendJson(conn, err.status, { error: err.message });
+    }
+    if (gone) return remote.close();
+    conn.write(utf8('HTTP/1.1 200 Connection Established\r\n\r\n'));
+    remote.onData = (chunk) => {
+      if (chunk === null) conn.close();
+      else if (conn.write(chunk) === false) remote.close();
+    };
+    conn.onData = (chunk) => {
+      if (chunk === null) remote.close();
+      else if (remote.write(chunk) === false) conn.close();
+    };
+    for (const chunk of waiting) if (chunk.length) remote.write(chunk);
+  }
+
   // ---------------------------------------------------------- routes
+  const GUEST = { '/_host/dns': dns };
   const GET = {
     '/_host/info': info,
     '/_host/storage': storageStatus,
@@ -406,10 +463,11 @@ export function startHost({ platform, machine, config }) {
   }
 
   async function hostApi(req) {
-    const routes = req.method === 'GET' || req.method === 'HEAD' ? GET : req.method === 'POST' ? POST : {};
-    const route = Object.prototype.hasOwnProperty.call(routes, req.path) ? routes[req.path] : null;
+    const own = (routes) => (Object.prototype.hasOwnProperty.call(routes, req.path) ? routes[req.path] : null);
+    const guest = req.guest && req.method === 'GET' ? own(GUEST) : null;
+    const route = guest || own(req.method === 'GET' || req.method === 'HEAD' ? GET : req.method === 'POST' ? POST : {});
     if (!route) return [404, { error: 'not found' }];
-    if (!trusted(req)) {
+    if (!guest && !trusted(req)) {
       // info pretends not to exist, so a page can't even tell it's on WOrS.
       return req.path === '/_host/info' ? [404, { error: 'not found' }] : [403, { error: 'forbidden' }];
     }
@@ -546,6 +604,15 @@ export function startHost({ platform, machine, config }) {
         req = parseHead(fromUtf8(buf.subarray(0, end)) ?? '');
         if (!req) return reply(400, { error: 'bad request' });
         req.bodyStart = end + 4;
+        req.guest = conn.guest === true;
+        if (req.method === 'CONNECT') {
+          conn.onData = null;
+          if (!req.guest) return sendJson(conn, 403, { error: 'forbidden' });
+          platform.clearTimeout(timer); // a tunnel may stay open for as long as it's used
+          return void tunnel(conn, req, buf.slice(req.bodyStart, len)).catch((e) => {
+            if (!done) sendJson(conn, 500, { error: `${e && e.name}: ${e && e.message}` });
+          });
+        }
       }
       if (req.length > MAX_READ) return reply(413, { error: 'the body is too large' });
       if (len - req.bodyStart < req.length) return;
