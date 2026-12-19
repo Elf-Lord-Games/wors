@@ -3,7 +3,8 @@
 //   import { startNetwork } from './net/boot.js';
 //   const net = startNetwork({ link, timers, config, say });
 //   // then, for every received-frame event: net.onFrame(frame)
-//   // and for host/core: platform.listen = net.listen
+//   // and for host/core: platform.listen = net.listen,
+//   // machine.dial = net.dial and machine.resolve = net.resolve
 //
 // Without settings the kernel asks DHCP for an address on its own link and
 // makes no other network request. Boot settings (JSON from the boot
@@ -17,7 +18,8 @@
 import { createStack } from './stack.js';
 import { dhcp } from './dhcp.js';
 import { fetch } from './http.js';
-import { formatIp, formatMac, parseIp, ascii } from './wire.js';
+import { createResolver } from './dns.js';
+import { formatIp, formatMac, parseIp, ascii, netError } from './wire.js';
 
 export function startNetwork({ link, timers, config = {}, say = () => {}, log = () => {} }) {
   const stack = createStack({ link, timers, log });
@@ -33,7 +35,26 @@ export function startNetwork({ link, timers, config = {}, say = () => {}, log = 
    * address too; QEMU's hostfwd reaches it from the host machine.
    */
   const listen = (host, port, onConnection) => stack.tcp.listen(port, onConnection);
-  return { stack, onFrame: stack.onFrame, ready, listen };
+  const resolve = createResolver(stack);
+  /** machine.dial for host/core's CONNECT: a TCP connection out, to an address or a name. */
+  async function dial(host, port) {
+    if (host.includes(':')) throw netError(501, 'this network has no IPv6');
+    let ip = parseIp(host);
+    if (ip === null) {
+      const [first] = await resolve(host);
+      if (!first) throw netError(502, `${host} has no address`);
+      ip = parseIp(first);
+    }
+    if (!reachable(ip)) throw netError(403, `${formatIp(ip)} isn't an address on a network`);
+    return stack.tcp.connect(ip, port);
+  }
+  return { stack, onFrame: stack.onFrame, ready, listen, dial, resolve };
+}
+
+/** Not 0/8, loopback (the engine reaches the host directly), multicast or broadcast. */
+export function reachable(ip) {
+  const first = ip >>> 24;
+  return first !== 0 && first !== 127 && first < 224;
 }
 
 /** FNV-1a, 32 bits: how the boot test checks a body without a hash library. */

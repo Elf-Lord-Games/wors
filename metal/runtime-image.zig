@@ -64,6 +64,7 @@ const sources = [_]javascript.Module{
     javascript.Module.make("runtime-timers.js", @embedFile("runtime-timers.js")),
     javascript.Module.make("net/boot.js", @embedFile("net/boot.js")),
     javascript.Module.make("net/dhcp.js", @embedFile("net/dhcp.js")),
+    javascript.Module.make("net/dns.js", @embedFile("net/dns.js")),
     javascript.Module.make("net/http.js", @embedFile("net/http.js")),
     javascript.Module.make("net/stack.js", @embedFile("net/stack.js")),
     javascript.Module.make("net/tcp.js", @embedFile("net/tcp.js")),
