@@ -55,7 +55,7 @@ The core always passes `'127.0.0.1'` and the configured port. A TCP socket liste
 | `conn.onData` | Set by the core, inside `onConnection`. Call it with each chunk of bytes received (`Uint8Array`), and with `null` when the client closes its side. |
 | `conn.write(bytes)` | Send all of these bytes. It may queue a copy and return at once, or block until they're sent. The core may reuse `bytes` afterwards. It returns `false` if the connection is gone or closing. |
 | `conn.close()` | Close the connection, **after** sending everything written to it. Calling it twice is harmless. |
-| `conn.guest` | Set by the platform, before `onConnection`. `true` only when the connection comes from a program on this machine that the platform vouches for: on the WOrS kernel, a stream a native program opened with `WORS_HOST_CONNECT`. Never set it for a TCP client. It unlocks `CONNECT` and `GET /_host/dns`. |
+| `conn.guest` | Set by the platform, before `onConnection`. `true` only when the connection comes from a program on this machine that the platform vouches for: on the WOrS kernel, a stream a native program opened with `WORS_HOST_CONNECT`. Never set it for a TCP client. It unlocks `CONNECT`, `GET /_host/dns` and the engine's files under `/_host/state/`. |
 
 Two ordering rules follow from how the core uses a connection:
 
@@ -64,7 +64,7 @@ Two ordering rules follow from how the core uses a connection:
 
 `host/hooks/quickjs.js` works this way. Its sockets are non-blocking, `write` queues a copy and sends what the socket takes, and the rest goes out when the socket is writable. `close` finishes the queue, and reading starts after `onConnection` returns.
 
-The core does all of HTTP/1.1 itself: one request per connection, `Connection: close`, request bodies up to 4 KB. A platform with a TCP stack needs nothing more.
+The core does all of HTTP/1.1 itself: one request per connection, `Connection: close`, request bodies up to 4 KB (32 MB for the engine's files). A platform with a TCP stack needs nothing more.
 
 ### `files`
 
@@ -79,7 +79,7 @@ The core does all of HTTP/1.1 itself: one request per connection, `Connection: c
 | `rename(from, to)` | Rename a file or folder within one filesystem, atomically, replacing a file at `to`. Throws on failure. |
 | `list(path)` | The names in a folder, without `.` and `..`, or `null` |
 
-Files are read from the WOrS folder (`config.root`) and read and written under the state folder (`config.state`, where updates go). Nothing else.
+Files are read from the WOrS folder (`config.root`) and read and written under the state folder (`config.state`, where updates and the engine's files go). Nothing else. The engine's files rely on `rename` being atomic: the core writes a new file in full, then renames it over the old one. A platform whose state folder is its own disk, such as the WOrS kernel, must keep that true across a power cut.
 
 ### `system()`
 
@@ -206,7 +206,7 @@ When `config.fake` is set and the machine has a `fake` member, the core adds `/_
 | Field | |
 | --- | --- |
 | `root` | The built-in WOrS folder |
-| `state` | Where updates are kept |
+| `state` | Where updates and the engine's files are kept |
 | `port` | The port, on 127.0.0.1 |
 | `fake` | Test mode |
 | `repo` | Where updates come from (default `Elf-Lord-Games/wors`) |

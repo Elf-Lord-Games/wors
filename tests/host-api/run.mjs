@@ -309,7 +309,7 @@ function rawStatus(text) {
   });
 }
 
-describe('the engine\'s network is not for network clients', () => {
+describe('the engine\'s network and files are not for network clients', () => {
   it('CONNECT is refused, with or without the header', async () => {
     for (const head of ['', 'X-WOrS-Host: 1\r\n']) {
       const status = await rawStatus(`CONNECT 127.0.0.1:${PORT} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\n${head}\r\n`);
@@ -319,6 +319,16 @@ describe('the engine\'s network is not for network clients', () => {
 
   it('GET /_host/dns is 404, with or without the header', async () => {
     for (const headers of [{}, H]) assert.equal((await request('GET', '/_host/dns?name=example.org', { headers })).status, 404);
+  });
+
+  it('/_host/state/ is not there: GET is 404, and nothing can be written', async () => {
+    for (const headers of [{}, H]) {
+      assert.equal((await request('GET', '/_host/state/', { headers })).status, 404);
+      for (const method of ['PUT', 'DELETE']) {
+        const status = (await request(method, '/_host/state/probe', { headers, body: 'x' })).status;
+        assert.ok(status >= 400, `${method} answered ${status}`);
+      }
+    }
   });
 });
 
