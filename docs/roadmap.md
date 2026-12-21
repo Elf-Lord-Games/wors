@@ -36,7 +36,6 @@ An operating system does two jobs. It gives programs a platform (processes, file
 - **Wi-Fi is basic.** Settings > Network joins WPA-Personal and open networks through the host API (NetworkManager underneath). There's no enterprise Wi-Fi, hidden networks or VPN yet.
 - **No hardware settings.** No display resolution or scaling, no choice of sound device, no Bluetooth, no printers, no battery or brightness on laptops, no keyboard layout.
 - **Hardware support is whatever Debian's kernel and firmware packages cover.** It's tested in QEMU on every build, and on real hardware by hand.
-- **The host API is informal.** `wors-host.py` exposes a handful of `/_host` endpoints. They work, but there's no written contract a future host has to meet.
 
 ### Security
 
@@ -79,6 +78,7 @@ Linux is gone. WOrS boots on its own kernel.
 
 - A small kernel that boots through UEFI and provides memory, threads, a framebuffer (UEFI GOP), input, storage, a network stack, and the host API. Following WOrS's style, keep the native core tiny and write the drivers in JavaScript where speed allows. The archived runtime.js project ran a JavaScript kernel on bare metal, so this has been done before.
 - **Start with QEMU's virtual hardware only** (virtio-gpu, virtio-blk, virtio-net, virtio-input). It's well documented and is what CI already boots. Then choose one real reference machine and support exactly that.
+- **Status (December 2026).** On the `feat/standalone-metal-qemu` branch, the kernel boots in QEMU through UEFI. It runs QuickJS with the host core unchanged, has a virtio-net driver with a TCP/IP stack and DNS in JavaScript, and runs native programs on mlibc with threads, processes, pipes and UNIX sockets. The engine is WPE WebKit. JavaScriptCore runs natively, and WPE's web and network processes start but stop early in their setup, while the kernel learns to reserve the large address ranges JavaScriptCore asks for. Next, the engine will reach the network and keep its files through the host ([the host API](host-api.md)'s `CONNECT` and `/_host/dns`, and `/_host/state/`), with those files on a second disk in a power-safe store written in JavaScript. The host side of that is written; the kernel calls that connect them are not.
 - **The browser engine has to come along.** WOrS's own pages could run on a renderer we write, since they already run in QuickJS with the DOM supplied by a host adapter. But the Browser app and third-party web apps need a real engine. That means porting one (Ladybird is the most portable candidate) onto the WOrS kernel through a small POSIX-like layer. SerenityOS, its own kernel with its own browser, proves this is possible for a small team, and also shows how much work it is. [Browser engines](engines.md) measures the candidates: what each one needs from the OS, and how far each one gets running WOrS today.
 
 ### What will stay hard
