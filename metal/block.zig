@@ -32,12 +32,15 @@ fn selectConfig(slot: u32, function: u32, offset: u32) void {
     io.write32(config_address, 0x8000_0000 | (slot << 11) | (function << 8) | offset);
 }
 
-fn pciPort() !u16 {
-    // The prototype attaches its transitional VirtIO device directly to bus 0.
+fn pciPort(index: usize) !u16 {
+    // The prototype attaches its transitional VirtIO devices directly to bus 0.
+    var seen: usize = 0;
     for (0..32) |slot| {
         for (0..8) |function| {
             selectConfig(@intCast(slot), @intCast(function), 0);
             if (io.read32(config_data) != 0x1001_1af4) continue;
+            seen += 1;
+            if (seen <= index) continue;
             selectConfig(@intCast(slot), @intCast(function), 0x10);
             const bar = io.read32(config_data);
             const port = bar & ~@as(u32, 3);
@@ -67,7 +70,12 @@ pub const Device = struct {
     failed: bool = false,
 
     pub fn start(frames: *memory.Frames, log: *const fn ([]const u8) void) !Device {
-        const port = try pciPort();
+        return startAt(frames, log, 0);
+    }
+
+    /// The disk at this position among the VirtIO block devices, in PCI order.
+    pub fn startAt(frames: *memory.Frames, log: *const fn ([]const u8) void, index: usize) !Device {
+        const port = try pciPort(index);
         io.writePort(port + 18, 0); // Reset any queue left by firmware.
         const reset_at = timer.ticks();
         while (io.readPort(port + 18) != 0) {
@@ -127,6 +135,16 @@ pub const Device = struct {
         if (count == 0 or count > max_read_sectors) return error.InvalidBlockReadLength;
         try self.transferSectors(.read, sector, count);
         return sector_buffer[0 .. count * sector_size];
+    }
+
+    pub fn writeSectors(self: *Device, sector: u64, bytes: []const u8) !void {
+        if (bytes.len == 0 or bytes.len % sector_size != 0 or bytes.len > sector_buffer.len) return error.InvalidBlockWriteLength;
+        @memcpy(sector_buffer[0..bytes.len], bytes);
+        try self.transferSectors(.write, sector, bytes.len / sector_size);
+    }
+
+    pub fn flush(self: *Device) !void {
+        try self.transferSectors(.flush, 0, 1);
     }
 
     fn transferSectors(self: *Device, op: Op, sector: u64, count: usize) !void {

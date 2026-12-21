@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 05a646f050c36b80d32dc295116375578bf12952 # WOrS host hooks, PR #30
+          ref: daa4d323fffa5315c3f4393074eabe94d356a348 # WOrS host core with CONNECT, DNS and the engine's files, PR #48
           path: .cache/metal/host-reference
           persist-credentials: false
       - uses: mlugg/setup-zig@v2
@@ -84,7 +84,7 @@ jobs:
         run: |
           bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl .cache/metal/host-reference
           bash metal/make-image.sh .cache/metal/runtime.efi .cache/metal/wors-network.img . --user-program metal/.cache/user-disk-demo.elf --worker-program metal/.cache/user-worker-demo.elf
-          python3 metal/test-boot.py .cache/metal/wors-network.img .cache/metal/network-smoke --packaged-assets --host-core --network --user-program --worker-program
+          python3 metal/test-boot.py .cache/metal/wors-network.img .cache/metal/network-smoke --packaged-assets --host-core --network --user-program --worker-program --state-disk
       - uses: actions/upload-artifact@v4
         if: always()
         with:

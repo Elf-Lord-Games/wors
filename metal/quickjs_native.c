@@ -25,6 +25,10 @@ struct wors_runtime_hooks {
     int (*net_mac)(uint8_t *);
     int (*net_send)(const uint8_t *, size_t);
     int (*net_counters)(uint64_t *, uint64_t *);
+    uint64_t (*disk_sectors)(void);
+    int (*disk_read)(uint64_t, size_t, uint8_t *);
+    int (*disk_write)(uint64_t, const uint8_t *, size_t);
+    int (*disk_flush)(void);
 };
 
 struct wors_runtime_api {
@@ -269,6 +273,68 @@ static int setup_link(JSContext *context, JSValueConst platform)
     return JS_SetPropertyStr(context, platform, "hasNetwork", JS_NewBool(context, host.net_mac(mac)));
 }
 
+static const char *disk_message(int status)
+{
+    return status == 400 ? "sectors out of range" : status == 503 ? "no state disk" : "the state disk failed";
+}
+
+static JSValue disk_read(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    static uint8_t sectors[128 * 512];
+    uint64_t sector, count;
+    if (argc < 2 || JS_ToIndex(context, &sector, argv[0]) || JS_ToIndex(context, &count, argv[1]))
+        return JS_EXCEPTION;
+    if (count < 1 || count > 128)
+        return link_error(context, 400, "read 1 to 128 sectors at a time");
+    int status = host.disk_read(sector, count, sectors);
+    if (status)
+        return link_error(context, status, disk_message(status));
+    return JS_NewUint8ArrayCopy(context, sectors, count * 512);
+}
+
+static JSValue disk_write(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    uint64_t sector;
+    if (argc < 2 || JS_ToIndex(context, &sector, argv[0]))
+        return JS_EXCEPTION;
+    if (JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8)
+        return link_error(context, 400, "expected a Uint8Array of whole sectors");
+    size_t size;
+    uint8_t *data = JS_GetUint8Array(context, &size, argv[1]);
+    if (!data)
+        return JS_EXCEPTION;
+    int status = host.disk_write(sector, data, size);
+    return status ? link_error(context, status, disk_message(status)) : JS_UNDEFINED;
+}
+
+static JSValue disk_flush(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    int status = host.disk_flush();
+    return status ? link_error(context, status, disk_message(status)) : JS_UNDEFINED;
+}
+
+/* platform.disk, only when there is a state disk: metal/state/README.md. */
+static int setup_disk(JSContext *context, JSValueConst platform)
+{
+    uint64_t sectors = host.disk_sectors();
+    if (!sectors)
+        return 0;
+    static const JSCFunctionListEntry methods[] = {
+        JS_CFUNC_DEF("read", 2, disk_read),
+        JS_CFUNC_DEF("write", 2, disk_write),
+        JS_CFUNC_DEF("flush", 0, disk_flush),
+    };
+    JSValue disk = JS_NewObject(context);
+    if (JS_IsException(disk))
+        return -1;
+    if (JS_SetPropertyFunctionList(context, disk, methods, sizeof(methods) / sizeof(methods[0])) < 0 ||
+        JS_SetPropertyStr(context, disk, "sectors", JS_NewFloat64(context, (double)sectors)) < 0) {
+        JS_FreeValue(context, disk);
+        return -1;
+    }
+    return JS_SetPropertyStr(context, platform, "disk", disk);
+}
+
 static int setup_platform(JSContext *context)
 {
     JS_SetMemoryLimit(JS_GetRuntime(context), host.heap_capacity * 3 / 4);
@@ -292,7 +358,7 @@ static int setup_platform(JSContext *context)
     if (JS_SetPropertyFunctionList(context, files, methods, sizeof(methods) / sizeof(methods[0])) < 0 ||
         JS_SetPropertyFunctionList(context, platform, services, sizeof(services) / sizeof(services[0])) < 0 ||
         JS_SetPropertyStr(context, platform, "files", JS_DupValue(context, files)) < 0 ||
-        setup_link(context, platform) < 0)
+        setup_link(context, platform) < 0 || setup_disk(context, platform) < 0)
         goto done;
     status = JS_SetPropertyStr(context, global, "platform", JS_DupValue(context, platform));
 done:

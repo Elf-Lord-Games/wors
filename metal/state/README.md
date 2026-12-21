@@ -15,7 +15,7 @@ node --test metal/state/test/     # the store, over a fake disk that loses power
 
 ## The kernel's side: `platform.disk`
 
-The second virtio-blk device, which is not the boot disk, is passed to JavaScript as `platform.disk`. Leave it unset if there is none.
+The second virtio-blk device in PCI order, after the boot disk, is passed to JavaScript as `platform.disk` (`runtime-image.zig`, `quickjs_native.c`). It is unset when there is none, when it is read-only, or when there is no network card, since only the network host uses it.
 
 | Member | Contract |
 |---|---|
@@ -26,16 +26,9 @@ The second virtio-blk device, which is not the boot disk, is passed to JavaScrip
 
 All four are synchronous, as `platform.files` is. A failure throws `{status, message}`: **400** for a range past the end, **500** for a device error, **503** if the disk has gone. The store never writes the boot disk, and never asks for more than 128 sectors at a time, which is `block.max_read_sectors`.
 
-Then, where the host starts:
+`startHostOnNetwork` in `runtime-image.zig` opens the store and gives the host `createFiles({boot, store})`. If the store refuses the disk, the host runs without saved state.
 
-```js
-import { openStore } from './state/store.js';
-import { createFiles } from './state/files.js';
-const store = platform.disk ? openStore(platform.disk, { log: platform.log }).files : null;
-platform.files = createFiles({ boot: platform.files, store });
-```
-
-QEMU attaches one with `-drive file=state.img,if=virtio,format=raw`. A blank disk becomes an empty store the first time it's opened.
+QEMU attaches one after the boot disk with `-drive if=none,format=raw,id=state,file=state.img -device virtio-blk-pci,drive=state`. A blank disk becomes an empty store the first time it's opened. `test-boot.py --state-disk` boots twice with a blank one, and checks that a file saved through `/_host/state/` on the first boot is there on the second.
 
 ## How it stays whole
 

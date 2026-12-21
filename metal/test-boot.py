@@ -259,7 +259,7 @@ def check_display_and_input(stream, process, work, quickjs):
         wait_for_marker(process, serial_path, JS_SPACE, count=4)
 
 
-def smoke_test(args, work, scratch=None, reboot=False):
+def smoke_test(args, work, scratch=None, reboot=False, state=None, boot_number=1):
     vars_path = work / "vars.fd"
     shutil.copyfile(args.ovmf_vars, vars_path)
     qmp = work / "qmp.sock"
@@ -280,6 +280,11 @@ def smoke_test(args, work, scratch=None, reboot=False):
             "-drive", f"if=none,format=raw,snapshot=on,id=boot,file={args.image.resolve()}",
             "-device", "virtio-blk-pci,drive=boot,disable-modern=on,bootindex=1",
         ]
+        if state is not None:
+            command += [
+                "-drive", f"if=none,format=raw,id=state,file={state}",
+                "-device", "virtio-blk-pci,drive=state,disable-modern=on",
+            ]
     else:
         command += [
             "-drive", f"if=ide,format=raw,snapshot=on,file={args.image.resolve()}",
@@ -310,6 +315,10 @@ def smoke_test(args, work, scratch=None, reboot=False):
                     wait_for_marker(process, serial_path, HOST_TCP if args.network else HOST)
                     if args.network:
                         check_network_host(port, args.image.resolve())
+                if state is not None:
+                    log = wait_for_marker(process, serial_path, f"WORS_METAL: state boot {boot_number}\n")
+                    if ("making an empty one" in log) != (boot_number == 1) or "no saved state this time" in log:
+                        raise RuntimeError(f"The state disk was not opened as expected on boot {boot_number}:\n{log}")
                 if args.worker_program:
                     wait_for_marker(process, serial_path, WORKER_EXITED)
                 if args.native_browser:
@@ -416,6 +425,7 @@ def main():
     parser.add_argument("--worker-program", action="store_true", help="require the disk-loaded background program demo")
     parser.add_argument("--host-core", action="store_true", help="also require the WOrS HTTP host check")
     parser.add_argument("--network", action="store_true", help="use a QEMU VirtIO NIC with loopback-only forwarding")
+    parser.add_argument("--state-disk", action="store_true", help="attach a blank state disk and check a saved file survives a reboot")
     args = parser.parse_args()
     if args.user_program and not args.packaged_assets:
         parser.error("--user-program requires --packaged-assets")
@@ -433,17 +443,30 @@ def main():
         parser.error("--host-core requires --packaged-assets")
     if args.network and not args.packaged_assets:
         parser.error("--network requires --packaged-assets")
+    if args.state_disk and not (args.network and args.host_core):
+        parser.error("--state-disk requires --network and --host-core")
     args.artifacts.mkdir(parents=True, exist_ok=True)
     if args.packaged_assets:
         args.quickjs = True
         with tempfile.TemporaryDirectory(prefix="wors-metal-") as temp:
             work = Path(temp)
+            again = work / "again"
             try:
-                smoke_test(args, work)
+                state = None
+                if args.state_disk:
+                    state = work / "state.img"
+                    with state.open("wb") as disk:
+                        disk.truncate(8 * 1024 * 1024)
+                smoke_test(args, work, state=state)
+                if state is not None:
+                    again.mkdir()
+                    smoke_test(args, again, state=state, boot_number=2)
             finally:
                 for pattern in ("*.log", "framebuffer*.ppm"):
                     for source in work.glob(pattern):
                         shutil.copyfile(source, args.artifacts / source.name)
+                    for source in again.glob(pattern):
+                        shutil.copyfile(source, args.artifacts / f"again-{source.name}")
         print("QuickJS read the WOrS desktop files from the standalone VirtIO boot disk.")
         if args.mlibc:
             print("The standalone guest ran the statically linked mlibc program to completion.")
@@ -453,6 +476,8 @@ def main():
             print("Native WPE rendered JavaScript-generated DOM and CSS, then changed the guest framebuffer in response to keyboard input.")
         if args.network and args.host_core:
             print("The standalone host served the WOrS desktop files and host info over TCP.")
+        if args.state_disk:
+            print("A file the host saved on the state disk came back after a reboot.")
         return
     with tempfile.TemporaryDirectory(prefix="wors-metal-") as temp:
         work = Path(temp)
