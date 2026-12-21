@@ -68,6 +68,8 @@ const sources = [_]javascript.Module{
     javascript.Module.make("net/stack.js", @embedFile("net/stack.js")),
     javascript.Module.make("net/tcp.js", @embedFile("net/tcp.js")),
     javascript.Module.make("net/wire.js", @embedFile("net/wire.js")),
+    javascript.Module.make("state/files.js", @embedFile("state/files.js")),
+    javascript.Module.make("state/store.js", @embedFile("state/store.js")),
 } ++ (if (host_smoke.enabled) [_]javascript.Module{
     javascript.Module.make("host-smoke.js", @embedFile("host-smoke.js")),
     javascript.Module.make("host/core/host.js", host_smoke.host),
@@ -378,6 +380,10 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\}
         \\export async function startHostOnNetwork() {
         \\    const {startHost} = await import('./host/core/host.js');
+        \\    const {openStore} = await import('./state/store.js');
+        \\    const {createFiles} = await import('./state/files.js');
+        \\    const store = platform.disk ? openStore(platform.disk, {log: platform.log}).files : null;
+        \\    platform.files = createFiles({boot: platform.files, store});
         \\    platform.listen = net.listen;
         \\    startHost({
         \\        platform,

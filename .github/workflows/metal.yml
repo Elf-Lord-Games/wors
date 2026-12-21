@@ -69,6 +69,8 @@ jobs:
         run: |
           zig test metal/net/device.zig
           node --test metal/net/test/*.test.mjs
+      - name: Check the state store, with power cuts
+        run: node --test metal/state/test/*.test.mjs
       - name: Check QuickJS inside the standalone guest
         run: |
           bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl
