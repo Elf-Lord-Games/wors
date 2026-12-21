@@ -21,6 +21,8 @@ const TAG_RE = /^v\d+\.\d+\.\d+$/;
 const MAX_BODY = 4096;
 const MAX_HEAD = 16384;
 const MAX_READ = 1 << 20;
+const MAX_STATE_FILE = 32 * 1024 * 1024;
+const STATE_PREFIX = '/_host/state/';
 const MAX_DOWNLOAD = 300 * 1024 * 1024;
 const MIN_FREE = 512 * 1024 * 1024;
 const MIN_DISK = 1024 * 1024 * 1024;
@@ -39,9 +41,9 @@ const TYPES = {
 };
 
 const REASONS = {
-  200: 'OK', 202: 'Accepted', 301: 'Moved Permanently', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
+  200: 'OK', 201: 'Created', 202: 'Accepted', 301: 'Moved Permanently', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
   404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 413: 'Content Too Large', 500: 'Internal Server Error',
-  501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout',
+  501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 507: 'Insufficient Storage',
 };
 
 /** A hook's failure as a HostError: hooks throw {status, message}, or anything else (500). */
@@ -418,6 +420,101 @@ export function startHost({ platform, machine, config }) {
     for (const chunk of waiting) if (chunk.length) remote.write(chunk);
   }
 
+  // ------------------------------------------------- the engine's files
+  // Under STATE/engine, for the engine's own data (cookies, caches, IndexedDB).
+  // Only a guest connection reaches them; see "The engine's files".
+  const ENGINE = `${STATE}/engine`;
+  const ENGINE_TMP = `${STATE}/engine-tmp`;
+  let tmpCount = 0;
+  try {
+    files.remove(ENGINE_TMP); // half-written files from before a power cut
+  } catch { /* nothing to clean */ }
+
+  /** The file a /_host/state/ path names, and whether it names a folder (a final /). */
+  function enginePath(path) {
+    const rest = path.slice(STATE_PREFIX.length);
+    const folder = rest === '' || rest.endsWith('/');
+    let parts;
+    try {
+      parts = (folder ? rest.slice(0, -1) : rest).split('/').map(decodeURIComponent);
+    } catch {
+      throw new HostError(400, 'bad path');
+    }
+    if (rest === '') parts = [];
+    const bad = (s) => !s || s === '.' || s === '..' || s.length > 255 || /[\\/\x00]/.test(s);
+    if (rest.length > 1024 || parts.length > 32 || parts.some(bad)) throw new HostError(400, 'bad path');
+    return { path: [ENGINE, ...parts].join('/'), folder, root: parts.length === 0 };
+  }
+
+  function engineFiles(conn, req) {
+    const { path, folder, root } = enginePath(req.path);
+    const st = files.stat(path);
+    const ok = (status = 200) => sendJson(conn, status, { ok: true });
+    switch (req.method) {
+      case 'GET':
+      case 'HEAD': {
+        if (folder) {
+          if (root && !st) return sendJson(conn, 200, { entries: [] }, req.method === 'HEAD');
+          if (st?.type !== 'dir') throw new HostError(404, 'no such folder');
+          const entries = (files.list(path) || []).sort().map((name) => {
+            const s = files.stat(`${path}/${name}`);
+            return { name, type: s?.type === 'dir' ? 'dir' : 'file', size: s?.type === 'file' ? s.size : 0 };
+          });
+          return sendJson(conn, 200, { entries }, req.method === 'HEAD');
+        }
+        if (st?.type !== 'file') throw new HostError(404, st ? 'that is a folder' : 'no such file');
+        if (req.method === 'HEAD') return send(conn, 200, 'application/octet-stream', null, { 'Content-Length': st.size }, true);
+        const data = files.readFile(path);
+        if (!data) throw new HostError(404, 'no such file');
+        return send(conn, 200, 'application/octet-stream', data);
+      }
+      case 'PUT': {
+        if (folder) {
+          if (st && st.type !== 'dir') throw new HostError(409, 'a file is in the way');
+          files.mkdir(path);
+          return ok(st ? 200 : 201);
+        }
+        if (st && st.type !== 'file') throw new HostError(409, 'that is a folder');
+        files.mkdir(path.slice(0, path.lastIndexOf('/')));
+        files.mkdir(ENGINE_TMP);
+        const tmp = `${ENGINE_TMP}/${++tmpCount}`;
+        try {
+          files.writeFile(tmp, req.body);
+          files.rename(tmp, path); // all of it or none of it, even across a power cut
+        } catch (e) {
+          try { files.remove(tmp); } catch { /* keep the first error */ }
+          throw e;
+        }
+        return ok(st ? 200 : 201);
+      }
+      case 'DELETE':
+        if (root) throw new HostError(403, 'the whole folder stays');
+        if (!st) throw new HostError(404, 'nothing there');
+        files.remove(path);
+        return ok();
+      case 'MOVE': {
+        if (root || !st) throw new HostError(root ? 403 : 404, root ? 'the whole folder stays' : 'nothing there');
+        const dest = (req.headers.destination || '').replace(/^https?:\/\/[^/]+/, '');
+        if (!dest.startsWith(STATE_PREFIX)) throw new HostError(400, `send Destination: ${STATE_PREFIX}<path>`);
+        const target = enginePath(dest);
+        if (target.root) throw new HostError(403, 'the whole folder stays');
+        const to = target.path;
+        if (to === path) return ok();
+        if (to.startsWith(path + '/')) throw new HostError(409, 'a folder can\'t move into itself');
+        const there = files.stat(to);
+        if (there && there.type !== st.type) throw new HostError(409, 'something else is in the way');
+        if (there?.type === 'dir') files.remove(to);
+        files.mkdir(to.slice(0, to.lastIndexOf('/')));
+        files.rename(path, to);
+        return ok(there ? 200 : 201);
+      }
+      default:
+        return send(conn, 405, 'application/json', utf8(JSON.stringify({ error: 'method not allowed' })), {
+          Allow: 'GET, HEAD, PUT, DELETE, MOVE',
+        });
+    }
+  }
+
   // ---------------------------------------------------------- routes
   const GUEST = { '/_host/dns': dns };
   const GET = {
@@ -507,7 +604,7 @@ export function startHost({ platform, machine, config }) {
   function send(conn, status, type, data, extra = {}, head = false) {
     const lines = [`HTTP/1.1 ${status} ${REASONS[status] || 'Status'}`, 'Server: wors-host', 'Cache-Control: no-cache', 'Connection: close'];
     if (type) lines.push(`Content-Type: ${type}`);
-    lines.push(`Content-Length: ${data ? data.length : 0}`);
+    if (!('Content-Length' in extra)) lines.push(`Content-Length: ${data ? data.length : 0}`);
     for (const [k, v] of Object.entries(extra)) lines.push(`${k}: ${v}`);
     const headBytes = utf8(lines.join('\r\n') + '\r\n\r\n');
     if (!head && data && data.length) {
@@ -525,6 +622,14 @@ export function startHost({ platform, machine, config }) {
 
   async function handle(conn, req) {
     if (req.method === 'OPTIONS') return send(conn, 403, null, null); // never approve a preflight
+    if (req.guest && (req.path + '/').startsWith(STATE_PREFIX)) {
+      try {
+        return engineFiles(conn, req.path === '/_host/state' ? { ...req, path: STATE_PREFIX } : req);
+      } catch (e) {
+        const err = asHostError(e);
+        return sendJson(conn, err.status, { error: err.message });
+      }
+    }
     if (req.path.startsWith('/_host/')) {
       const [status, obj, after] = await hostApi(req);
       sendJson(conn, status, obj, req.method === 'HEAD');
@@ -614,10 +719,11 @@ export function startHost({ platform, machine, config }) {
           });
         }
       }
-      if (req.length > MAX_READ) return reply(413, { error: 'the body is too large' });
+      const engineFile = req.guest && req.path.startsWith(STATE_PREFIX);
+      if (req.length > (engineFile ? MAX_STATE_FILE : MAX_READ)) return reply(413, { error: 'the body is too large' });
       if (len - req.bodyStart < req.length) return;
       conn.onData = null;
-      if (req.length > MAX_BODY) return reply(413, { error: `send at most ${MAX_BODY} bytes` });
+      if (req.length > MAX_BODY && !engineFile) return reply(413, { error: `send at most ${MAX_BODY} bytes` });
       req.body = buf.slice(req.bodyStart, req.bodyStart + req.length);
       handle(conn, req).catch((e) => {
         if (!done) sendJson(conn, 500, { error: `${e && e.name}: ${e && e.message}` });

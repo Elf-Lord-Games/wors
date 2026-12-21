@@ -208,6 +208,24 @@ On the WOrS kernel, the browser engine is native programs, and they reach the ne
 
 **200** `{"name": "example.org", "addresses": ["93.184.215.14"]}`, IPv4 first. **400** not a host name, **404** the name has no address, **503** no network or DNS server, **504** no DNS server answered.
 
+## The engine's files
+
+The engine keeps its own data (cookies, caches, IndexedDB's SQLite files) on the host, so it lasts across reboots on a machine whose only writable storage the host owns. Like the engine's network, these answer **only guest connections**. Anything else gets **404**, as if they weren't there.
+
+Paths are under `/_host/state/`, percent-encoded, with up to 32 parts of up to 255 characters, and no `.`, `..`, `\` or empty parts (**400**). A final `/` names a folder. The host keeps them in a folder of its own, `engine` in its state folder, apart from updates.
+
+| Request | Answer |
+| --- | --- |
+| `GET /_host/state/<path>` | **200** with the bytes, `application/octet-stream`. **404** no such file. |
+| `HEAD /_host/state/<path>` | **200** with the size as `Content-Length`, and no body. |
+| `GET /_host/state/<folder>/` | **200** `{"entries": [{"name": "Cookies.db", "type": "file", "size": 4096}, {"name": "IndexedDB", "type": "dir", "size": 0}]}`, sorted by name. `GET /_host/state/` always answers, `[]` before anything is written. |
+| `PUT /_host/state/<path>` | Creates or replaces the whole file: **201** new, **200** replaced, `{"ok": true}`. Up to 32 MB. The file is written whole or not at all, even across a power cut, so a guest that `PUT`s on `fsync()` gets what SQLite expects. Missing folders are made. |
+| `PUT /_host/state/<folder>/` | Makes the folder and its parents: **201**, or **200** if it was there. |
+| `DELETE /_host/state/<path>` | Deletes a file, or a folder and everything in it. **404** nothing there. |
+| `MOVE /_host/state/<path>` with `Destination: /_host/state/<new path>` | Renames a file or folder, replacing one of the same kind (**201** new, **200** replaced). The `Destination` may also be a full URL, as in WebDAV. |
+
+**409** a file and a folder in each other's way, or a folder moved into itself. **403** deleting or moving the whole store. **405** any other method. **413** a body over 32 MB. **507** the disk is full.
+
 ## Test mode
 
 Power, disks and Wi-Fi can't be used for real in CI, and nobody wants a test to erase their disk. So every host has a **test mode**: the same HTTP API, guard and static files, in front of a **fake machine** that never touches hardware, runs no tool, and behaves exactly as described here. Any host that implements the fake machine can be checked by the same conformance suite, [`tests/host-api/run.mjs`](../tests/host-api/run.mjs):
