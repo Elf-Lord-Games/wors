@@ -210,6 +210,14 @@ export function openStore(disk, { log = () => {} } = {}) {
     indexExtent = headers[0].extent;
     markAll();
   } else {
+    // Format only a blank disk or one of our own, so that handing the store
+    // the wrong disk (the boot disk, a newer store) can't wipe it.
+    for (const slot of [0, 1]) {
+      const bytes = readBlocks(slot, 1);
+      const words = new Uint32Array(bytes.buffer, 0, 3);
+      const ours = words[0] === MAGIC[0] && words[1] === MAGIC[1] && words[2] === VERSION;
+      if (!ours && bytes.some((b) => b !== 0)) throw fail(409, 'the state disk holds something else, so it won\'t be formatted');
+    }
     log('wors-state: no store on this disk; making an empty one');
     root = { kids: new Map() };
     generation = 0;

@@ -60,6 +60,6 @@ At mount, the store takes the valid header with the highest generation. A power 
 | **507** | Not enough free blocks. A replaced file needs room for both copies until the switch. |
 | **500** | The disk failed during step 3 or 4. The store then refuses every change until it is opened again, because it can't tell which state the disk holds. |
 
-If neither header is valid, the disk is treated as blank and gets an empty store. The protocol never writes both slots in one change, so that only happens to a new disk, or to one whose hardware damaged both blocks.
+If neither header is valid, the disk gets an empty store, but only if both header blocks are zero or carry this version's magic. Anything else (the boot disk handed over by mistake, a store from a later version) is refused with 409 and left untouched, and the host runs without saved state. The protocol never writes both slots in one change, so that only happens to a new disk, or to one whose hardware damaged both blocks.
 
 Limits, for now: the whole index is rewritten on every change, and it's kept in memory. That's fine for thousands of files, the scale of an engine's profile and a few releases. The index must fit in contiguous free blocks.

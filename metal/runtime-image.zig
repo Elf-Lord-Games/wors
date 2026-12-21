@@ -382,7 +382,12 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\    const {startHost} = await import('./host/core/host.js');
         \\    const {openStore} = await import('./state/store.js');
         \\    const {createFiles} = await import('./state/files.js');
-        \\    const store = platform.disk ? openStore(platform.disk, {log: platform.log}).files : null;
+        \\    let store = null;
+        \\    try {
+        \\        if (platform.disk) store = openStore(platform.disk, {log: platform.log}).files;
+        \\    } catch (e) {
+        \\        platform.log(`wors-state: no saved state this time: ${e.status} ${e.message}`);
+        \\    }
         \\    platform.files = createFiles({boot: platform.files, store});
         \\    platform.listen = net.listen;
         \\    startHost({

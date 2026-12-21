@@ -300,6 +300,20 @@ describe('the store', () => {
     assert.deepEqual(snapshot(openStore(new FakeDisk(4096, disk.durable)).files), { '/a': '1' });
   });
 
+  it('won\'t format a disk that holds something else, and doesn\'t touch it', () => {
+    const fat = new FakeDisk(4096);
+    fat.durable.set([0xeb, 0x58, 0x90, ...enc.encode('MSDOS5.0')], 0);
+    const newer = new FakeDisk(4096);
+    openStore(newer);
+    newer.durable[8] = 2; // a store from a later version, in slot 0
+    for (const before of [fat, newer]) {
+      const disk = new FakeDisk(4096, before.durable.slice());
+      assert.equal(statusOf(() => openStore(disk)), 409);
+      assert.deepEqual(disk.current, before.durable);
+      assert.equal(disk.pending.length + disk.flushes, 0);
+    }
+  });
+
   it('refuses a disk too small to hold anything', () => {
     assert.equal(statusOf(() => openStore(new FakeDisk(24))), 507);
   });
