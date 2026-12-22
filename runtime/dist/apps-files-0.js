@@ -1794,6 +1794,7 @@ async function nav(p, push = true) {
   try {
     let list = await fs.list(target);
     if (target === TRASH) list = list.filter((e) => e.name !== ".trashinfo.json");
+    else list = list.filter((e) => norm(e.name, target) !== TRASH);
     if (push && target !== cwd) history_.push(cwd);
     cwd = target;
     selected = null;

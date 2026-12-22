@@ -2093,7 +2093,7 @@ function renderMonth() {
       todays.slice(0, max).map((o) => h(
         "div",
         { class: `chip${o.ev.allDay ? " all" : ""}${o.ev.birthday ? " bday" : ""}`, title: `${o.ev.title} (${when(o)})` },
-        o.ev.allDay ? o.ev.title : `${fmtTime(o.start).replace(":00", "").replace(" ", "").toLowerCase()} ${o.ev.title}`
+        o.ev.allDay ? o.ev.title : [h("span", { class: "tm" }, `${fmtTime(o.start).replace(":00", "").replace(" ", "").toLowerCase()} `), o.ev.title]
       )),
       todays.length > max ? h("div", { class: "more" }, `+${todays.length - max} more`) : null
     ));
