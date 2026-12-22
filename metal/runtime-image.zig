@@ -10,6 +10,7 @@ const events = @import("events.zig");
 const fat = @import("fat.zig");
 const host_smoke = @import(".cache/host-smoke.zig");
 const io = @import("io.zig");
+const block = @import("block.zig");
 const net_device = @import("net/device.zig");
 const net_frames = @import("net/frames.zig");
 
@@ -50,6 +51,10 @@ const Hooks = extern struct {
     net_mac: *const fn (*[6]u8) callconv(javascript.sysv) c_int,
     net_send: *const fn ([*]const u8, usize) callconv(javascript.sysv) c_int,
     net_counters: *const fn (*u64, *u64) callconv(javascript.sysv) c_int,
+    disk_sectors: *const fn () callconv(javascript.sysv) u64,
+    disk_read: *const fn (u64, usize, [*]u8) callconv(javascript.sysv) c_int,
+    disk_write: *const fn (u64, [*]const u8, usize) callconv(javascript.sysv) c_int,
+    disk_flush: *const fn () callconv(javascript.sysv) c_int,
 };
 const Session = opaque {};
 const Api = extern struct {
@@ -82,6 +87,7 @@ var live: Live = undefined;
 var nic: ?Network = null;
 var rx: net_frames.FrameQueue(128) = .{};
 var network_heap: Heap = undefined;
+var state_disk: ?block.Device = null;
 
 const Live = struct {
     api: *const Api,
@@ -249,6 +255,49 @@ fn netCounters(rx_dropped: *u64, tx_full: *u64) callconv(javascript.sysv) c_int 
     return 1;
 }
 
+// The second VirtIO disk, raw, for the state store in state/store.js. Results
+// are 0 or an HTTP status: 400 a bad range, 503 no disk, 500 the disk failed.
+fn diskSectors() callconv(javascript.sysv) u64 {
+    return if (state_disk) |disk| disk.sectors else 0;
+}
+
+fn diskRead(sector: u64, count: usize, out: [*]u8) callconv(javascript.sysv) c_int {
+    const disk = if (state_disk) |*disk| disk else return 503;
+    const bytes = disk.readSectors(sector, count) catch |err| return diskStatus(err);
+    @memcpy(out[0..bytes.len], bytes);
+    return 0;
+}
+
+fn diskWrite(sector: u64, data: [*]const u8, length: usize) callconv(javascript.sysv) c_int {
+    const disk = if (state_disk) |*disk| disk else return 503;
+    disk.writeSectors(sector, data[0..length]) catch |err| return diskStatus(err);
+    return 0;
+}
+
+fn diskFlush() callconv(javascript.sysv) c_int {
+    const disk = if (state_disk) |*disk| disk else return 503;
+    disk.flush() catch |err| return diskStatus(err);
+    return 0;
+}
+
+fn diskStatus(err: anyerror) c_int {
+    return switch (err) {
+        error.SectorOutOfRange, error.InvalidBlockReadLength, error.InvalidBlockWriteLength => 400,
+        else => 500,
+    };
+}
+
+fn startStateDisk(frames: *memory.Frames, log: *const fn ([]const u8) void) void {
+    const disk = block.Device.startAt(frames, log, 1) catch |err| {
+        if (err != error.NoBlockDevice) log("WORS_METAL: the state disk did not start\r\n");
+        return;
+    };
+    if (!disk.writable) return log("WORS_METAL: the state disk is read-only; not using it\r\n");
+    var line: [80]u8 = undefined;
+    log(std.fmt.bufPrint(&line, "WORS_METAL: state disk, {d} sectors\r\n", .{disk.sectors}) catch unreachable);
+    state_disk = disk;
+}
+
 fn lookup(storage: *boot.Storage, path: [*]const u8, len: usize, file: *FileEntry) callconv(javascript.sysv) c_int {
     const entry = (storage.volume.lookup(&storage.disk, path[0..len]) catch return -1) orelse return -1;
     file.* = .{ .cluster = entry.cluster, .size = entry.size, .directory = @intFromBool(entry.directory) };
@@ -284,6 +333,7 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         error.NoNetworkDevice => null,
         else => return err,
     };
+    if (nic != null) startStateDisk(frames, log);
     const runtime_heap = if (nic != null) with_network: {
         network_heap = try heap_memory.allocateArena(frames, 16 * 1024 * 1024);
         break :with_network &network_heap;
@@ -302,6 +352,10 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         .net_mac = &netMac,
         .net_send = &netSend,
         .net_counters = &netCounters,
+        .disk_sectors = &diskSectors,
+        .disk_read = &diskRead,
+        .disk_write = &diskWrite,
+        .disk_flush = &diskFlush,
     };
     const source =
         \\import {result} from './calculation.js';
@@ -389,12 +443,20 @@ fn run(frames: *memory.Frames, heap: *Heap, rtc: clock.Clock, storage: ?*boot.St
         \\        platform.log(`wors-state: no saved state this time: ${e.status} ${e.message}`);
         \\    }
         \\    platform.files = createFiles({boot: platform.files, store});
-        \\    platform.listen = net.listen;
+        \\    let connect;
+        \\    platform.listen = (host, port, onConnection) => {
+        \\        connect = onConnection;
+        \\        return net.listen(host, port, onConnection);
+        \\    };
         \\    startHost({
         \\        platform,
         \\        machine: { name: 'standalone', features: {} },
         \\        config: { root: '/wors', state: '/state', port: 8765 },
         \\    });
+        \\    if (store) {
+        \\        const {countBoots} = await import('./host-smoke.js');
+        \\        platform.log('WORS_METAL: state boot ' + await countBoots(connect));
+        \\    }
         \\    return 1;
         \\}
     ;

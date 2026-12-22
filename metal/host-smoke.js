@@ -75,3 +75,37 @@ export async function checkHost(nativePlatform) {
   }
   return 1;
 }
+
+// A request as the engine makes it: a connection the platform marks as a guest.
+function guestRequest(connect, method, path, body = new Uint8Array(0)) {
+  return new Promise((resolve, reject) => {
+    const parts = [];
+    const connection = {
+      guest: true,
+      write(bytes) {
+        parts.push(bytes);
+        return true;
+      },
+      close() {
+        const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+        parts.reduce((at, p) => (all.set(p, at), at + p.length), 0);
+        try { resolve(parseResponse(all)); } catch (e) { reject(e); }
+      },
+    };
+    connect(connection);
+    connection.onData(utf8(`${method} ${path} HTTP/1.1\r\nHost: localhost:8765\r\nContent-Length: ${body.length}\r\n\r\n`));
+    if (body.length) connection.onData(body);
+  });
+}
+
+// Counts boots in the engine's files, through /_host/state/ and the state
+// disk, so a reboot test can see a saved file come back.
+export async function countBoots(connect) {
+  const path = '/_host/state/smoke/boots';
+  const before = await guestRequest(connect, 'GET', path);
+  if (before.status !== 200 && before.status !== 404) throw new Error(`reading the boot count gave ${before.status}`);
+  const boots = (before.status === 200 ? Number(fromUtf8(before.body)) : 0) + 1;
+  const after = await guestRequest(connect, 'PUT', path, utf8(String(boots)));
+  if (after.status !== (boots === 1 ? 201 : 200)) throw new Error(`saving the boot count gave ${after.status}`);
+  return boots;
+}
