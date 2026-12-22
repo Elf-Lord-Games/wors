@@ -20,6 +20,8 @@
     .slide { position: relative; width: 960px; height: 540px; overflow: hidden; font-size: 24px; line-height: 1.2; }
     .slide .el { position: absolute; box-sizing: border-box; overflow: hidden; overflow-wrap: break-word; }
     .slide .el-text { padding: 4px; white-space: normal; }
+    /* Prompt text that nobody has replaced yet: faint here, and left out of the show, print and .pptx. */
+    .slide .el-text.placeholder { opacity: .55; outline: 1px dashed color-mix(in srgb, currentColor 45%, transparent); outline-offset: -1px; }
     .slide .el-text ul, .slide .el-text ol { margin: 0; padding-left: 1.2em; }
     .slide .el-text li { margin: .15em 0; }
     .slide .el-text p { margin: 0; }

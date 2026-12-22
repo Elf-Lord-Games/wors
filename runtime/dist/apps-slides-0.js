@@ -2470,12 +2470,14 @@ function titleSlide(title = "Click to add a title", subtitle = "Click to add a s
     { id: newId(), type: "text", role: "subtitle", x: 80, y: 290, w: 800, h: 70, html: escapeText(subtitle), size: 24, align: "center" }
   ] };
 }
-function contentSlide(title = "Title", body = ["First point", "Second point"]) {
+function contentSlide(title = "Click to add a title", body = ["Click to add text"]) {
   return { id: newId(), notes: "", els: [
     { id: newId(), type: "text", role: "title", x: 60, y: 36, w: 840, h: 80, html: escapeText(title), size: 36, bold: true },
     { id: newId(), type: "text", role: "body", x: 60, y: 132, w: 840, h: 360, html: `<ul>${body.map((b) => `<li>${escapeText(b)}</li>`).join("")}</ul>`, size: 24 }
   ] };
 }
+var PROMPTS = /* @__PURE__ */ new Set(["Click to add a title", "Click to add a subtitle", "<ul><li>Click to add text</li></ul>"]);
+var isPlaceholder = (el) => el.type === "text" && PROMPTS.has(String(el.html || "").trim());
 function blankSlide() {
   return { id: newId(), notes: "", els: [] };
 }
@@ -2560,6 +2562,7 @@ function deckToPptx(deck2, PptxGenJS, { title = "" } = {}) {
     const s = pptx.addSlide();
     s.background = { color: hex6(slide2.bg || theme.bg) };
     for (const el of slide2.els) {
+      if (isPlaceholder(el)) continue;
       const box = { x: inch(el.x), y: inch(el.y), w: inch(el.w), h: inch(el.h) };
       if (el.type === "text") {
         s.addText(textRuns(el, theme), {
@@ -2787,10 +2790,11 @@ async function pptxToDeck(zip2) {
   if (bg0 && parseInt(bg0.slice(0, 2), 16) + parseInt(bg0.slice(2, 4), 16) + parseInt(bg0.slice(4, 6), 16) < 240) deck2.theme = "dark";
   return deck2;
 }
-function slideHtml(slide2, deck2, { selected: selected2 = null, editing: editing2 = null } = {}) {
+function slideHtml(slide2, deck2, { selected: selected2 = null, editing: editing2 = null, audience = false } = {}) {
   const t = themeOf(deck2);
   let html = `<div class="slide" style="background:${escapeAttr(slide2.bg || t.bg)};color:${escapeAttr(t.fg)};font-family:${escapeAttr(fontStack(t.font))}">`;
   for (const el of slide2.els) {
+    if (audience && isPlaceholder(el)) continue;
     const pos = `left:${el.x}px;top:${el.y}px;width:${el.w}px;height:${el.h}px`;
     const sel = el.id === selected2 ? " sel" : "";
     const handle = el.id === selected2 ? '<span class="handle" aria-hidden="true"></span>' : "";
@@ -2806,7 +2810,7 @@ function slideHtml(slide2, deck2, { selected: selected2 = null, editing: editing
         el.font ? `font-family:${fontStack(el.font)}` : "",
         el.role === "title" && el.align === "center" ? "display:flex;flex-direction:column;justify-content:center" : ""
       ].filter(Boolean).join(";");
-      html += `<div class="el el-text${sel}${el.role ? " role-" + el.role : ""}" data-id="${el.id}" style="${escapeAttr(st)}"${el.id === editing2 ? ' contenteditable="true"' : ""}>${el.html || ""}${el.id === editing2 ? "" : handle}</div>`;
+      html += `<div class="el el-text${sel}${el.role ? " role-" + el.role : ""}${isPlaceholder(el) ? " placeholder" : ""}" data-id="${el.id}" style="${escapeAttr(st)}"${el.id === editing2 ? ' contenteditable="true"' : ""}>${el.html || ""}${el.id === editing2 ? "" : handle}</div>`;
     } else if (el.type === "image") {
       html += `<div class="el el-image${sel}" data-id="${el.id}" style="${pos}"><img src="${escapeAttr(el.src)}" alt="" draggable="false">${handle}</div>`;
     } else if (el.type === "shape") {
@@ -3096,7 +3100,7 @@ $("layout").onchange = (e) => {
   if (!kind) return;
   finishEditing();
   change(() => {
-    const s = kind === "title" ? titleSlide() : kind === "blank" ? blankSlide() : contentSlide("Title", ["First point"]);
+    const s = kind === "title" ? titleSlide() : kind === "blank" ? blankSlide() : contentSlide();
     deck.slides.splice(cur + 1, 0, s);
     cur++;
     selected = null;
@@ -3277,7 +3281,7 @@ function showSlide(i) {
     $("showHolder").innerHTML = '<div class="slide end" style="background:#000;display:grid;place-items:center">End of slide show. Click or press Esc to exit.</div>';
     $("showCount").textContent = "";
   } else {
-    $("showHolder").innerHTML = slideHtml(deck.slides[showing], deck);
+    $("showHolder").innerHTML = slideHtml(deck.slides[showing], deck, { audience: true });
     $("showCount").textContent = `${showing + 1} / ${deck.slides.length}`;
   }
   show.dataset.slide = String(showing + 1);
@@ -3424,7 +3428,7 @@ async function openDialog() {
 }
 function print() {
   finishEditing();
-  $("printArea").innerHTML = deck.slides.map((s) => `<div class="print-page">${slideHtml(s, deck)}</div>`).join("");
+  $("printArea").innerHTML = deck.slides.map((s) => `<div class="print-page">${slideHtml(s, deck, { audience: true })}</div>`).join("");
   printWindow();
 }
 $("new").onclick = () => {
