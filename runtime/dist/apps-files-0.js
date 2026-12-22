@@ -1739,6 +1739,15 @@ ${e.mime || ""}`;
       if (ev.key === "Enter") openEntry(e);
       if (ev.key === "Delete") del();
       if (ev.key === "F2") rename();
+      const ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey && !inTrash();
+      if (ctrl && ev.key.toLowerCase() === "c") {
+        ev.preventDefault();
+        clip(p, false);
+      }
+      if (ctrl && ev.key.toLowerCase() === "x") {
+        ev.preventDefault();
+        clip(p, true);
+      }
     });
     b.draggable = !inTrash();
     b.addEventListener("dragstart", (ev) => {
@@ -1822,9 +1831,58 @@ async function rename() {
   if (!selected) return;
   const name = await sdk_default.ask("New name:", selected.name);
   if (!name || name === selected.name) return;
+  if (await fs.exists(full(name)) && name.toLowerCase() !== selected.name.toLowerCase()) return fail2({ status: 412, message: `${name} already exists here. Pick another name.` });
   await fs.move(full(selected.name), full(name)).catch(fail2);
   nav(cwd, false);
 }
+var CLIP = "wors-files-clipboard";
+var clipboard = () => {
+  try {
+    return JSON.parse(localStorage.getItem(CLIP));
+  } catch {
+    return null;
+  }
+};
+function clip(p, cut) {
+  localStorage.setItem(CLIP, JSON.stringify({ path: p, cut }));
+  $("status").textContent = `${cut ? "Cut" : "Copied"} ${p.split("/").pop()}. Paste it into a folder with Ctrl+V, or right-click > Paste.`;
+}
+async function paste() {
+  const c = clipboard();
+  if (!c || inTrash()) return;
+  if (!await fs.exists(c.path)) {
+    localStorage.removeItem(CLIP);
+    return fail2({ status: 404, message: `${c.path} is not there any more.` });
+  }
+  const dir = c.path.slice(0, c.path.lastIndexOf("/")) || "/";
+  if (dir === cwd) {
+    if (!c.cut) await duplicate(c.path);
+    return;
+  }
+  if (await moveInto(c.path, cwd, !c.cut) && c.cut) localStorage.removeItem(CLIP);
+}
+async function duplicate(p) {
+  const name = p.split("/").pop();
+  const dot = name.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  const dir = p.slice(0, p.lastIndexOf("/")) || "/";
+  for (let n = 1; ; n++) {
+    const to = norm(`${stem} copy${n > 1 ? " " + n : ""}${ext}`, dir);
+    if (await fs.exists(to)) continue;
+    try {
+      await fs.copy(p, to);
+      $("status").textContent = `Copied ${name} to ${to.split("/").pop()}`;
+    } catch (e) {
+      fail2(e);
+    }
+    return nav(cwd, false);
+  }
+}
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "v" || e.target.matches("input, textarea")) return;
+  e.preventDefault();
+  paste().catch(fail2);
+});
 async function downloadSel(e = selected) {
   if (!e || e.type !== "file") return;
   sdk_default.download(await fs.readBlob(full(e.name)), e.name);
@@ -1876,6 +1934,12 @@ function menu(x, y, items) {
     b.innerHTML = '<span class="wors-menu-icon"></span><span class="wors-menu-label"></span>';
     b.querySelector(".wors-menu-icon").textContent = it.icon || "";
     b.querySelector(".wors-menu-label").textContent = it.label;
+    if (it.hint) {
+      const k = document.createElement("span");
+      k.className = "wors-menu-hint";
+      k.textContent = it.hint;
+      b.append(k);
+    }
     b.onclick = () => {
       closeCtx();
       Promise.resolve(it.action()).catch(fail2);
@@ -1918,10 +1982,9 @@ function itemMenu(x, y, e) {
   } else {
     items.push({ label: "Open in Terminal", icon: "\u{1F5A5}\uFE0F", action: () => sdk_default.run("terminal", { cwd: p }) });
   }
-  items.push({ label: "Copy", icon: "\u{1F4CB}", action: async () => {
-    await fs.copy(p, full(e.name.replace(/(\.[^.]*)?$/, " copy$1")));
-    nav(cwd, false);
-  } });
+  items.push({ label: "Cut", icon: "\u2702\uFE0F", hint: "Ctrl+X", action: () => clip(p, true) });
+  items.push({ label: "Copy", icon: "\u{1F4CB}", hint: "Ctrl+C", action: () => clip(p, false) });
+  items.push({ label: "Duplicate", icon: "\u{1F5D0}", action: () => duplicate(p) });
   items.push({ label: "Rename", icon: "\u270F\uFE0F", action: rename });
   items.push({ label: "Move to Trash", icon: "\u{1F5D1}\uFE0F", action: del });
   items.push("-");
@@ -1936,6 +1999,7 @@ $("content").addEventListener("contextmenu", (e) => {
     { label: "New folder", icon: "\u{1F4C1}", action: () => $("newfolder").click() },
     { label: "New file", icon: "\u{1F4DD}", action: () => $("newfile").click() },
     { label: "Upload files\u2026", icon: "\u2B06\uFE0F", action: () => $("upload").click() },
+    clipboard() ? { label: `Paste ${clipboard().path.split("/").pop()}`, icon: "\u{1F4CB}", action: paste } : null,
     { label: "Open Terminal here", icon: "\u{1F5A5}\uFE0F", action: () => sdk_default.run("terminal", { cwd }) },
     { label: "Refresh", icon: "\u27F3", action: () => nav(cwd, false) },
     "-",
@@ -1975,6 +2039,7 @@ $("newfolder").onclick = async () => {
 $("newfile").onclick = async () => {
   const name = await sdk_default.ask("File name:", "untitled.txt");
   if (!name) return;
+  if (await fs.exists(full(name))) return fail2({ status: 412, message: `${name} already exists here. Pick another name.` });
   try {
     await fs.write(full(name), "");
     await sdk_default.open(full(name));
@@ -2054,8 +2119,10 @@ async function moveInto(from, dir, copy = false) {
     await (copy ? fs.copy(from, to) : fs.move(from, to));
     $("status").textContent = `${copy ? "Copied" : "Moved"} ${name} to ${dir}`;
     nav(cwd, false);
+    return true;
   } catch (e) {
     fail2(e);
+    return false;
   }
 }
 sdk_default.on((m) => {

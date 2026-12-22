@@ -82,6 +82,9 @@ function render(list) {
       if (ev.key === 'Enter') openEntry(e);
       if (ev.key === 'Delete') del();
       if (ev.key === 'F2') rename();
+      const ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey && !inTrash();
+      if (ctrl && ev.key.toLowerCase() === 'c') { ev.preventDefault(); clip(p, false); }
+      if (ctrl && ev.key.toLowerCase() === 'x') { ev.preventDefault(); clip(p, true); }
     });
     // Drag a file onto the Desktop, into a folder, or into another Files window.
     b.draggable = !inTrash();
@@ -145,9 +148,50 @@ async function rename() {
   if (!selected) return;
   const name = await W.ask('New name:', selected.name);
   if (!name || name === selected.name) return;
+  // MOVE replaces what is there, so look first: renaming must never delete another file.
+  if (await fs.exists(full(name)) && name.toLowerCase() !== selected.name.toLowerCase()) return fail({ status: 412, message: `${name} already exists here. Pick another name.` });
   await fs.move(full(selected.name), full(name)).catch(fail);
   nav(cwd, false);
 }
+
+/* ------------------------------------------------- cut, copy and paste */
+
+// The clipboard is a path in localStorage, so it works between Files windows.
+const CLIP = 'wors-files-clipboard';
+const clipboard = () => { try { return JSON.parse(localStorage.getItem(CLIP)); } catch { return null; } };
+function clip(p, cut) {
+  localStorage.setItem(CLIP, JSON.stringify({ path: p, cut }));
+  $('status').textContent = `${cut ? 'Cut' : 'Copied'} ${p.split('/').pop()}. Paste it into a folder with Ctrl+V, or right-click > Paste.`;
+}
+async function paste() {
+  const c = clipboard();
+  if (!c || inTrash()) return;
+  if (!(await fs.exists(c.path))) { localStorage.removeItem(CLIP); return fail({ status: 404, message: `${c.path} is not there any more.` }); }
+  const dir = c.path.slice(0, c.path.lastIndexOf('/')) || '/';
+  if (dir === cwd) {
+    if (!c.cut) await duplicate(c.path);
+    return;
+  }
+  if (await moveInto(c.path, cwd, !c.cut) && c.cut) localStorage.removeItem(CLIP);
+}
+/** "notes.txt" becomes "notes copy.txt", then "notes copy 2.txt": a copy never lands on a file that is there. */
+async function duplicate(p) {
+  const name = p.split('/').pop();
+  const dot = name.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  const dir = p.slice(0, p.lastIndexOf('/')) || '/';
+  for (let n = 1; ; n++) {
+    const to = norm(`${stem} copy${n > 1 ? ' ' + n : ''}${ext}`, dir);
+    if (await fs.exists(to)) continue;
+    try { await fs.copy(p, to); $('status').textContent = `Copied ${name} to ${to.split('/').pop()}`; } catch (e) { fail(e); }
+    return nav(cwd, false);
+  }
+}
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 'v' || e.target.matches('input, textarea')) return;
+  e.preventDefault();
+  paste().catch(fail);
+});
 
 async function downloadSel(e = selected) {
   if (!e || e.type !== 'file') return;
@@ -190,6 +234,7 @@ function menu(x, y, items) {
     b.innerHTML = '<span class="wors-menu-icon"></span><span class="wors-menu-label"></span>';
     b.querySelector('.wors-menu-icon').textContent = it.icon || '';
     b.querySelector('.wors-menu-label').textContent = it.label;
+    if (it.hint) { const k = document.createElement('span'); k.className = 'wors-menu-hint'; k.textContent = it.hint; b.append(k); }
     b.onclick = () => { closeCtx(); Promise.resolve(it.action()).catch(fail); };
     ctx.append(b);
   }
@@ -222,7 +267,9 @@ function itemMenu(x, y, e) {
   } else {
     items.push({ label: 'Open in Terminal', icon: '🖥️', action: () => W.run('terminal', { cwd: p }) });
   }
-  items.push({ label: 'Copy', icon: '📋', action: async () => { await fs.copy(p, full(e.name.replace(/(\.[^.]*)?$/, ' copy$1'))); nav(cwd, false); } });
+  items.push({ label: 'Cut', icon: '✂️', hint: 'Ctrl+X', action: () => clip(p, true) });
+  items.push({ label: 'Copy', icon: '📋', hint: 'Ctrl+C', action: () => clip(p, false) });
+  items.push({ label: 'Duplicate', icon: '🗐', action: () => duplicate(p) });
   items.push({ label: 'Rename', icon: '✏️', action: rename });
   items.push({ label: 'Move to Trash', icon: '🗑️', action: del });
   items.push('-');
@@ -238,6 +285,7 @@ $('content').addEventListener('contextmenu', (e) => {
     { label: 'New folder', icon: '📁', action: () => $('newfolder').click() },
     { label: 'New file', icon: '📝', action: () => $('newfile').click() },
     { label: 'Upload files…', icon: '⬆️', action: () => $('upload').click() },
+    clipboard() ? { label: `Paste ${clipboard().path.split('/').pop()}`, icon: '📋', action: paste } : null,
     { label: 'Open Terminal here', icon: '🖥️', action: () => W.run('terminal', { cwd }) },
     { label: 'Refresh', icon: '⟳', action: () => nav(cwd, false) },
     '-',
@@ -271,6 +319,8 @@ $('newfolder').onclick = async () => {
 $('newfile').onclick = async () => {
   const name = await W.ask('File name:', 'untitled.txt');
   if (!name) return;
+  // A PUT of nothing would empty a file that is already there.
+  if (await fs.exists(full(name))) return fail({ status: 412, message: `${name} already exists here. Pick another name.` });
   try { await fs.write(full(name), ''); await W.open(full(name)); } catch (e) { fail(e); }
   nav(cwd, false);
 };
@@ -338,7 +388,8 @@ async function moveInto(from, dir, copy = false) {
     await (copy ? fs.copy(from, to) : fs.move(from, to));
     $('status').textContent = `${copy ? 'Copied' : 'Moved'} ${name} to ${dir}`;
     nav(cwd, false);
-  } catch (e) { fail(e); }
+    return true;
+  } catch (e) { fail(e); return false; }
 }
 
 W.on((m) => {
