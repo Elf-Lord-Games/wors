@@ -142,7 +142,7 @@ export const TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh
 
 export async function launch(wappPath, extra = {}) {
   const w = await fs.readJson(wappPath);
-  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, isolated: !!w.isolated, ...extra });
 }
 
 const SYSTEM = {
@@ -739,7 +739,10 @@ export function toast(message, { title = '', error = false, actions = [] } = {})
   try {
     const wm = window.top.wors;
     if (wm && wm.toast) return wm.toast(message, error ? 'wors-toast-error' : '', title, { actions });
-  } catch { /* not under our window manager */ }
+  } catch { /* not under our window manager, or isolated on its own origin */ }
+  if (window.__worsApp) {
+    return window.__worsApp.then((port) => (port ? port.postMessage({ wors: 'toast', message, error, title }) : notify(title || 'WOrS', message)));
+  }
   return notify(title || 'WOrS', message);
 }
 

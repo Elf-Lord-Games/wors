@@ -1,6 +1,6 @@
 # App isolation: the design
 
-**Status: a proposal, not built.** Nothing here is decided until the owner approves it. [Decisions needed](#decisions-needed) lists the open questions.
+**Status: approved, step 1 of 5 built.** Apps marked `"isolated": true` run on their own origin in the desktop app, on bare metal and under `scripts/serve.mjs`. Grants, `sudo` prompts and secrets are next. [The plan](#the-plan) says what's done.
 
 ## The problem
 
@@ -56,18 +56,23 @@ This is how other web-based systems did it too. Firefox OS gave every app its ow
 
 ### Opening an app
 
-1. The window manager points the frame at `http://todo.app.localhost:<port>/.wors/boot.html`. The host serves exactly two files on app origins, `boot.html` and the proxy service worker. Nothing else, and none of the host API (`/_host/...`).
-2. `boot.html` registers the proxy service worker and waits for it to take control.
-3. The window manager creates a `MessageChannel` and posts one end to the frame with `targetOrigin` set to `http://todo.app.localhost:<port>`, so no other page can receive it. `boot.html` passes the port to the service worker.
-4. `boot.html` navigates to the app's entry page. The proxy service worker answers by asking the window manager for `/apps/todo/index.html`, and so on for each file.
+1. The window manager asks `GET .wors/isolation` at boot. Servers that can do this answer `{"suffix": "app.localhost"}`. GitHub Pages answers 404, so on Lite isolated apps open the old way.
+2. The window manager points the frame at `http://todo.app.localhost:<port>/.wors/boot.html?to=/fs/apps/todo/index.html`. The server serves exactly three files on app origins (`os/app/boot.html`, `client.js` and `sw.js`). Nothing else, and none of the host API.
+3. `boot.html` registers the proxy service worker for the whole origin and waits for it to take control, then goes to `to`.
+4. Every page of the app gets `client.js`: the proxy service worker adds it to each HTML page it serves. It asks the desktop for a port. `os/isolation.js` on the desktop finds which frame asked, checks that the message came from that frame's own app origin, and replies with a fresh `MessageChannel` port, sent only to that origin.
+
+`os/isolation.js` runs as plain page JavaScript. The window manager runs in QuickJS, which has no `MessageChannel`. The frame's `data-app` attribute, which only the window manager writes, says which app a window belongs to.
 
 ### A syscall
 
-The proxy service worker turns each request into a message `{ id, method, url, headers, body }` and sends it on the port. The window manager:
+The proxy service worker turns each request into a message `{ method, url, headers, body }`. It sends that message, with a reply port, to one of the app's windows, and `client.js` passes it on over that window's port. Going through a window means a service worker that the browser stopped and restarted loses nothing. `os/isolation.js` then:
 
-1. drops any `X-WOrS-Sudo` and `X-WOrS-App` the app sent;
-2. adds `X-WOrS-App: todo`;
-3. calls the kernel with `fetch`, and sends back `{ id, status, headers, body }`.
+1. refuses `_host/` and `hack/` (`403`), and anything outside WOrS;
+2. drops every `X-WOrS-*` header the app sent (except `X-WOrS-Parents`), so `sudo` and a forged `X-WOrS-App` go nowhere;
+3. adds `X-WOrS-App: todo`, and rewrites WebDAV's `Destination` from the app's origin to WOrS's;
+4. calls the kernel with `fetch`, and sends back `{ status, headers, body }` on the reply port.
+
+`GET /sys/whoami` says who the kernel thinks is asking: `{"app": "todo", "isolated": true}` for an isolated app, `{"app": null}` for the system.
 
 The app sees an ordinary `Response`. A denied request is a `403 Forbidden` with a reason, like every other error in WOrS.
 
@@ -75,7 +80,7 @@ The kernel trusts `X-WOrS-App` because only system-origin code can reach it. App
 
 ### What else changes in the SDK
 
-The SDK calls `window.top.wors` for toasts, hotkeys and dialogs. That throws across origins, so in an isolated app those calls go over the same port as messages (`{ wors: 'toast', ... }`). The SDK already falls back when the window manager isn't reachable. This adds a third path.
+The SDK calls `window.top.wors` for toasts, hotkeys and dialogs. That throws across origins, so in an isolated app those calls go over the same port as messages. `sdk.toast` sends `{ wors: 'toast' }`. `client.js` sends key presses with Alt, Ctrl or Meta, so WOrS's shortcuts (Alt+Q and the rest) work in any isolated app, even one that doesn't use the SDK. Dialogs are still to do.
 
 ### Where it runs
 
@@ -84,7 +89,7 @@ The SDK calls `window.top.wors` for toasts, hotkeys and dialogs. That throws acr
 | Bare metal | The host, which already serves WOrS's files and checks which origin a request comes from | Adds `*.app.localhost:<port>` |
 | Desktop app | `desktop/server.js`, which already checks `Host` | Adds `*.app.localhost:<port>` |
 | WOrS kernel (stage 3) | The same host core | Comes free, if the engine treats `*.localhost` as loopback |
-| WOrS Lite | GitHub Pages: one origin, no wildcard names | Can't isolate. See [decisions](#decisions-needed) |
+| WOrS Lite | GitHub Pages: one origin, no wildcard names | Can't isolate. See [decisions](#decisions) |
 
 ## Permissions
 
@@ -109,7 +114,7 @@ You grant access in three ways:
 2. **Open With.** Opening a file from Files with an app grants that file to the app.
 3. **Settings > Apps.** Lists every app's grants. You can add or revoke them there.
 
-An app's manifest can say what it would like (`"wants": ["~/Pictures:r"]`). The installer shows that list, and you choose what to grant. Granting `~` as a whole is never offered.
+Installing an app grants it nothing beyond its own folders. Apps get your files only through the picker and Open With. Asking for folders at install time could come later. Granting `~` as a whole is never offered.
 
 The kernel checks grants on every request that carries `X-WOrS-App`: the longest granted prefix wins. Anything not granted is `403`.
 
@@ -145,18 +150,26 @@ Honestly, this protects secrets from installed apps and from someone copying the
 
 Each step ends with tests that would fail without it.
 
-1. **The bridge.** The host and `desktop/server.js` serve `boot.html` and the proxy service worker on `*.app.localhost`, and the window manager opens one example app there. Test: the app works, `window.top.document` throws, and its requests reach the kernel with `X-WOrS-App`.
+1. **The bridge. Done.** `boot/host/wors-host.py`, `desktop/server.js` and `scripts/serve.mjs` serve the app origins. Apps whose `.wapp` says `"isolated": true` open there. `tests/browser/isolation.spec.js` checks, at the root and under a base path, that such an app:
+   - can't reach the desktop's DOM;
+   - is `iso-demo` to the kernel, even when it sends its own `X-WOrS-App`;
+   - gets `403` for `_host/` and for `sudo`;
+   - reads and writes files through the SDK;
+   - shows a toast;
+   - closes with Alt+Q.
+
+   With the header filter removed, the `sudo` check fails. The host core for the WOrS kernel (`host/core/host.js`) doesn't serve app origins yet.
 2. **Grants.** The kernel checks `/etc/grants`, and the window manager adds `sdk.pick` and Open With. Test: the example app can read a picked file, and gets `403` for `~/.config/gh/token` and for `/etc/grants`.
-3. **Installed apps open isolated** on bare metal and in the desktop app. The store shows what an app asks for. Settings > Apps shows and revokes grants.
+3. **Installed apps open isolated** on bare metal and in the desktop app. On Lite the store says the app can see all your files. Settings > Apps shows and revokes grants.
 4. **`sudo` prompts** for isolated apps.
 5. **Secrets.** The `secret` flag, encryption at rest, and backups that leave them out. `gh`, Chat and the Assistant mark their secrets.
 
 Rough size: about 150 lines in the window manager, 100 in the kernel, 120 for `boot.html` and the proxy service worker, and 20 in each server.
 
-## Decisions needed
+## Decisions
 
-1. **WOrS Lite.** GitHub Pages serves one origin, so Lite can't give apps their own. The options:
-   - **(a) Recommended:** Lite installs apps the way it does today, says at install time that the app can see all your files, and marks such apps in Settings. It's honest, and it costs nothing.
-   - **(b)** A second domain just for apps. That separates apps from the OS, but not from each other, and someone has to own the domain.
-2. **Granting at install.** Should the installer offer the folders an app asks for, or should apps get files only through the picker and Open With? The picker alone is safer and simpler. Asking at install is friendlier for apps like a photo viewer.
-3. **Shipped apps stay trusted?** Recommended yes for now. They're part of the OS.
+Approved by the owner on 2026-12-22:
+
+1. **WOrS Lite** installs apps the way it does today. It says at install time that the app can see all your files, and marks such apps in Settings. GitHub Pages serves one origin, so Lite can't give apps their own. A second domain would separate apps from the OS but not from each other.
+2. **Apps get files only through the picker and Open With.** The installer doesn't offer folders.
+3. **Shipped apps stay trusted** for now. They're part of the OS.

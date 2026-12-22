@@ -954,7 +954,7 @@ async function exit() {
 var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
 async function launch(wappPath, extra = {}) {
   const w = await fs.readJson(wappPath);
-  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, isolated: !!w.isolated, ...extra });
 }
 var SYSTEM = {
   terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
@@ -1523,6 +1523,9 @@ function toast(message, { title = "", error = false, actions = [] } = {}) {
     const wm = window.top.wors;
     if (wm && wm.toast) return wm.toast(message, error ? "wors-toast-error" : "", title, { actions });
   } catch {
+  }
+  if (window.__worsApp) {
+    return window.__worsApp.then((port) => port ? port.postMessage({ wors: "toast", message, error, title }) : notify(title || "WOrS", message));
   }
   return notify(title || "WOrS", message);
 }

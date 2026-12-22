@@ -21,6 +21,7 @@ const NESTED = window.top !== window;
 const SESSION_FILE = '/var/lib/session.json';
 const DESKTOP_DIR = '/home/user/Desktop';
 let HOST = null; // set when a host answers _host/info: bare metal (the bootable image) or Electron
+let APP_SUFFIX = null; // "app.localhost" when the server gives isolated apps their own origins (docs/app-isolation.md)
 const ELECTRON = () => !!HOST && HOST.kind === 'electron';
 const hostLabel = () => (!HOST ? '' : ELECTRON() ? 'Electron' : 'bare metal');
 
@@ -108,6 +109,12 @@ async function boot() {
       : `Probing for bare metal: found ${HOST.name || 'a real computer'}. WOrS is your actual operating system now. Condolences.`);
     if (HOST) document.body.classList.add(ELECTRON() ? 'wors-electron' : 'wors-bare-metal');
   }
+  try {
+    const r = await fetch(base + '.wors/isolation', { cache: 'no-store' });
+    const j = r.ok && (r.headers.get('content-type') || '').includes('json') ? await r.json() : null;
+    if (j && /^[a-z0-9.-]+$/.test(j.suffix || '')) APP_SUFFIX = j.suffix;
+  } catch { /* GitHub Pages and other static hosts can't */ }
+  if (APP_SUFFIX) document.head.append(h('script', { type: 'module', src: base + 'os/isolation.js' }));
   if (KIOSK) {
     await step(`Unpacking bundled copy of WOrS ${VERSION} for "${KIOSK_TITLE}" (2.4 GB)`, () => sleep(fastBoot ? 0 : 300));
   }
@@ -1667,7 +1674,28 @@ function hotkey(name, fromPid) {
 
 /* ---------------------------------------------------------------- windows */
 
+/* ------------------------------------------------------- isolated apps */
+
+// An app installed with "isolated": true gets its own origin, <app>.app.localhost,
+// and reaches WOrS only through a MessagePort that os/isolation.js gives each of its
+// windows. That module runs as plain page JavaScript, because this one runs in QuickJS.
+function isolation(p) {
+  if (!p.isolated || !APP_SUFFIX || !p.entry.startsWith('fs:')) return null;
+  const dir = (p.entry.match(/^fs:\/apps\/([^/]+)\//) || [])[1] || p.name;
+  const app = String(dir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '') || 'app';
+  return { app, origin: `${location.protocol}//${app}.${APP_SUFFIX}${location.port ? ':' + location.port : ''}` };
+}
+
 function frameSrc(p) {
+  const iso = isolation(p);
+  if (iso) {
+    const to = new URL(prefix + 'fs' + enc(p.entry.slice(3)));
+    to.searchParams.set('m', machine);
+    to.searchParams.set('pid', p.pid);
+    if (p.args && Object.keys(p.args).length) to.searchParams.set('args', JSON.stringify(p.args));
+    const path = '/' + to.href.slice(base.length);
+    return `${iso.origin}/.wors/boot.html?to=${encodeURIComponent(path)}`;
+  }
   let url;
   if (/^https?:\/\//i.test(p.entry)) url = p.entry;
   else if (p.entry.startsWith('fs:')) url = prefix + 'fs' + enc(p.entry.slice(3));
@@ -1713,7 +1741,7 @@ function openWindow(p) {
     toast('429 Too Many Requests: --max-processes reached.', 'wors-toast-error');
     return;
   }
-  const bundled = p.bundled && kernelVar('--wapp-mode', 'bundled') !== 'shared';
+  const bundled = p.bundled && !isolation(p) && kernelVar('--wapp-mode', 'bundled') !== 'shared';
   const titleText = h('span', { class: 'wors-title-text' }, p.title || p.name);
   const titleMeta = bundled ? h('span', { class: 'wors-title-meta' }, ` (bundled WOrS ${VERSION}, 2.4 GB)`) : null;
   const btn = (cls, label, sym, fn) => {
@@ -1731,6 +1759,7 @@ function openWindow(p) {
       btn('wors-win-close', 'Close (Alt+Q)', '×', () => closeWin(p.pid))));
   const frame = h('iframe', {
     class: 'wors-frame', src: frameSrc(p), title: p.title || p.name,
+    ...(isolation(p) ? { 'data-app': isolation(p).app, 'data-app-origin': isolation(p).origin, 'data-pid': p.pid } : {}),
     allow: 'clipboard-read; clipboard-write; fullscreen; autoplay; microphone; camera; geolocation; encrypted-media; picture-in-picture; display-capture; web-share',
     allowfullscreen: true,
   });
@@ -2088,8 +2117,11 @@ Press any key to reboot.`;
   }, 600);
 }
 
+// A key pressed inside an isolated app, sent on by os/isolation.js: run WOrS's shortcut for it, if it has one.
+function appKey(e, pid) { const name = hotkeyName(e); if (name) hotkey(name, pid); }
+
 window.wors = {
-  wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, keyAction: W.keyAction, snapTo, contextMenu, phone: () => phone, home: () => phoneHome(), recents: () => openRecents(),
+  appKey, wins, apps: () => apps, openWindow, focusWin, panic, toast, shutdown, reboot, hotkey, keyAction: W.keyAction, snapTo, contextMenu, phone: () => phone, home: () => phoneHome(), recents: () => openRecents(),
   altUp, lock, unlock, sleep: sleepNow, signOut, openPanel, closePanel, shortcuts: showShortcuts, locked: () => locked, notifications: () => notes,
 };
 if (typeof __publish === 'function') __publish(window.wors);
