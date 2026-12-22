@@ -83,7 +83,7 @@ function ask(label, { secret = false } = {}) {
     asking = { resolve, secret, label };
     promptEl.textContent = label;
     input.type = secret ? 'password' : 'text';
-    inputLine.style.visibility = '';
+    promptEl.style.visibility = '';
     input.focus();
   });
 }
@@ -92,9 +92,31 @@ function answer(value) {
   asking = null;
   input.value = '';
   input.type = 'text';
-  inputLine.style.visibility = 'hidden';
+  promptEl.style.visibility = 'hidden';
   print(a.label + (value === null ? '^C' : a.secret ? '(hidden)' : value));
   a.resolve(value);
+}
+
+const typeahead = [];
+async function runTyped(line) {
+  const echo = print('', '');
+  echo.append(promptEl.cloneNode(true), line);
+  if (line.trim()) {
+    hist.push(line);
+    if (hist.length > 200) hist.shift();
+    localStorage.setItem('wors-term-history', JSON.stringify(hist));
+  }
+  histPos = hist.length;
+  // Only the prompt goes while the command runs: a hidden input gets no keys, and what is typed now is typed ahead.
+  promptEl.style.visibility = 'hidden';
+  busy = true;
+  try { await execLine(line); } finally {
+    busy = false;
+    promptEl.style.visibility = '';
+    renderPrompt();
+    term.scrollTop = term.scrollHeight;
+    input.focus();
+  }
 }
 
 input.addEventListener('keydown', async (e) => {
@@ -105,23 +127,10 @@ input.addEventListener('keydown', async (e) => {
   if (e.key === 'Enter') {
     const line = input.value;
     input.value = '';
-    const echo = print('', '');
-    echo.append(promptEl.cloneNode(true), line);
-    if (line.trim()) {
-      hist.push(line);
-      if (hist.length > 200) hist.shift();
-      localStorage.setItem('wors-term-history', JSON.stringify(hist));
-    }
-    histPos = hist.length;
-    inputLine.style.visibility = 'hidden';
-    busy = true;
-    try { await execLine(line); } finally {
-      busy = false;
-      inputLine.style.visibility = '';
-      renderPrompt();
-      term.scrollTop = term.scrollHeight;
-      input.focus();
-    }
+    // Typed ahead while a command runs: it waits its turn, as in any terminal, instead of running alongside.
+    if (busy) { typeahead.push(line); return; }
+    await runTyped(line);
+    while (typeahead.length && !busy && !asking) await runTyped(typeahead.shift());
   } else if (e.key === 'ArrowUp') {
     e.preventDefault();
     if (histPos > 0) input.value = hist[--histPos];
@@ -180,6 +189,9 @@ function tokenize(s) {
     if (c === '"' || c === "'") { q = c; has = true; continue; }
     if (c === '\\' && i + 1 < s.length) { cur += s[++i]; continue; }
     if (c === ' ' || c === '\t') { push(); continue; }
+    if (c === ';') { push(); toks.push({ op: ';' }); continue; }
+    if (c === '&' && s[i + 1] === '&') { push(); toks.push({ op: '&&' }); i++; continue; }
+    if (c === '|' && s[i + 1] === '|') { push(); toks.push({ op: '||' }); i++; continue; }
     if (c === '|') { push(); toks.push({ op: '|' }); continue; }
     if (c === '>') { push(); if (s[i + 1] === '>') { toks.push({ op: '>>' }); i++; } else toks.push({ op: '>' }); continue; }
     cur += c;
@@ -188,13 +200,36 @@ function tokenize(s) {
   return toks.map((t) => (typeof t === 'string' ? t.replace(/^~(?=\/|$)/, '/home/user') : t));
 }
 
+/**
+ * A command line: pipelines joined by `;` (run the next one anyway), `&&`
+ * (only if this one worked) and `||` (only if it failed), as in sh.
+ */
 async function execLine(line) {
   const toks = tokenize(line.trim());
   if (!toks.length) return;
+  const list = [{ op: ';', toks: [] }];
+  for (const t of toks) {
+    if (t.op === ';' || t.op === '&&' || t.op === '||') list.push({ op: t.op, toks: [] });
+    else list[list.length - 1].toks.push(t);
+  }
+  // A trailing `;` is fine, as in sh; an empty command anywhere else is a mistake.
+  if (list.length > 1 && !list[list.length - 1].toks.length && list[list.length - 1].op === ';') list.pop();
+  const empty = list.findIndex((c) => !c.toks.length);
+  if (empty >= 0) return print(`wsh: syntax error near ${empty ? list[empty].op : list[1] ? list[1].op : ';'}`, 'term-err');
+  let ok = true;
+  for (const { op, toks: cmd } of list) {
+    if ((op === '&&' && !ok) || (op === '||' && ok)) continue;
+    ok = await execPipeline(cmd);
+  }
+}
+
+/** One pipeline, with its redirect. Resolves false if it failed: an error, or a program's non-zero exit status. */
+async function execPipeline(toks) {
+  globalThis.lastExitCode = 0;
   let redirect = null;
   const ri = toks.findIndex((t) => t.op === '>' || t.op === '>>');
   if (ri >= 0) {
-    if (typeof toks[ri + 1] !== 'string') return print('wsh: syntax error near redirect', 'term-err');
+    if (typeof toks[ri + 1] !== 'string') { print('wsh: syntax error near redirect', 'term-err'); return false; }
     redirect = { append: toks[ri].op === '>>', path: norm(toks[ri + 1], cwd) };
     toks.splice(ri, 2);
   }
@@ -203,7 +238,7 @@ async function execLine(line) {
   let data = null;
   for (let i = 0; i < stages.length; i++) {
     const [cmd, ...args] = stages[i];
-    if (!cmd) return print('wsh: syntax error near |', 'term-err');
+    if (!cmd) { print('wsh: syntax error near |', 'term-err'); return false; }
     const fn = COMMANDS[cmd] || ((args, stdin, ctx) => execProgram(cmd, args, stdin, ctx));
     try {
       const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect });
@@ -211,20 +246,21 @@ async function execLine(line) {
     } catch (e) {
       const code = e && e.status ? `${e.status} ${e.statusText}: ` : '';
       print(`${cmd}: ${code}${e && e.message ? e.message : e}`, 'term-err');
-      return;
+      return false;
     }
   }
   if (redirect) {
     let body = data;
     if (redirect.append) { try { body = (await fs.read(redirect.path)) + data; } catch { /* new file */ } }
     if (body && !body.endsWith('\n')) body += '\n';
-    try { await fs.write(redirect.path, body); } catch (e) { print(`wsh: ${redirect.path}: ${e.status || ''} ${e.message}`, 'term-err'); }
-    return;
+    try { await fs.write(redirect.path, body); } catch (e) { print(`wsh: ${redirect.path}: ${e.status || ''} ${e.message}`, 'term-err'); return false; }
+    return !globalThis.lastExitCode;
   }
   if (data) {
     const t = data.endsWith('\n') ? data.slice(0, -1) : data;
     for (const l of t.split('\n')) print(l);
   }
+  return !globalThis.lastExitCode;
 }
 
 /* -------------------------------------------------------------- commands */
