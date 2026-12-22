@@ -1610,7 +1610,17 @@ var saved = "";
 sdk_default.onTrace((r) => {
   $("status").textContent = `${r.method} ${r.path} -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`;
 });
-var dirty = () => document.body.classList.toggle("dirty", $("text").value !== saved);
+var wasDirty = false;
+var dirty = () => {
+  const d = $("text").value !== saved;
+  document.body.classList.toggle("dirty", d);
+  if (d !== wasDirty) {
+    wasDirty = d;
+    sdk_default.setTitle(`Notepad: ${(path || $("path").value || "untitled.txt").split("/").pop()}${d ? " \u2022" : ""}`).catch(() => {
+    });
+  }
+};
+var okToDiscard = () => !document.body.classList.contains("dirty") || confirm("Discard your unsaved changes?");
 async function load(p) {
   p = norm(p);
   try {
@@ -1643,9 +1653,11 @@ async function save() {
   }
 }
 $("save").onclick = save;
-$("open").onclick = () => load($("path").value);
+$("open").onclick = () => {
+  if (okToDiscard()) load($("path").value);
+};
 $("path").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") load($("path").value);
+  if (e.key === "Enter" && okToDiscard()) load($("path").value);
 });
 $("text").addEventListener("input", dirty);
 $("text").addEventListener("keydown", (e) => {

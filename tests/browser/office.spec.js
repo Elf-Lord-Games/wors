@@ -129,7 +129,9 @@ test('Slides exports a .pptx, imports it again, and presents', async ({ page }) 
   // leave the new window's title bar covered, which made this test flaky on CI.
   // Dispatch the click: right after presenting, the app's own frame can still sit
   // over its title bar, so a pointer click lands in the app instead.
+  // The deck went out as a .pptx but was never saved as itself, so closing asks first.
   await page.locator('.wors-window[data-app="slides"] .wors-win-close').dispatchEvent('click');
+  await page.locator('dialog.wors-confirm').getByRole('button', { name: 'Close without saving' }).click();
   await expect(page.locator('.wors-window[data-app="slides"]')).toHaveCount(0);
   const imported = await launch(page, 'slides', { path: '/home/user/Documents/Launch.pptx' });
   await expect(status(imported)).toContainText('Imported /home/user/Documents/Launch.pptx: 2 slides', { timeout: 60000 });
