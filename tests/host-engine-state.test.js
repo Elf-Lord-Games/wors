@@ -77,7 +77,7 @@ function host() {
     const rest = all.subarray(split + 4);
     return { status: Number(lines[0].split(' ')[1]), headers: headersOut, body: rest, json: () => JSON.parse(rest.toString()) };
   }
-  return { request, files };
+  return { request, files, accept: (conn) => accept(conn) };
 }
 
 test('a guest writes, reads, stats and lists its files', async () => {
@@ -200,4 +200,27 @@ test('leftovers from a power cut are cleared at start', () => {
   const platform = { listen: () => ({ close() {} }), setTimeout, clearTimeout, log() {}, files, system: () => ({}) };
   startHost({ platform, machine: { name: 'test', features: {} }, config: { root: '/wors', state: '/state', port: 1 } });
   assert.ok(!files.nodes.has('/state/engine-tmp/3'));
+});
+
+test('a guest that can\'t keep up gets 4 KiB at a time, and all of the file in the end', async () => {
+  const { request, accept } = host();
+  const big = Buffer.alloc(50000);
+  for (let i = 0; i < big.length; i++) big[i] = i % 251;
+  assert.equal((await request('PUT', '/_host/state/slow.bin', { body: big })).status, 201);
+  const out = [];
+  let room = 1;
+  let closed = false;
+  const conn = { guest: true, write(b) { out.push(Buffer.from(b)); room--; return room > 0; }, close() { closed = true; } };
+  accept(conn);
+  conn.onData(Buffer.from('GET /_host/state/slow.bin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'));
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(out.length, 1, 'after a write says false, the host waits for onWritable');
+  assert.ok(!closed);
+  let drains = 0;
+  while (!closed && drains < 100) { room = 1; drains++; conn.onWritable(); }
+  assert.ok(closed, 'the host closes once everything is out');
+  assert.equal(out.length, drains + 1, 'one chunk per onWritable');
+  assert.ok(out.every((b) => b.length <= 4096));
+  const all = Buffer.concat(out);
+  assert.ok(all.subarray(all.indexOf('\r\n\r\n') + 4).equals(big));
 });
