@@ -6282,9 +6282,9 @@ async function runARM(bytes, options = {}) {
   });
   const linux = new Linux(image, options), cpu = new ARMCore();
   cpu.mmu = image.memory;
-  let pending = null;
+  let pending2 = null;
   const swi = (immediate) => {
-    pending = immediate >= 9437184 ? immediate - 9437184 : cpu.gprs[7] >>> 0;
+    pending2 = immediate >= 9437184 ? immediate - 9437184 : cpu.gprs[7] >>> 0;
   };
   cpu.irq = { clear() {
   }, updateTimers() {
@@ -6331,9 +6331,9 @@ async function runARM(bytes, options = {}) {
           throw new Error(`ARM fault at 0x${pc.toString(16)}: ${error2.message || error2}`);
         }
       }
-      if (pending !== null) {
-        const number = pending;
-        pending = null;
+      if (pending2 !== null) {
+        const number = pending2;
+        pending2 = null;
         cpu.gprs[0] = await linux.syscall(number, cpu.gprs);
       }
     }
@@ -6986,7 +6986,7 @@ function ask2(label, { secret = false } = {}) {
     asking = { resolve, secret, label };
     promptEl.textContent = label;
     input.type = secret ? "password" : "text";
-    promptEl.style.visibility = "";
+    inputLine.style.visibility = "";
     input.focus();
   });
 }
@@ -6995,32 +6995,49 @@ function answer(value) {
   asking = null;
   input.value = "";
   input.type = "text";
-  promptEl.style.visibility = "hidden";
+  inputLine.style.visibility = "hidden";
   print(a.label + (value === null ? "^C" : a.secret ? "(hidden)" : value));
   a.resolve(value);
 }
 var typeahead = [];
+var pending = "";
 async function runTyped(line) {
-  const echo = print("", "");
-  echo.append(promptEl.cloneNode(true), line);
-  if (line.trim()) {
-    hist.push(line);
-    if (hist.length > 200) hist.shift();
-    localStorage.setItem("wors-term-history", JSON.stringify(hist));
-  }
-  histPos = hist.length;
-  promptEl.style.visibility = "hidden";
+  inputLine.style.visibility = "hidden";
   busy = true;
   try {
-    await execLine(line);
+    for (; line !== void 0; line = asking ? void 0 : typeahead.shift()) {
+      const echo = print("", "");
+      echo.append(promptEl.cloneNode(true), line);
+      if (line.trim()) {
+        hist.push(line);
+        if (hist.length > 200) hist.shift();
+        localStorage.setItem("wors-term-history", JSON.stringify(hist));
+      }
+      histPos = hist.length;
+      await execLine(line);
+      renderPrompt();
+    }
   } finally {
     busy = false;
-    promptEl.style.visibility = "";
+    inputLine.style.visibility = "";
     renderPrompt();
+    input.value = pending + input.value;
+    pending = "";
     term.scrollTop = term.scrollHeight;
     input.focus();
   }
 }
+document.addEventListener("keydown", (e) => {
+  if (!busy || asking || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "Enter") {
+    typeahead.push(pending);
+    pending = "";
+  } else if (e.key === "Backspace") pending = pending.slice(0, -1);
+  else if (e.key.length === 1) pending += e.key;
+  else return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 input.addEventListener("keydown", async (e) => {
   if (asking) {
     if (e.key === "Enter") {
@@ -7040,7 +7057,6 @@ input.addEventListener("keydown", async (e) => {
       return;
     }
     await runTyped(line);
-    while (typeahead.length && !busy && !asking) await runTyped(typeahead.shift());
   } else if (e.key === "ArrowUp") {
     e.preventDefault();
     if (histPos > 0) input.value = hist[--histPos];

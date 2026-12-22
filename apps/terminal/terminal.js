@@ -83,7 +83,7 @@ function ask(label, { secret = false } = {}) {
     asking = { resolve, secret, label };
     promptEl.textContent = label;
     input.type = secret ? 'password' : 'text';
-    promptEl.style.visibility = '';
+    inputLine.style.visibility = '';
     input.focus();
   });
 }
@@ -92,32 +92,53 @@ function answer(value) {
   asking = null;
   input.value = '';
   input.type = 'text';
-  promptEl.style.visibility = 'hidden';
+  inputLine.style.visibility = 'hidden';
   print(a.label + (value === null ? '^C' : a.secret ? '(hidden)' : value));
   a.resolve(value);
 }
 
+// Typed ahead while a command runs: whole lines wait their turn, as in any
+// terminal, and a part line is back in the input when the prompt is.
 const typeahead = [];
+let pending = '';
 async function runTyped(line) {
-  const echo = print('', '');
-  echo.append(promptEl.cloneNode(true), line);
-  if (line.trim()) {
-    hist.push(line);
-    if (hist.length > 200) hist.shift();
-    localStorage.setItem('wors-term-history', JSON.stringify(hist));
-  }
-  histPos = hist.length;
-  // Only the prompt goes while the command runs: a hidden input gets no keys, and what is typed now is typed ahead.
-  promptEl.style.visibility = 'hidden';
+  // The input line goes while commands run: its coming back is how anyone
+  // (a person, or a test) knows the shell is ready.
+  inputLine.style.visibility = 'hidden';
   busy = true;
-  try { await execLine(line); } finally {
+  try {
+    for (; line !== undefined; line = asking ? undefined : typeahead.shift()) {
+      const echo = print('', '');
+      echo.append(promptEl.cloneNode(true), line);
+      if (line.trim()) {
+        hist.push(line);
+        if (hist.length > 200) hist.shift();
+        localStorage.setItem('wors-term-history', JSON.stringify(hist));
+      }
+      histPos = hist.length;
+      await execLine(line);
+      renderPrompt();
+    }
+  } finally {
     busy = false;
-    promptEl.style.visibility = '';
+    inputLine.style.visibility = '';
     renderPrompt();
+    input.value = pending + input.value;
+    pending = '';
     term.scrollTop = term.scrollHeight;
     input.focus();
   }
 }
+// A hidden input takes no text, even while it has focus, so keys typed
+// during a run are caught here, before the input's own handler sees them.
+document.addEventListener('keydown', (e) => {
+  if (!busy || asking || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Enter') { typeahead.push(pending); pending = ''; } else if (e.key === 'Backspace') pending = pending.slice(0, -1);
+  else if (e.key.length === 1) pending += e.key;
+  else return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 
 input.addEventListener('keydown', async (e) => {
   if (asking) {
@@ -127,10 +148,8 @@ input.addEventListener('keydown', async (e) => {
   if (e.key === 'Enter') {
     const line = input.value;
     input.value = '';
-    // Typed ahead while a command runs: it waits its turn, as in any terminal, instead of running alongside.
     if (busy) { typeahead.push(line); return; }
     await runTyped(line);
-    while (typeahead.length && !busy && !asking) await runTyped(typeahead.shift());
   } else if (e.key === 'ArrowUp') {
     e.preventDefault();
     if (histPos > 0) input.value = hist[--histPos];
