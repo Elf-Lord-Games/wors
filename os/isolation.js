@@ -1,12 +1,7 @@
 /*
- * The desktop's end of isolated apps (docs/app-isolation.md). The window manager
- * runs in QuickJS, which has no MessageChannel, so this part runs as plain page
- * JavaScript. It gives each isolated app window a private port, and passes what
- * comes in on it to the kernel with X-WOrS-App set to that window's app.
- *
- * Which app a window belongs to comes from the frame's data-app and
- * data-app-origin, which only the window manager writes. Apps on another origin
- * can't touch this page's DOM.
+ * The desktop's end of isolated apps (docs/app-isolation.md), in plain page JavaScript because
+ * the window manager runs in QuickJS, which has no MessageChannel. Which app a window is comes
+ * from its frame's data-app and data-app-origin, which only the window manager writes.
  */
 const base = new URL('../', import.meta.url).href;
 const root = new URL(base);
