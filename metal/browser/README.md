@@ -106,6 +106,24 @@ The test also verifies pipe readiness, polling timeouts, and shared seek
 positions through duplicate descriptors. The sysroot includes the BSD
 resolver headers required by GIO. Native DNS still needs socket support.
 
+## The host client: network and saved files
+
+The browser has no network or writable disk of its own. It reaches both through the JavaScript host, as requests over a stream that `WORS_HOST_CONNECT` will open ([`docs/host-api.md`](../../docs/host-api.md), "The engine's network" and "The engine's files"). `mlibc/host-client.{h,c}` is that client, in plain C:
+
+- `wors_host_tunnel` sends `CONNECT host:port` for an `AF_INET` `connect()`.
+- `wors_host_resolve` sends `GET /_host/dns` for `getaddrinfo()`.
+- The `wors_state_*` functions keep a file under the engine's folder whole in memory while it's open. Opening it is a `GET`, and `fsync()` and `close()` `PUT` it if it changed. `unlink`, `rename`, `mkdir` and listing are `DELETE`, `MOVE`, `PUT folder/` and `GET folder/`.
+
+HTTP statuses become `errno` or `EAI_*` values here and nowhere else. It isn't in the sysroot yet: `sysdeps.cpp` calls into it once the kernel has `WORS_HOST_CONNECT`.
+
+The test builds it with the system compiler, with sanitizers, and runs it against the real host core under Node. Each TCP connection is marked as a guest, as the kernel will mark its streams:
+
+```sh
+bash metal/browser/mlibc/test/test-host-client.sh path/to/host/core/host.js
+```
+
+The host core must have `/_host/state/`, from `main`.
+
 ## Boot GLib in the guest
 
 The GLib fixture reads a file through GLib and GIO, checks the boot mount,

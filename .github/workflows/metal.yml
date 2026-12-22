@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 05a646f050c36b80d32dc295116375578bf12952 # WOrS host hooks, PR #30
+          ref: d62f3ecfb71652af0fd2edabb3d03ed965dd4361 # WOrS host core with flow control, PR #55
           path: .cache/metal/host-reference
           persist-credentials: false
       - uses: mlugg/setup-zig@v2
@@ -69,6 +69,8 @@ jobs:
         run: |
           zig test metal/net/device.zig
           node --test metal/net/test/*.test.mjs
+      - name: Check the C host client against the host core
+        run: bash metal/browser/mlibc/test/test-host-client.sh .cache/metal/host-reference/host/core/host.js
       - name: Check QuickJS inside the standalone guest
         run: |
           bash metal/build-quickjs.sh .cache/metal/quickjs-ng .cache/metal/musl
