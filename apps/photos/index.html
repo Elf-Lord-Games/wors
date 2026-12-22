@@ -24,9 +24,10 @@
     <button id="zin" title="Zoom in (+)">+</button>
     <button id="rot" title="Rotate (R)">⟳</button>
     <button id="wall" title="Set as wallpaper">Wallpaper</button>
-    <button id="open" title="Open an image">Open…</button>
+    <button id="open" title="Open an image in WOrS (Ctrl+O)">Open…</button>
+    <button id="import" title="Copy an image from your computer into ~/Pictures">Import…</button>
   </div>
-  <div class="stage" id="stage"><img id="img" alt=""><div class="empty" id="empty">No image open. Use Open…, or double-click an image in Files.</div></div>
+  <div class="stage" id="stage"><img id="img" alt=""><div class="empty" id="empty">No image open. Use Open… or Import…, or double-click an image in Files.</div></div>
   <div class="statusbar" id="status"></div>
   <input type="file" id="pick" accept="image/*" hidden>
   <script type="application/wors" data-bundle="../../runtime/dist/apps-photos-0.js">
@@ -63,11 +64,27 @@
     $('zout').onclick = () => { zoom = Math.max(.05, zoom / 1.25); apply(); };
     $('fit').onclick = reset;
     $('rot').onclick = () => { rot = (rot + 90) % 360; apply(); };
-    $('open').onclick = () => $('pick').click();
+    // A name in dir that nothing has yet: photo.jpg, then photo (2).jpg, photo (3).jpg...
+    async function freeName(dir, name) {
+      const dot = name.lastIndexOf('.') > 0 ? name.lastIndexOf('.') : name.length;
+      for (let n = 1; ; n++) {
+        const p = `${dir}/${n === 1 ? name : `${name.slice(0, dot)} (${n})${name.slice(dot)}`}`;
+        if (!(await fs.stat(p).catch(() => null))) return p;
+      }
+    }
+    async function openPicked() {
+      const p = await W.pick({ mode: 'open', title: 'Open an image' });
+      if (!p) return;
+      if (!W.IMAGE_EXT.test(p)) { $('status').textContent = `${p.split('/').pop()} isn't an image Photos can show.`; return; }
+      load(p);
+    }
+    $('open').onclick = openPicked;
+    document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); openPicked(); } });
+    $('import').onclick = () => $('pick').click();
     $('pick').onchange = async (e) => {
       const f = e.target.files[0]; e.target.value = '';
       if (!f) return;
-      const p = `/home/user/Pictures/${f.name}`;
+      const p = await freeName('/home/user/Pictures', f.name);
       await fs.write(p, f, { parents: true });
       load(p);
     };

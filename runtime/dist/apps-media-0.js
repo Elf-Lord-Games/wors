@@ -1769,8 +1769,15 @@ $("open").onclick = () => $("pick").click();
 $("pick").onchange = async (e) => {
   const files2 = [...e.target.files];
   e.target.value = "";
+  const freeName = async (dir, name) => {
+    const dot = name.lastIndexOf(".") > 0 ? name.lastIndexOf(".") : name.length;
+    for (let n = 1; ; n++) {
+      const p = `${dir}/${n === 1 ? name : `${name.slice(0, dot)} (${n})${name.slice(dot)}`}`;
+      if (!await fs.stat(p).catch(() => null)) return p;
+    }
+  };
   for (const f of files2) {
-    const dest = `/home/user/${isAudio(f.name) ? "Music" : "Videos"}/${f.name}`;
+    const dest = await freeName(`/home/user/${isAudio(f.name) ? "Music" : "Videos"}`, f.name);
     await fs.write(dest, f, { parents: true });
     list.push(dest);
   }
