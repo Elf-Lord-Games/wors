@@ -680,6 +680,48 @@ async function loadDefaults() {
   }
 }
 
+/** Every installed isolated app and what it has been given, from /etc/grants/<app>.json. */
+async function loadAppPerms() {
+  const apart = await W.canIsolate();
+  if (!apart) $('appPermsHow').textContent = 'WOrS Lite runs every app on one origin, so the apps you install can read and change all your files. The desktop app and bare metal keep each app to its own files, plus what you give it.';
+  const rows = []; // swapped in at the end, so two loads at once don't mix
+  const apps = [];
+  for (const e of await fs.list('/apps').catch(() => [])) {
+    if (!e.name.endsWith('.wapp')) continue;
+    const w = await fs.readJson('/apps/' + e.name).catch(() => null);
+    const dir = w && w.isolated && (String(w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+    if (dir) apps.push({ name: w.name, icon: w.icon || '📦', id: dir.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63) });
+  }
+  const row = (cells, button) => {
+    const tr = document.createElement('tr');
+    for (const c of cells) { const td = document.createElement('td'); td.textContent = c; tr.append(td); }
+    const td = document.createElement('td');
+    if (button) td.append(button);
+    tr.append(td);
+    rows.push(tr);
+  };
+  if (!apps.length) row(['No installed apps. The apps WOrS comes with are part of the system and can use every file.', '']);
+  for (const app of apps.sort((a, b) => a.name.localeCompare(b.name))) {
+    const file = `/etc/grants/${app.id}.json`;
+    const paths = (await fs.readJson(file).catch(() => ({}))).paths || {};
+    const entries = Object.entries(paths);
+    if (!entries.length) row([`${app.icon} ${app.name}`, apart ? 'Only its own files' : 'Everything (WOrS Lite)']);
+    for (const [path, mode] of entries) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Revoke';
+      b.setAttribute('aria-label', `Revoke ${app.name}'s access to ${path}`);
+      b.onclick = async () => {
+        delete paths[path];
+        await fs.write(file, JSON.stringify({ paths }, null, 2) + '\n');
+        loadAppPerms();
+      };
+      row([`${app.icon} ${app.name}`, `${path} (${mode === 'rw' ? 'read and change' : 'read'})`], b);
+    }
+  }
+  $('appPermsList').replaceChildren(...rows);
+}
+
 async function loadAbout() {
   const rows = [['WOrS', `${VERSION} (the Web Operating System)`], ['Machine', W.machine]];
   let host = 'Browser tab (WOrS Lite)';
@@ -703,7 +745,7 @@ async function loadAbout() {
     dl.append(dt, dd);
   }
 }
-const loaders = { themes: loadThemes, shell: loadShellTab, assistantPrefs: loadAsk, appearance: loadLook, accessibility: loadLook, datetime: loadTime, sound: loadSound, defaults: loadDefaults, about: loadAbout };
+const loaders = { themes: loadThemes, shell: loadShellTab, assistantPrefs: loadAsk, appearance: loadLook, accessibility: loadLook, datetime: loadTime, sound: loadSound, defaults: loadDefaults, appPerms: loadAppPerms, about: loadAbout };
 
 loadUser();
 loadKernel().then(() => syncMode($('kernelCss').value));

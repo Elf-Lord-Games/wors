@@ -1318,11 +1318,17 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
     icon,
     entry: `fs:${root2}/${index.path}`,
     bundled,
+    isolated: true,
     size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
     installed: (/* @__PURE__ */ new Date()).toISOString()
   };
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
+}
+var isolating = null;
+function canIsolate() {
+  isolating ??= fetch(base + ".wors/isolation", { cache: "no-store" }).then((r) => r.ok && r.json()).then((j) => !!(j && j.suffix), () => false);
+  return isolating;
 }
 async function installUrl(appName, url2, { icon = "\u{1F30D}", bundled = true } = {}) {
   const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
@@ -1693,6 +1699,7 @@ var WOrS = {
   properties,
   pick,
   pickDialog,
+  canIsolate,
   kindOf,
   confirm: confirmDialog,
   themes,

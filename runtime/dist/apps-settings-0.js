@@ -1428,11 +1428,17 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
     icon,
     entry: `fs:${root}/${index.path}`,
     bundled,
+    isolated: true,
     size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
     installed: (/* @__PURE__ */ new Date()).toISOString()
   };
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
+}
+var isolating = null;
+function canIsolate() {
+  isolating ??= fetch(base + ".wors/isolation", { cache: "no-store" }).then((r) => r.ok && r.json()).then((j) => !!(j && j.suffix), () => false);
+  return isolating;
 }
 async function installUrl(appName, url2, { icon = "\u{1F30D}", bundled = true } = {}) {
   const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
@@ -1803,6 +1809,7 @@ var WOrS = {
   properties,
   pick,
   pickDialog,
+  canIsolate,
   kindOf,
   confirm: confirmDialog,
   themes,
@@ -2799,6 +2806,50 @@ async function loadDefaults() {
     body.append(tr);
   }
 }
+async function loadAppPerms() {
+  const apart = await sdk_default.canIsolate();
+  if (!apart) $2("appPermsHow").textContent = "WOrS Lite runs every app on one origin, so the apps you install can read and change all your files. The desktop app and bare metal keep each app to its own files, plus what you give it.";
+  const rows = [];
+  const apps = [];
+  for (const e of await fs.list("/apps").catch(() => [])) {
+    if (!e.name.endsWith(".wapp")) continue;
+    const w = await fs.readJson("/apps/" + e.name).catch(() => null);
+    const dir = w && w.isolated && (String(w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+    if (dir) apps.push({ name: w.name, icon: w.icon || "\u{1F4E6}", id: dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63) });
+  }
+  const row = (cells, button) => {
+    const tr = document.createElement("tr");
+    for (const c of cells) {
+      const td3 = document.createElement("td");
+      td3.textContent = c;
+      tr.append(td3);
+    }
+    const td2 = document.createElement("td");
+    if (button) td2.append(button);
+    tr.append(td2);
+    rows.push(tr);
+  };
+  if (!apps.length) row(["No installed apps. The apps WOrS comes with are part of the system and can use every file.", ""]);
+  for (const app of apps.sort((a, b) => a.name.localeCompare(b.name))) {
+    const file = `/etc/grants/${app.id}.json`;
+    const paths = (await fs.readJson(file).catch(() => ({}))).paths || {};
+    const entries = Object.entries(paths);
+    if (!entries.length) row([`${app.icon} ${app.name}`, apart ? "Only its own files" : "Everything (WOrS Lite)"]);
+    for (const [path, mode] of entries) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "Revoke";
+      b.setAttribute("aria-label", `Revoke ${app.name}'s access to ${path}`);
+      b.onclick = async () => {
+        delete paths[path];
+        await fs.write(file, JSON.stringify({ paths }, null, 2) + "\n");
+        loadAppPerms();
+      };
+      row([`${app.icon} ${app.name}`, `${path} (${mode === "rw" ? "read and change" : "read"})`], b);
+    }
+  }
+  $2("appPermsList").replaceChildren(...rows);
+}
 async function loadAbout() {
   const rows = [["WOrS", `${VERSION} (the Web Operating System)`], ["Machine", sdk_default.machine]];
   let host = "Browser tab (WOrS Lite)";
@@ -2832,7 +2883,7 @@ async function loadAbout() {
     dl.append(dt, dd);
   }
 }
-var loaders = { themes: loadThemes, shell: loadShellTab, assistantPrefs: loadAsk, appearance: loadLook, accessibility: loadLook, datetime: loadTime, sound: loadSound, defaults: loadDefaults, about: loadAbout };
+var loaders = { themes: loadThemes, shell: loadShellTab, assistantPrefs: loadAsk, appearance: loadLook, accessibility: loadLook, datetime: loadTime, sound: loadSound, defaults: loadDefaults, appPerms: loadAppPerms, about: loadAbout };
 loadUser();
 loadKernel().then(() => syncMode($2("kernelCss").value));
 var startTab = document.querySelector(`nav button[data-tab="${sdk_default.args.tab}"]`) || document.querySelector('nav button[data-tab="appearance"]');

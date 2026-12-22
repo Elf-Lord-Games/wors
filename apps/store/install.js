@@ -153,6 +153,7 @@ export async function install(app, { bundled = true, onProgress = () => {}, conc
     icon: app.icon || '📦',
     entry: `fs:${root}/${entry}`,
     bundled,
+    isolated: true, // its own origin, where WOrS can give it one (docs/app-isolation.md)
     size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB (${fmtBytes(totalBytes)} of app, the rest is WOrS)` : fmtBytes(totalBytes),
     installed: new Date().toISOString(),
     description: app.desc,

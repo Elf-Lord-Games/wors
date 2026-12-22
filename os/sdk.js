@@ -624,12 +624,19 @@ export async function installFiles(appName, files, { icon = '📦', bundled = tr
   for (const f of rel) await fs.write(`${root}/${f.path}`, f.blob, { parents: true });
   const totalBytes = rel.reduce((a, f) => a + f.blob.size, 0);
   const wapp = {
-    name: appName, icon, entry: `fs:${root}/${index.path}`, bundled,
+    name: appName, icon, entry: `fs:${root}/${index.path}`, bundled, isolated: true,
     size: bundled ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
     installed: new Date().toISOString(),
   };
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
+}
+
+let isolating = null;
+/** Whether this WOrS can run apps on their own origins (not WOrS Lite). See docs/app-isolation.md. */
+export function canIsolate() {
+  isolating ??= fetch(base + '.wors/isolation', { cache: 'no-store' }).then((r) => r.ok && r.json()).then((j) => !!(j && j.suffix), () => false);
+  return isolating;
 }
 
 export async function installUrl(appName, url, { icon = '🌍', bundled = true } = {}) {
@@ -975,7 +982,7 @@ const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
   walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, DOC_EXT, SHEET_EXT, SLIDE_EXT, update, ask, npm,
-  defaults, handlersForPreferred, toast, properties, pick, pickDialog, kindOf, confirm: confirmDialog, themes, loadSnippets, lookChange, keyAction,
+  defaults, handlersForPreferred, toast, properties, pick, pickDialog, canIsolate, kindOf, confirm: confirmDialog, themes, loadSnippets, lookChange, keyAction,
 };
 globalThis.WOrS = WOrS;
 export default WOrS;

@@ -1318,11 +1318,17 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled: bund
     icon,
     entry: `fs:${root}/${index.path}`,
     bundled: bundled2,
+    isolated: true,
     size: bundled2 ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB` : fmtBytes(totalBytes),
     installed: (/* @__PURE__ */ new Date()).toISOString()
   };
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
+}
+var isolating = null;
+function canIsolate() {
+  isolating ??= fetch(base + ".wors/isolation", { cache: "no-store" }).then((r) => r.ok && r.json()).then((j) => !!(j && j.suffix), () => false);
+  return isolating;
 }
 async function installUrl(appName, url2, { icon = "\u{1F30D}", bundled: bundled2 = true } = {}) {
   const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
@@ -1693,6 +1699,7 @@ var WOrS = {
   properties,
   pick,
   pickDialog,
+  canIsolate,
   kindOf,
   confirm: confirmDialog,
   themes,
@@ -1996,6 +2003,8 @@ async function install2(app, { bundled: bundled2 = true, onProgress = () => {
     icon: app.icon || "\u{1F4E6}",
     entry: `fs:${root}/${entry}`,
     bundled: bundled2,
+    isolated: true,
+    // its own origin, where WOrS can give it one (docs/app-isolation.md)
     size: bundled2 ? `${(2.4 + totalBytes / 1e9).toFixed(1)} GB (${fmtBytes(totalBytes)} of app, the rest is WOrS)` : fmtBytes(totalBytes),
     installed: (/* @__PURE__ */ new Date()).toISOString(),
     description: app.desc,
@@ -2107,6 +2116,8 @@ function deviceSection(grid, { status, bundled: bundled2 }) {
   }
   async function doInstall(app, verb) {
     const slug = slugOf2(app);
+    const apart = await sdk_default.canIsolate();
+    if (!apart && !await sdk_default.confirm(`WOrS Lite runs every app on one origin, so ${app.name} will be able to read and change all your files, like the apps WOrS comes with. The desktop app and bare metal keep each app to what you give it.`, { title: `Install ${app.name}?`, ok: "Install" })) return;
     busy.set(slug, { pct: 0, text: "Asking for the file list\u2026" });
     render2();
     const b = await bundled2();
@@ -2129,7 +2140,7 @@ function deviceSection(grid, { status, bundled: bundled2 }) {
       });
       busy.delete(slug);
       await refresh();
-      status(`${verb} ${app.name} to ${p} from ${sourceId(app.install)}${b ? ", with its own copy of WOrS (2.4 GB)" : ""}. It runs from your disk, offline. It's on your desktop.`);
+      status(`${verb} ${app.name} to ${p} from ${sourceId(app.install)}${b ? ", with its own copy of WOrS (2.4 GB)" : ""}. It runs from your disk, offline${apart ? ", on its own origin, and sees only the files you give it" : ""}. It's on your desktop.`);
     } catch (e) {
       busy.delete(slug);
       render2();
