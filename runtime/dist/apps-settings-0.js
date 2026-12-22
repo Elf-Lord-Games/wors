@@ -894,9 +894,11 @@ var fs = {
   async readJson(p) {
     return JSON.parse(await fs.read(p));
   },
-  async write(p, data, { parents = false } = {}) {
+  /** { secret: true } for a key or token: encrypted at rest, never served to an installed app, left out of backups. */
+  async write(p, data, { parents = false, secret = false } = {}) {
     const headers = {};
     if (parents) headers["X-WOrS-Parents"] = "1";
+    if (secret) headers["X-WOrS-Secret"] = "1";
     if (typeof data === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
     return must(req("PUT", "fs" + enc(norm(p)), { body: data instanceof Blob || typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data, null, 2), headers }));
   },
@@ -1184,7 +1186,7 @@ async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = fals
       if (e.type === "dir") {
         if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
         if (depth < maxDepth) await go(p, depth + 1);
-      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime, ...e.secret ? { secret: true } : {} });
     }
   }
   await go(norm(dir), 0);
@@ -2607,16 +2609,22 @@ $2("noWallpaper").onclick = async () => {
   await editUserCss((css) => css.replace(WP_RE, ""));
   $2("userSaved").textContent = "Wallpaper removed.";
 };
+var SECRETS_LIST = ".wors-secrets.json";
 $2("backup").onclick = async () => {
   $2("backupInfo").textContent = "Walking the filesystem with GET requests\u2026";
   try {
-    const files2 = await sdk_default.walk("/");
+    const withSecrets = $2("backupSecrets").checked;
+    const all = await sdk_default.walk("/");
+    const files2 = all.filter((f) => withSecrets || !f.secret);
     const entries = [];
     for (const f of files2) entries.push({ name: f.path.slice(1), blob: await fs.readBlob(f.path) });
+    const secrets = files2.filter((f) => f.secret).map((f) => f.path);
+    if (secrets.length) entries.push({ name: SECRETS_LIST, blob: new Blob([JSON.stringify(secrets, null, 2)]) });
     $2("backupInfo").textContent = `Compressing ${entries.length} files\u2026`;
     const blob = await sdk_default.zip(entries);
     sdk_default.download(blob, `wors-backup-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.zip`);
-    $2("backupInfo").textContent = `Backed up ${entries.length} files (${sdk_default.fmtBytes(blob.size)}).`;
+    const left = all.length - files2.length;
+    $2("backupInfo").textContent = `Backed up ${files2.length} files (${sdk_default.fmtBytes(blob.size)})${left ? `, leaving out ${left} keys and tokens` : ""}.`;
   } catch (e) {
     $2("backupInfo").textContent = `${e.status || ""} ${e.message}`;
   }
@@ -2628,12 +2636,16 @@ $2("restoreInput").onchange = async (e) => {
   if (!f) return;
   if (!confirm("Restore this backup? Files in it overwrite files with the same path. Other files are left alone.")) return;
   try {
-    const entries = await sdk_default.unzip(f);
+    let entries = await sdk_default.unzip(f);
+    const list = entries.find((x) => x.name === SECRETS_LIST);
+    const secrets = new Set(list ? JSON.parse(await list.blob.text()) : []);
+    entries = entries.filter((x) => x !== list);
     let n = 0;
     sdk_default.sudo(true);
     try {
       for (const x of entries) {
-        await fs.write("/" + x.name.replace(/^\/+/, ""), x.blob, { parents: true });
+        const path = "/" + x.name.replace(/^\/+/, "");
+        await fs.write(path, x.blob, { parents: true, secret: secrets.has(path) });
         if (++n % 10 === 0) $2("backupInfo").textContent = `Restored ${n}/${entries.length}\u2026`;
       }
     } finally {

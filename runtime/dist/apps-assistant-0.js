@@ -794,9 +794,11 @@ var fs = {
   async readJson(p) {
     return JSON.parse(await fs.read(p));
   },
-  async write(p, data, { parents = false } = {}) {
+  /** { secret: true } for a key or token: encrypted at rest, never served to an installed app, left out of backups. */
+  async write(p, data, { parents = false, secret = false } = {}) {
     const headers = {};
     if (parents) headers["X-WOrS-Parents"] = "1";
+    if (secret) headers["X-WOrS-Secret"] = "1";
     if (typeof data === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
     return must(req("PUT", "fs" + enc(norm(p)), { body: data instanceof Blob || typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data, null, 2), headers }));
   },
@@ -1084,7 +1086,7 @@ async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = fals
       if (e.type === "dir") {
         if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
         if (depth < maxDepth) await go(p, depth + 1);
-      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime, ...e.secret ? { secret: true } : {} });
     }
   }
   await go(norm(dir), 0);
@@ -3280,7 +3282,7 @@ $("setupForm").addEventListener("submit", async (e) => {
   const key = $("keyInput").value.trim();
   if (!key) return setStatus("That key is empty. 400 Bad Request.");
   try {
-    await fs.write(keyFile(p), key, { parents: true });
+    await fs.write(keyFile(p), key, { parents: true, secret: true });
     keys[p.id] = key;
     $("keyInput").value = "";
     delete modelLists[p.id];

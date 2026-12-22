@@ -1,6 +1,6 @@
 # App isolation: the design
 
-**Status: approved; steps 1 to 4 built.** Apps marked `"isolated": true` run on their own origin in the desktop app, on bare metal and under `scripts/serve.mjs`. The kernel enforces grants, and the file picker and Open With grant files. Apps installed from the Store or from files are isolated by default. `sudo` from an isolated app asks the person first. Secrets are still to come. [The plan](#the-plan) says what's done.
+**Status: approved; all five steps built.** Apps marked `"isolated": true` run on their own origin in the desktop app, on bare metal and under `scripts/serve.mjs`. The kernel enforces grants, and the file picker and Open With grant files. Apps installed from the Store or from files are isolated by default. `sudo` from an isolated app asks the person first. Secrets are encrypted at rest, never served to an installed app, and left out of backups. [The plan](#the-plan) says what's done.
 
 ## The problem
 
@@ -168,7 +168,14 @@ Each step ends with tests that would fail without it.
    Everything else, `/etc/grants` and `/dev` included, is `403`. Spawning a process is system-only, and spawning an isolated app with `args.path` grants it that file (Open With). `tests/browser/isolation.spec.js` covers these; turning the gate off, or letting a read-only grant write, fails it. `sdk.pick({ mode: 'open' | 'save' | 'folder' })` in an isolated app asks the desktop, which shows its own dialog (the app can't see into it) and grants the app the path the person chose, read and write. The test picks one file and checks that the app can read it but not the file beside it.
 3. **Installed apps open isolated. Done.** The Store's installer and `sdk.installFiles` write `"isolated": true`. `sdk.canIsolate()` asks the server's `.wors/isolation`. On Lite, the Store asks first (*"...will be able to read and change all your files"*). **Settings > App permissions** lists each installed app's grants, with Revoke, and says on Lite that apps aren't kept apart. Apps installed from a URL (`installUrl`) live on someone else's origin already, and the apps WOrS ships are unchanged.
 4. **`sudo` prompts. Done.** When an isolated app sends `X-WOrS-Sudo`, `os/isolation.js` shows a prompt in the desktop: *"Allow Iso demo to delete /boot/kernel.js?"*, with **Allow once** and **Don't allow**, one prompt at a time. Only on Allow does it pass `X-WOrS-Sudo` on, for that one request, and the kernel then lets it past the grant checks. Nothing, prompt or not, lets an app change `/etc/grants`. The tests cover refusing, allowing once (the next request without `sudo` is `403` again) and `/etc/grants`. A desktop that doesn't ask, or a kernel that ignores the allowed `sudo`, fails them.
-5. **Secrets.** The `secret` flag, encryption at rest, and backups that leave them out. `gh`, Chat and the Assistant mark their secrets.
+5. **Secrets. Done.**
+   - `fs.write(path, value, { secret: true })` sends `X-WOrS-Secret: 1`, and a secret stays secret when it's overwritten.
+   - The kernel encrypts the file with AES-GCM through two small native bindings, `__seal` and `__unseal` (`runtime/sealed.js`). Their key is non-extractable and lives in the `wors-keys` IndexedDB, so it never enters QuickJS.
+   - Listings mark secrets with `"secret": true`.
+   - An installed app gets `403` for a secret, whatever its grants say.
+   - Settings' backup leaves secrets out unless you tick **Include keys and tokens**. When it includes them, it lists them in `.wors-secrets.json`, so a restore keeps them secret.
+   - `gh`'s token, the Assistant's API keys and Chat's account (its private key) are marked as secrets. Files already written stay as they are until they're next saved.
+   - `tests/browser/secrets.spec.js` covers all of this. Storing secrets in plain text, skipping the check for apps, or backing everything up each fails it.
 
 Rough size: about 150 lines in the window manager, 100 in the kernel, 120 for `boot.html` and the proxy service worker, and 20 in each server.
 

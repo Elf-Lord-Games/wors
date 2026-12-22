@@ -251,6 +251,7 @@
       <div id="storageInfo" class="mono"></div>
       <div class="row">
         <button id="backup" class="primary">Back up everything (.zip)</button>
+        <label class="opt"><input type="checkbox" id="backupSecrets"> Include keys and tokens (unencrypted in the .zip)</label>
         <button id="restoreBackup">Restore from backup…</button>
         <input id="restoreInput" type="file" accept=".zip,application/zip" hidden>
         <span id="backupInfo" class="muted"></span>

@@ -634,11 +634,11 @@ Lifetime used`) : new QuickJSUseAfterFree("Lifetime not alive");
           return this.memory.heapValueHandle(ptr);
         }
         newUniqueSymbol(description) {
-          let key = (typeof description == "symbol" ? description.description : description) ?? "", ptr = this.memory.newHeapCharPointer(key).consume((charHandle) => this.ffi.QTS_NewSymbol(this.ctx.value, charHandle.value.ptr, 0));
+          let key2 = (typeof description == "symbol" ? description.description : description) ?? "", ptr = this.memory.newHeapCharPointer(key2).consume((charHandle) => this.ffi.QTS_NewSymbol(this.ctx.value, charHandle.value.ptr, 0));
           return this.memory.heapValueHandle(ptr);
         }
-        newSymbolFor(key) {
-          let description = (typeof key == "symbol" ? key.description : key) ?? "", ptr = this.memory.newHeapCharPointer(description).consume((charHandle) => this.ffi.QTS_NewSymbol(this.ctx.value, charHandle.value.ptr, 1));
+        newSymbolFor(key2) {
+          let description = (typeof key2 == "symbol" ? key2.description : key2) ?? "", ptr = this.memory.newHeapCharPointer(description).consume((charHandle) => this.ffi.QTS_NewSymbol(this.ctx.value, charHandle.value.ptr, 1));
           return this.memory.heapValueHandle(ptr);
         }
         getWellKnownSymbol(name) {
@@ -723,8 +723,8 @@ Lifetime used`) : new QuickJSUseAfterFree("Lifetime not alive");
         }
         getSymbol(handle) {
           this.runtime.assertOwned(handle);
-          let key = this.memory.consumeJSCharPointer(this.ffi.QTS_GetSymbolDescriptionOrKey(this.ctx.value, handle.value));
-          return this.ffi.QTS_IsGlobalSymbol(this.ctx.value, handle.value) ? Symbol.for(key) : Symbol(key);
+          let key2 = this.memory.consumeJSCharPointer(this.ffi.QTS_GetSymbolDescriptionOrKey(this.ctx.value, handle.value));
+          return this.ffi.QTS_IsGlobalSymbol(this.ctx.value, handle.value) ? Symbol.for(key2) : Symbol(key2);
         }
         getBigInt(handle) {
           this.runtime.assertOwned(handle);
@@ -782,10 +782,10 @@ Lifetime used`) : new QuickJSUseAfterFree("Lifetime not alive");
         sameValueZero(handle, other) {
           return this.isEqual(handle, other, IsEqualOp.IsSameValueZero);
         }
-        getProp(handle, key) {
+        getProp(handle, key2) {
           this.runtime.assertOwned(handle);
           let ptr;
-          return typeof key == "number" && key >= 0 ? ptr = this.ffi.QTS_GetPropNumber(this.ctx.value, handle.value, key) : ptr = this.borrowPropertyKey(key).consume((quickJSKey) => this.ffi.QTS_GetProp(this.ctx.value, handle.value, quickJSKey.value)), this.memory.heapValueHandle(ptr);
+          return typeof key2 == "number" && key2 >= 0 ? ptr = this.ffi.QTS_GetPropNumber(this.ctx.value, handle.value, key2) : ptr = this.borrowPropertyKey(key2).consume((quickJSKey) => this.ffi.QTS_GetProp(this.ctx.value, handle.value, quickJSKey.value)), this.memory.heapValueHandle(ptr);
         }
         getLength(handle) {
           if (this.runtime.assertOwned(handle), !(this.ffi.QTS_GetLength(this.ctx.value, this.uint32Out.value.ptr, handle.value) < 0)) return this.uint32Out.value.typedArray[0];
@@ -808,12 +808,12 @@ Lifetime used`) : new QuickJSUseAfterFree("Lifetime not alive");
             return iteratorCallResult.error ? iteratorCallResult : this.success(new QuickJSIterator(iteratorCallResult.value, this));
           });
         }
-        setProp(handle, key, value) {
-          this.runtime.assertOwned(handle), this.borrowPropertyKey(key).consume((quickJSKey) => this.ffi.QTS_SetProp(this.ctx.value, handle.value, quickJSKey.value, value.value));
+        setProp(handle, key2, value) {
+          this.runtime.assertOwned(handle), this.borrowPropertyKey(key2).consume((quickJSKey) => this.ffi.QTS_SetProp(this.ctx.value, handle.value, quickJSKey.value, value.value));
         }
-        defineProp(handle, key, descriptor) {
+        defineProp(handle, key2, descriptor) {
           this.runtime.assertOwned(handle), Scope.withScope((scope) => {
-            let quickJSKey = scope.manage(this.borrowPropertyKey(key)), value = descriptor.value || this.undefined, configurable = !!descriptor.configurable, enumerable = !!descriptor.enumerable, hasValue = !!descriptor.value, get = descriptor.get ? scope.manage(this.newFunction(descriptor.get.name, descriptor.get)) : this.undefined, set = descriptor.set ? scope.manage(this.newFunction(descriptor.set.name, descriptor.set)) : this.undefined;
+            let quickJSKey = scope.manage(this.borrowPropertyKey(key2)), value = descriptor.value || this.undefined, configurable = !!descriptor.configurable, enumerable = !!descriptor.enumerable, hasValue = !!descriptor.value, get = descriptor.get ? scope.manage(this.newFunction(descriptor.get.name, descriptor.get)) : this.undefined, set = descriptor.set ? scope.manage(this.newFunction(descriptor.set.name, descriptor.set)) : this.undefined;
             this.ffi.QTS_DefineProp(this.ctx.value, handle.value, quickJSKey.value, value.value, get.value, set.value, configurable, enumerable, hasValue);
           });
         }
@@ -824,8 +824,8 @@ Lifetime used`) : new QuickJSUseAfterFree("Lifetime not alive");
           let resultPtr = this.memory.toPointerArray(args).consume((argsArrayPtr) => this.ffi.QTS_Call(this.ctx.value, func.value, thisVal.value, args.length, argsArrayPtr.value)), errorPtr = this.ffi.QTS_ResolveException(this.ctx.value, resultPtr);
           return errorPtr ? (this.ffi.QTS_FreeValuePointer(this.ctx.value, resultPtr), this.fail(this.memory.heapValueHandle(errorPtr))) : this.success(this.memory.heapValueHandle(resultPtr));
         }
-        callMethod(thisHandle, key, args = []) {
-          return this.getProp(thisHandle, key).consume((func) => this.callFunction(func, thisHandle, args));
+        callMethod(thisHandle, key2, args = []) {
+          return this.getProp(thisHandle, key2).consume((func) => this.callFunction(func, thisHandle, args));
         }
         evalCode(code, filename = "eval.js", options) {
           let detectModule = options === void 0 ? 1 : 0, flags = evalOptionsToFlags(options), resultPtr = this.memory.newHeapCharPointer(code).consume((charHandle) => this.ffi.QTS_Eval(this.ctx.value, charHandle.value.ptr, charHandle.value.strlen, filename, detectModule, flags)), errorPtr = this.ffi.QTS_ResolveException(this.ctx.value, resultPtr);
@@ -834,8 +834,8 @@ Lifetime used`) : new QuickJSUseAfterFree("Lifetime not alive");
         throw(error) {
           return this.errorToHandle(error).consume((handle) => this.ffi.QTS_Throw(this.ctx.value, handle.value));
         }
-        borrowPropertyKey(key) {
-          return typeof key == "number" ? this.newNumber(key) : typeof key == "string" ? this.newString(key) : new StaticLifetime(key.value, this.runtime);
+        borrowPropertyKey(key2) {
+          return typeof key2 == "number" ? this.newNumber(key2) : typeof key2 == "string" ? this.newString(key2) : new StaticLifetime(key2.value, this.runtime);
         }
         getMemory(rt) {
           if (rt === this.rt.value) return this.memory;
@@ -1162,8 +1162,8 @@ Attempted to suspend at:`);
   var init_chunk_FGV2HSCH = __esm({
     "node_modules/@jitl/quickjs-singlefile-browser-release-sync/dist/chunk-FGV2HSCH.mjs"() {
       __defProp3 = Object.defineProperty;
-      __defNormalProp = (obj, key, value) => key in obj ? __defProp3(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
-      __publicField = (obj, key, value) => (__defNormalProp(obj, typeof key != "symbol" ? key + "" : key, value), value);
+      __defNormalProp = (obj, key2, value) => key2 in obj ? __defProp3(obj, key2, { enumerable: true, configurable: true, writable: true, value }) : obj[key2] = value;
+      __publicField = (obj, key2, value) => (__defNormalProp(obj, typeof key2 != "symbol" ? key2 + "" : key2, value), value);
     }
   });
 
@@ -3754,8 +3754,8 @@ Z\x8B\0mm\0\xCF~6\0	\xCB'\0FO\xB7\0\x9Ef?\0-\xEA_\0\xBA'u\0\xE5\xEB\xC7\0={\xF1
               return invoke("apply", [this, args]);
             } : {};
             const proxy = new Proxy(target, {
-              get: (_, key) => invoke("get", [key]),
-              set: (_, key, v) => invoke("set", [key, v])
+              get: (_, key2) => invoke("get", [key2]),
+              set: (_, key2, v) => invoke("set", [key2, v])
             });
             callbacks.set(value.id, proxy);
             guestIds.set(proxy, value.id);
@@ -3990,6 +3990,46 @@ Z\x8B\0mm\0\xCF~6\0	\xCB'\0FO\xB7\0\x9Ef?\0-\xEA_\0\xBA'u\0\xE5\xEB\xC7\0={\xF1
     };
   }
 
+  // runtime/sealed.js
+  var key = null;
+  function keyStore() {
+    return new Promise((resolve, reject) => {
+      const r = indexedDB.open("wors-keys", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("keys");
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  }
+  var ask = (r) => new Promise((resolve, reject) => {
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+  function secretKey() {
+    key ??= (async () => {
+      const d = await keyStore();
+      const found = await ask(d.transaction("keys").objectStore("keys").get("secret"));
+      if (found) return found;
+      const made = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+      try {
+        await ask(d.transaction("keys", "readwrite").objectStore("keys").add(made, "secret"));
+        return made;
+      } catch {
+        return ask(d.transaction("keys").objectStore("keys").get("secret"));
+      }
+    })();
+    return key;
+  }
+  async function seal(blob) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await secretKey(), await blob.arrayBuffer());
+    return new Blob([iv, data]);
+  }
+  async function unseal(blob, type = "") {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12) }, await secretKey(), bytes.subarray(12));
+    return new Blob([data], { type });
+  }
+
   // runtime/worker.js
   var dispatch;
   var bindings = {};
@@ -4017,6 +4057,8 @@ Z\x8B\0mm\0\xCF~6\0	\xCB'\0FO\xB7\0\x9Ef?\0-\xEA_\0\xBA'u\0\xE5\xEB\xC7\0={\xF1
     if (type === "fetch") dispatch = listener;
   };
   bindings.__random = (n) => crypto.getRandomValues(new Uint8Array(n));
+  bindings.__seal = seal;
+  bindings.__unseal = unseal;
   bindings.console = Object.fromEntries(["log", "info", "warn", "error", "debug"].map((level) => [
     level,
     (...args) => console[level](...args.map((value) => value?.stack || value))
