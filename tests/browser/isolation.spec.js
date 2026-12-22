@@ -100,3 +100,33 @@ test('opening a file with an isolated app grants it that file', async ({ page })
   });
   expect(grants).toEqual({ paths: { '/home/user/Documents/letter.txt': 'rw' } });
 });
+
+test('an isolated app gets a file only through the desktop picker, and then only that file', async ({ page }) => {
+  await bootToDesktop(page, `http://127.0.0.1:${PORT}/`);
+  await page.evaluate(async () => {
+    const put = (p, body) => fetch('/fs' + p, { method: 'PUT', body, headers: { 'X-WOrS-Parents': '1' } });
+    await put('/home/user/Documents/picked.txt', 'the picked one');
+    await put('/home/user/Documents/other.txt', 'not this one');
+    await put('/apps/iso-demo/index.html', `<!DOCTYPE html><h1>Iso demo</h1><pre id="out">running</pre><script type="module">
+const sdk = await import('/os/sdk.js');
+const out = { before: await fetch('/fs/home/user/Documents/picked.txt').then((r) => r.status) };
+out.path = await sdk.pick({ mode: 'open' });
+out.text = await fetch('/fs' + out.path).then((r) => r.text());
+out.other = await fetch('/fs/home/user/Documents/other.txt').then((r) => r.status);
+document.getElementById('out').textContent = JSON.stringify(out);
+</script>`);
+    const W = await import('/os/sdk.js');
+    await put('/apps/iso-demo.wapp', JSON.stringify({ name: 'Iso demo', entry: 'fs:/apps/iso-demo/index.html', isolated: true }));
+    await W.launch('/apps/iso-demo.wapp');
+  });
+  const picker = page.locator('dialog.wors-pick');
+  await expect(picker).toBeVisible({ timeout: 15000 });
+  await expect(picker.locator('.wors-dialog-title')).toContainText('wants to open a file');
+  await picker.getByRole('button', { name: /Documents/ }).click();
+  await picker.getByRole('button', { name: /picked\.txt/ }).click();
+  await picker.getByRole('button', { name: 'Open', exact: true }).click();
+  const frame = page.frameLocator('iframe.wors-frame[data-app="iso-demo"]');
+  await expect(frame.locator('#out')).not.toHaveText('running', { timeout: 15000 });
+  const out = JSON.parse(await frame.locator('#out').textContent());
+  expect(out).toEqual({ before: 403, path: '/home/user/Documents/picked.txt', text: 'the picked one', other: 403 });
+});

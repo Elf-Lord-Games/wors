@@ -728,6 +728,110 @@ export function confirmDialog(message, { title = '', ok = 'OK', cancel = 'Cancel
   });
 }
 
+/* ---------------------------------------------------------------- picker */
+
+/**
+ * Ask the person for a file or folder: pick({ mode: 'open' | 'save' | 'folder', name, title }).
+ * Resolves to its path, or null for Cancel. An isolated app (docs/app-isolation.md) gets the
+ * desktop's dialog, which it can't see into, and is granted what the person picked.
+ */
+export function pick({ mode = 'open', name = '', title = '' } = {}) {
+  if (window.__worsApp) {
+    return window.__worsApp.then((port) => new Promise((resolve, reject) => {
+      if (!port) return reject(new SysError({ status: 503, statusText: 'Service Unavailable' }, 'no window manager to show the dialog'));
+      const ch = new MessageChannel();
+      ch.port1.onmessage = (e) => resolve(e.data && typeof e.data.path === 'string' ? e.data.path : null);
+      port.postMessage({ wors: 'pick', mode, name, title }, [ch.port2]);
+    }));
+  }
+  return pickDialog({ mode, name, title });
+}
+
+/** The picker itself, drawn in this window. */
+export function pickDialog({ mode = 'open', name = '', title = '', start = '/home/user' } = {}) {
+  ensureDialogStyle();
+  if (!document.getElementById('wors-pick-style')) {
+    const style = document.createElement('style');
+    style.id = 'wors-pick-style';
+    style.textContent = `
+:where(.wors-pick) { width: min(520px, 94vw); }
+:where(.wors-pick-bar) { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; }
+:where(.wors-pick-where) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--wors-muted, #9a9cb8); }
+:where(.wors-pick-list) { list-style: none; margin: 0; padding: 4px; height: 260px; overflow: auto; border: 1px solid var(--wors-border, rgba(255,255,255,.15)); border-radius: 8px; background: var(--wors-input-bg, #12131f); }
+:where(.wors-pick-list button) { display: block; width: 100%; text-align: left; padding: 5px 8px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
+:where(.wors-pick-list button:hover, .wors-pick-list button:focus-visible) { background: var(--wors-surface-2, #2b2d48); }
+:where(.wors-pick-list button[aria-pressed="true"]) { background: var(--wors-accent, #6c5ce7); color: var(--wors-accent-fg, #fff); }
+:where(.wors-pick-name) { box-sizing: border-box; width: 100%; margin-top: 8px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--wors-border, rgba(255,255,255,.2)); background: var(--wors-input-bg, #12131f); color: inherit; font: inherit; }`;
+    document.head.append(style);
+  }
+  const verb = { open: 'Open', save: 'Save', folder: 'Choose' }[mode] || 'Open';
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'wors-dialog wors-pick';
+    dialog.setAttribute('aria-label', title || `${verb} a ${mode === 'folder' ? 'folder' : 'file'}`);
+    dialog.innerHTML = '<form method="dialog"><h2 class="wors-dialog-title"></h2><div class="wors-pick-bar"><button type="button" class="wors-pick-up">↑ Up</button>'
+      + '<span class="wors-pick-where"></span></div><ul class="wors-pick-list" aria-label="Files"></ul>'
+      + '<div class="wors-dialog-buttons"><button type="button" class="wors-dialog-cancel">Cancel</button><button value="ok" class="wors-dialog-ok"></button></div></form>';
+    dialog.querySelector('.wors-dialog-title').textContent = dialog.getAttribute('aria-label');
+    const list = dialog.querySelector('.wors-pick-list');
+    const where = dialog.querySelector('.wors-pick-where');
+    const ok = dialog.querySelector('.wors-dialog-ok');
+    ok.textContent = verb;
+    let input = null;
+    if (mode === 'save') {
+      input = Object.assign(document.createElement('input'), { className: 'wors-pick-name', value: name, spellcheck: false });
+      input.setAttribute('aria-label', 'File name');
+      list.after(input);
+    }
+    let dir = norm(start);
+    let chosen = null;
+    const refresh = () => { ok.disabled = mode === 'open' ? !chosen : mode === 'save' ? !input.value.trim() || input.value.includes('/') : false; };
+    if (input) input.addEventListener('input', refresh);
+    const show = async (d) => {
+      let entries;
+      try { entries = await fs.list(d); } catch { return; }
+      dir = d;
+      chosen = null;
+      where.textContent = dir;
+      list.replaceChildren(...entries.filter((e) => !e.name.startsWith('.') && (mode !== 'folder' || e.type === 'dir'))
+        .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1))
+        .map((e) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = (e.type === 'dir' ? '📁 ' : '📄 ') + e.name;
+          const path = (dir === '/' ? '' : dir) + '/' + e.name;
+          if (e.type === 'dir') b.addEventListener('click', () => show(path));
+          else {
+            b.addEventListener('click', () => {
+              for (const x of list.querySelectorAll('[aria-pressed]')) x.removeAttribute('aria-pressed');
+              b.setAttribute('aria-pressed', 'true');
+              chosen = path;
+              if (input) input.value = e.name;
+              refresh();
+            });
+            b.addEventListener('dblclick', () => { chosen = path; dialog.close('ok'); });
+          }
+          const li = document.createElement('li');
+          li.append(b);
+          return li;
+        }));
+      refresh();
+    };
+    dialog.querySelector('.wors-pick-up').addEventListener('click', () => dir !== '/' && show(dir.slice(0, dir.lastIndexOf('/')) || '/'));
+    dialog.querySelector('.wors-dialog-cancel').addEventListener('click', () => dialog.close('cancel'));
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      if (dialog.returnValue !== 'ok') return resolve(null);
+      if (mode === 'folder') return resolve(dir);
+      if (mode === 'save') return resolve((dir === '/' ? '' : dir) + '/' + input.value.trim());
+      resolve(chosen);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    show(dir);
+  });
+}
+
 /* ---------------------------------------------------------------- toasts */
 
 /**
@@ -871,7 +975,7 @@ const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
   walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, DOC_EXT, SHEET_EXT, SLIDE_EXT, update, ask, npm,
-  defaults, handlersForPreferred, toast, properties, kindOf, confirm: confirmDialog, themes, loadSnippets, lookChange, keyAction,
+  defaults, handlersForPreferred, toast, properties, pick, pickDialog, kindOf, confirm: confirmDialog, themes, loadSnippets, lookChange, keyAction,
 };
 globalThis.WOrS = WOrS;
 export default WOrS;

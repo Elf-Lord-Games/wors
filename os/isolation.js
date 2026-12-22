@@ -3,6 +3,8 @@
  * the window manager runs in QuickJS, which has no MessageChannel. Which app a window is comes
  * from its frame's data-app and data-app-origin, which only the window manager writes.
  */
+import { pickDialog } from './sdk.js';
+
 const base = new URL('../', import.meta.url).href;
 const root = new URL(base);
 
@@ -41,12 +43,33 @@ async function relay(app, q, reply) {
   } catch (e) { fail(reply, 502, `Bad Gateway: ${e.message}`); }
 }
 
+/** The person picked path for this app in the desktop's dialog: grant it, read and write. */
+async function grantPicked(app, path) {
+  const file = `${base}fs/etc/grants/${app.name}.json`;
+  let paths = {};
+  try { paths = (await (await fetch(file, { cache: 'no-store' })).json()).paths || {}; } catch { /* none yet */ }
+  paths[path] = 'rw';
+  const r = await fetch(file, { method: 'PUT', body: JSON.stringify({ paths }, null, 2) + '\n', headers: { 'Content-Type': 'application/json', 'X-WOrS-Parents': '1' } });
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+}
+
+async function pickFor(app, d, reply) {
+  const mode = ['open', 'save', 'folder'].includes(d.mode) ? d.mode : 'open';
+  const what = mode === 'folder' ? 'a folder' : 'a file';
+  const path = await pickDialog({ mode, name: String(d.name || '').slice(0, 255), title: `${app.title} wants ${mode === 'save' ? 'to save' : 'to open'} ${what}` });
+  if (path && path !== '/') {
+    try { await grantPicked(app, path); } catch (err) { console.error('WOrS: could not grant', path, err); return reply.postMessage({ path: null }); }
+  }
+  reply.postMessage({ path: path && path !== '/' ? path : null });
+}
+
 function onAppMessage(app, e) {
   const d = e.data || {};
   const wm = window.wors || {};
   if (d.wors === 'relay' && e.ports[0]) relay(app, d.req || {}, e.ports[0]);
   else if (d.wors === 'key' && wm.appKey) wm.appKey({ key: String(d.key), code: String(d.code), altKey: !!d.altKey, ctrlKey: !!d.ctrlKey, shiftKey: !!d.shiftKey, metaKey: !!d.metaKey }, app.pid);
   else if (d.wors === 'alt-up' && wm.altUp) wm.altUp();
+  else if (d.wors === 'pick' && e.ports[0]) pickFor(app, d, e.ports[0]);
   else if (d.wors === 'toast' && wm.toast) wm.toast(String(d.message || ''), d.error ? 'wors-toast-error' : '', String(d.title || app.name));
 }
 
@@ -54,7 +77,7 @@ addEventListener('message', (e) => {
   if (!e.data || e.data.wors !== 'app-port' || !e.source) return;
   const f = frameFor(e.source);
   if (!f || e.origin !== f.dataset.appOrigin) return;
-  const app = { name: f.dataset.app, origin: f.dataset.appOrigin, pid: Number(f.dataset.pid) || null };
+  const app = { name: f.dataset.app, origin: f.dataset.appOrigin, pid: Number(f.dataset.pid) || null, title: f.title || f.dataset.app };
   const ch = new MessageChannel();
   ch.port1.onmessage = (m) => onAppMessage(app, m);
   e.source.postMessage({ wors: 'app-port' }, app.origin, [ch.port2]);

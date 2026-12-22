@@ -1,6 +1,6 @@
 # App isolation: the design
 
-**Status: approved; step 1 built, step 2 half built.** Apps marked `"isolated": true` run on their own origin in the desktop app, on bare metal and under `scripts/serve.mjs`. The kernel enforces grants, and Open With grants a file. The file picker, `sudo` prompts and secrets are still to come. [The plan](#the-plan) says what's done.
+**Status: approved; steps 1 and 2 built.** Apps marked `"isolated": true` run on their own origin in the desktop app, on bare metal and under `scripts/serve.mjs`. The kernel enforces grants, and the file picker and Open With grant files. `sudo` prompts and secrets are still to come. [The plan](#the-plan) says what's done.
 
 ## The problem
 
@@ -159,13 +159,13 @@ Each step ends with tests that would fail without it.
    - closes with Alt+Q.
 
    With the header filter removed, the `sudo` check fails. The host core for the WOrS kernel (`host/core/host.js`) doesn't serve app origins yet.
-2. **Grants. Half done.** For any request with `X-WOrS-App`, the kernel (`appGate` in `os/kernel.js`) allows:
+2. **Grants. Done.** For any request with `X-WOrS-App`, the kernel (`appGate` in `os/kernel.js`) allows:
    - reading the app's own code, and anything in its own data folder;
    - what `/etc/grants/<app>.json` grants, by the longest granted prefix (never `/`, `/home` or `~` as a whole);
    - `/sys` `whoami`, `time`, `uname` and `notify`, and its own processes;
    - reading `node_modules`.
 
-   Everything else, `/etc/grants` and `/dev` included, is `403`. Spawning a process is system-only, and spawning an isolated app with `args.path` grants it that file (Open With). `tests/browser/isolation.spec.js` covers these; turning the gate off, or letting a read-only grant write, fails it. **Still to do:** `sdk.pick` and the window manager's file dialog.
+   Everything else, `/etc/grants` and `/dev` included, is `403`. Spawning a process is system-only, and spawning an isolated app with `args.path` grants it that file (Open With). `tests/browser/isolation.spec.js` covers these; turning the gate off, or letting a read-only grant write, fails it. `sdk.pick({ mode: 'open' | 'save' | 'folder' })` in an isolated app asks the desktop, which shows its own dialog (the app can't see into it) and grants the app the path the person chose, read and write. The test picks one file and checks that the app can read it but not the file beside it.
 3. **Installed apps open isolated** on bare metal and in the desktop app. On Lite the store says the app can see all your files. Settings > Apps shows and revokes grants.
 4. **`sudo` prompts** for isolated apps.
 5. **Secrets.** The `secret` flag, encryption at rest, and backups that leave them out. `gh`, Chat and the Assistant mark their secrets.
