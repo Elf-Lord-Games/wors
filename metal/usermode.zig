@@ -164,7 +164,7 @@ fn userChunk(address: usize, length: usize, writable: bool) ?[]u8 {
     var mapping = pages[offset / page_size];
     const required = if (writable) user_writable else user_readonly;
     if (mapping & required != required and active_mappings.fault(address, writable, false)) {
-        flushActive();
+        flushPage(address);
         mapping = pages[offset / page_size];
     }
     if (mapping & required != required) return null;
@@ -781,7 +781,7 @@ fn pollDescriptor(fd: i32, interest: u16) u16 {
 fn pollDescriptors(address: usize, count: usize, milliseconds: usize, timed: bool) isize {
     if (active_threads == null) return -38;
     const PollFd = extern struct { fd: i32, events: u16, revents: u16 };
-    var poll: [64]PollFd = undefined;
+    var poll: [descriptor_count]PollFd = undefined;
     if (count > poll.len) return -22;
     const bytes = std.mem.sliceAsBytes(poll[0..count]);
     if (!readUser(address, bytes) or !userWritable(address, bytes.len)) return -14;
@@ -1276,7 +1276,7 @@ fn userSyscall() callconv(.naked) void {
 export fn wors_user_demand_fault(address: usize, error_code: usize) bool {
     if (error_code & 5 != 4) return false; // Only non-present faults from ring 3.
     if (!active_mappings.fault(address, error_code & 2 != 0, error_code & 16 != 0)) return false;
-    flushActive();
+    flushPage(address);
     return true;
 }
 
@@ -1433,6 +1433,13 @@ fn flushActive() void {
     flush(asm volatile ("mov %%cr3, %[out]"
         : [out] "=r" (-> usize),
     ));
+}
+
+fn flushPage(address: usize) void {
+    asm volatile ("invlpg (%[address])"
+        :
+        : [address] "r" (address),
+        : .{ .memory = true });
 }
 
 const AddressSpace = struct {

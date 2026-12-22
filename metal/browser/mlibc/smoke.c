@@ -363,6 +363,10 @@ int main(void) {
         || (after.tv_sec == before.tv_sec && after.tv_nsec < before.tv_nsec)
         || errno != EBADF || ++counter != 42 || strcmp(buffer, "mlibc guest"))
         return 3;
+    uintptr_t sleep_start = wors_call(WORS_MONOTONIC_MS, 0, 0, 0, 0);
+    struct timespec sleep_duration = {.tv_nsec = 20000000};
+    if (nanosleep(&sleep_duration, NULL) || wors_call(WORS_MONOTONIC_MS, 0, 0, 0, 0) - sleep_start < 20)
+        return 6;
     int file_result = verify_file();
     if (file_result)
         return 10 + file_result;

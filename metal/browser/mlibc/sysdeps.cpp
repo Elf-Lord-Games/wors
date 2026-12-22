@@ -488,6 +488,15 @@ int Sysdeps<Poll>::operator()(pollfd *fds, nfds_t count, int timeout, int *event
     return waitForDescriptors(fds, count, timeout < 0 ? 0 : timeout, timeout >= 0, events);
 }
 
+int Sysdeps<Sleep>::operator()(time_t *seconds, long *nanoseconds) {
+    const timespec duration = {*seconds, *nanoseconds};
+    uintptr_t milliseconds;
+    if (int error = relativeMilliseconds(&duration, &milliseconds))
+        return error;
+    int events;
+    return waitForDescriptors(nullptr, 0, milliseconds, true, &events);
+}
+
 int Sysdeps<Ppoll>::operator()(pollfd *fds, nfds_t count, const timespec *timeout, const sigset_t *mask, int *events) {
     if (mask)
         return ENOTSUP;
