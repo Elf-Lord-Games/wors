@@ -7,16 +7,20 @@ WOrS is an operating system where **everything is a web app**, including the ope
 
 **Try it:** https://elf-lord-games.github.io/wors/ (that's **WOrS Lite**), or get **WOrS** for Windows, Linux or macOS from the [releases](../../releases).
 
-WOrS comes in two editions:
+![How WOrS works: apps are iframes, the SDK turns their calls into HTTP requests, the service-worker kernel answers them with status codes, and files live in IndexedDB over WebDAV. Underneath, it runs in a browser tab, in Electron, or on bare metal.](docs/how-it-works.svg)
 
-| | **WOrS** (desktop app) | **WOrS Lite** (browser) |
-|---|---|---|
-| What it is | WOrS inside Electron, so it ships its own copy of Chromium | WOrS in a browser tab |
-| Where | [`desktop/`](desktop), `npm start`, or a download from the releases | https://elf-lord-games.github.io/wors/, or any static file server |
-| The Browser | Every site loads, Google and GitHub included | Sites that refuse to be framed get an error page |
-| `fetch()` from WOrS to other sites | No CORS: git smart HTTP to GitHub works | Only sites that send CORS headers |
-| Shut down | Quits the app | "It is now safe to close your tab." |
-| Install size | About 250 MB, most of it Chromium | 0 bytes |
+WOrS comes in three forms. The same WOrS runs in all of them:
+
+| | **WOrS** (bare metal) | **WOrS** (desktop app) | **WOrS Lite** (browser) |
+|---|---|---|---|
+| What it is | The computer's operating system: Debian, booting straight into one full-screen Chromium running WOrS | WOrS inside Electron, so it ships its own copy of Chromium | WOrS in a browser tab |
+| Where | `wors.iso` from the releases; see [Booting it for real](#booting-it-for-real) | [`desktop/`](desktop), `npm start`, or a download from the releases | https://elf-lord-games.github.io/wors/, or any static file server |
+| The Browser | Every site loads (WOrS Unchained is built in) | Every site loads, Google and GitHub included | Sites that refuse to be framed get an error page |
+| `fetch()` from WOrS to other sites | Only sites that send CORS headers | No CORS: git smart HTTP to GitHub works | Only sites that send CORS headers |
+| Shut down | Powers off the machine | Quits the app | "It is now safe to close your tab." |
+| Install size | The ISO, Debian and Chromium included | About 250 MB, most of it Chromium | 0 bytes |
+
+Bare metal is the one that matters most: [the roadmap](docs/roadmap.md) is about making it a real computer, and eventually dropping Linux for a kernel of WOrS's own.
 
 Yes, the full edition of an OS whose running joke is that every app bundles its own copy of WOrS, Electron-style, is itself an Electron app. Every app you install in it bundles a copy of WOrS, which ships its own copy of Chromium. We regret nothing.
 
@@ -80,7 +84,7 @@ Installed apps are ordinary web pages served from your origin, so, like anything
 
 ## What's in the box
 
-- **Terminal** (`wsh`): `ls cd cat head tail grep wc sort find echo touch mkdir rm mv cp trash zip unzip ps kill open curl wget ping install uninstall store notify sudo uname date uptime free df dmesg neofetch panic reboot shutdown gh hack code wasm node npm`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
+- **Terminal** (`wsh`): `ls cd pwd cat head tail grep wc sort find echo edit touch mkdir rm mv cp trash zip unzip ps top kill open apps curl wget ping install uninstall store chat notify sudo uname date uptime free df dmesg whoami hostname neofetch update panic reboot shutdown gh hack code wasm arm node npm npx`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
 - **Files**: places sidebar, thumbnails, Open with, Trash (with restore), zip and unzip, upload or drag and drop, download, and install apps.
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
 - **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `npm install` and `npm run build` (esbuild-wasm, byte-identical to the Node build), `hack --bundles` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
@@ -157,7 +161,7 @@ Changes it can undo (files, themes, settings) just happen, with an Undo button u
 
 ## WOrS, the desktop app
 
-[`desktop/`](desktop) runs WOrS in Electron, without a browser's limits. It's the same WOrS, from the same files: the shell is about 600 lines of main process, server and preload, and every feature still lives in WOrS itself.
+[`desktop/`](desktop) runs WOrS in Electron, without a browser's limits. It's the same WOrS, from the same files: the shell is about 800 lines of main process, server, preload and updater, and every feature still lives in WOrS itself.
 
 ```sh
 cd desktop
@@ -176,7 +180,7 @@ WOrS is served from `http://127.0.0.1:9677` (9677 is WORS on a phone keypad). Th
 
 ## Booting it for real
 
-WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), a few hundred lines of Python that serves WOrS on `127.0.0.1`, lets the Shut down and Reboot buttons actually power off the machine, installs updates, joins Wi-Fi networks and sets up somewhere to keep your files. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
+WOrS can be your actual operating system. [`boot/`](boot) builds a bootable ISO: a minimal Debian that logs straight in and starts a kiosk Wayland compositor ([cage](https://github.com/cage-kiosk/cage)) running one full-screen Chromium, pointed at WOrS. There is no other desktop. The only native code is [`wors-host.py`](boot/host/wors-host.py), about a thousand lines of Python that serves WOrS on `127.0.0.1`, lets the Shut down and Reboot buttons actually power off the machine, installs updates, joins Wi-Fi networks and sets up somewhere to keep your files. (Those endpoints need a custom header that cross-origin pages can't send, so websites in the WOrS browser can't turn your computer off.)
 
 Download `wors.iso` from the [releases](../../releases) or the latest [Bootable ISO](../../actions/workflows/iso.yml) run, then boot it in a VM, or write it to a USB stick (with Etcher, Rufus in DD mode, or `dd`). CI also boots every build in QEMU and uploads screenshots.
 
@@ -197,7 +201,9 @@ Under the hood that's Debian live-boot's `persistence`: a partition labelled `pe
 
 **Wi-Fi**: Settings > Network lists networks and joins them, and the tray (or the phone status bar) shows wired, Wi-Fi or offline. Click it for Settings > Network.
 
-Everything WOrS asks of the machine goes through `wors-host`'s small HTTP API, `_host/*`. [docs/host-api.md](docs/host-api.md) is the contract another host (one that isn't Linux, one day) would implement.
+Everything WOrS asks of the machine goes through `wors-host`'s small HTTP API, `_host/*`. [docs/host-api.md](docs/host-api.md) is the contract another host (one that isn't Linux, one day) would implement, and [`tests/host-api/run.mjs`](tests/host-api/run.mjs) checks a host against it, in a test mode with a fake machine.
+
+There is a second host, written in JavaScript: [`host/`](host) is the same API as a plain-JavaScript core on QuickJS-ng, over a few native [hooks](docs/host-hooks.md) (sockets, files, disks, Wi-Fi, power). It passes the same suite. It's meant for the WOrS kernel, which only has to supply the hooks. For the browser engine's own native programs, the host also answers `CONNECT host:port` and `GET _host/dns` (the engine's way onto the network) and `_host/state/` (somewhere to keep its cookies and caches). Those answer only connections the platform marks as coming from the engine, never web pages.
 
 ## Updates
 
@@ -384,6 +390,8 @@ zig cc -target arm-linux-musleabi -mcpu=arm7tdmi -mfloat-abi=soft -marm -nostdli
 ## Honest limitations
 
 The full list, and the plan for taking over each piece from Linux until WOrS runs on bare metal by itself, is in [docs/roadmap.md](docs/roadmap.md).
+
+**The WOrS kernel** is the last stage of that plan, and it isn't in a release. As of December 2026, on the `feat/standalone-metal-qemu` branch, it boots in QEMU through UEFI, runs QuickJS with the JavaScript host's core unchanged, has a network driver and a TCP/IP stack written in JavaScript, and runs native programs. The browser engine (WPE WebKit) starts on it but doesn't get far enough to show WOrS yet. Until it does, bare metal means Debian and Chromium.
 
 WOrS can't fake everything a browser won't allow: there's no hardware drivers of its own (the bootable image borrows Linux's), and process isolation is only as strong as an iframe. Everything else is real: the files persist, the processes are separate documents, the status codes are genuine HTTP responses, and the CSS does schedule your processes.
 
