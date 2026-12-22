@@ -626,9 +626,15 @@ async function handleSys(req, url, m, path) {
       return json(200, {
         kernel: KERNEL_VERSION,
         machine: m,
-        syscalls: ['boot', 'proc', 'time', 'uname', 'meminfo', 'dmesg', 'machines', 'hack', 'notify', 'update', 'panic', 'reset', 'oauth/token'],
+        syscalls: ['boot', 'proc', 'time', 'uname', 'whoami', 'meminfo', 'dmesg', 'machines', 'hack', 'notify', 'update', 'panic', 'reset', 'oauth/token'],
         note: 'Every syscall is an HTTP request. You are looking at the syscall table. As JSON.',
       }, m);
+    }
+
+    case 'whoami': {
+      // Who the kernel thinks is asking: an isolated app's name, which only the window manager can set, or the system.
+      const app = req.headers.get('X-WOrS-App');
+      return json(200, app ? { app, isolated: true } : { app: null, isolated: false }, m);
     }
 
     case 'boot': {
@@ -660,7 +666,7 @@ async function handleSys(req, url, m, path) {
           const p = {
             pid: await nextPid(m), ppid: b.ppid || 1, name: String(b.name || baseName(b.entry) || 'process'),
             title: String(b.title || b.name || b.entry), entry: String(b.entry), icon: b.icon || '🗔',
-            args: b.args || {}, bundled: !!b.bundled, state: 'R', priority: 0, started: Date.now(),
+            args: b.args || {}, bundled: !!b.bundled, isolated: !!b.isolated, state: 'R', priority: 0, started: Date.now(),
             headless: !!b.headless, architecture: b.architecture || 'javascript',
             mem: fakeMem(!!b.bundled), machine: m,
           };

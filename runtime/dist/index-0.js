@@ -1074,7 +1074,7 @@ async function exit() {
 var TEXT_EXT = /\.(txt|md|css|js|mjs|json|wapp|html?|xml|csv|log|svg|sh|ts|py|rs|toml|ya?ml|ini|conf|ics|vcf)$/i;
 async function launch(wappPath, extra = {}) {
   const w = await fs.readJson(wappPath);
-  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, ...extra });
+  return proc.spawn({ name: w.name, title: w.name, icon: w.icon, entry: w.entry, bundled: !!w.bundled, isolated: !!w.isolated, ...extra });
 }
 var SYSTEM = {
   terminal: { name: "Terminal", icon: "\u{1F5A5}\uFE0F", entry: "apps/terminal/index.html" },
@@ -1644,6 +1644,9 @@ function toast(message, { title = "", error = false, actions = [] } = {}) {
     if (wm && wm.toast) return wm.toast(message, error ? "wors-toast-error" : "", title, { actions });
   } catch {
   }
+  if (window.__worsApp) {
+    return window.__worsApp.then((port) => port ? port.postMessage({ wors: "toast", message, error, title }) : notify(title || "WOrS", message));
+  }
   return notify(title || "WOrS", message);
 }
 var KIND = [
@@ -1936,6 +1939,7 @@ var NESTED = window.top !== window;
 var SESSION_FILE = "/var/lib/session.json";
 var DESKTOP_DIR = "/home/user/Desktop";
 var HOST = null;
+var APP_SUFFIX = null;
 var ELECTRON = () => !!HOST && HOST.kind === "electron";
 var hostLabel = () => !HOST ? "" : ELECTRON() ? "Electron" : "bare metal";
 var $ = (sel, root = document) => root.querySelector(sel);
@@ -2021,6 +2025,13 @@ async function boot() {
     await line(!HOST ? "Probing for bare metal: none found. Running in a browser tab, as nature intended." : ELECTRON() ? `Probing for bare metal: found ${HOST.name || "Electron"} (Electron ${HOST.electron || "?"}). WOrS now ships its own copy of Chromium, like every respectable app.` : `Probing for bare metal: found ${HOST.name || "a real computer"}. WOrS is your actual operating system now. Condolences.`);
     if (HOST) document.body.classList.add(ELECTRON() ? "wors-electron" : "wors-bare-metal");
   }
+  try {
+    const r = await fetch(base + ".wors/isolation", { cache: "no-store" });
+    const j = r.ok && (r.headers.get("content-type") || "").includes("json") ? await r.json() : null;
+    if (j && /^[a-z0-9.-]+$/.test(j.suffix || "")) APP_SUFFIX = j.suffix;
+  } catch {
+  }
+  if (APP_SUFFIX) document.head.append(h("script", { type: "module", src: base + "os/isolation.js" }));
   if (KIOSK) {
     await step(`Unpacking bundled copy of WOrS ${VERSION} for "${KIOSK_TITLE}" (2.4 GB)`, () => sleep(fastBoot ? 0 : 300));
   }
@@ -3951,7 +3962,22 @@ function hotkey(name, fromPid) {
     }
   }
 }
+function isolation(p) {
+  if (!p.isolated || !APP_SUFFIX || !p.entry.startsWith("fs:")) return null;
+  const dir = (p.entry.match(/^fs:\/apps\/([^/]+)\//) || [])[1] || p.name;
+  const app = String(dir).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "") || "app";
+  return { app, origin: `${location.protocol}//${app}.${APP_SUFFIX}${location.port ? ":" + location.port : ""}` };
+}
 function frameSrc(p) {
+  const iso = isolation(p);
+  if (iso) {
+    const to = new URL(prefix + "fs" + enc(p.entry.slice(3)));
+    to.searchParams.set("m", machine);
+    to.searchParams.set("pid", p.pid);
+    if (p.args && Object.keys(p.args).length) to.searchParams.set("args", JSON.stringify(p.args));
+    const path = "/" + to.href.slice(base.length);
+    return `${iso.origin}/.wors/boot.html?to=${encodeURIComponent(path)}`;
+  }
   let url2;
   if (/^https?:\/\//i.test(p.entry)) url2 = p.entry;
   else if (p.entry.startsWith("fs:")) url2 = prefix + "fs" + enc(p.entry.slice(3));
@@ -3998,7 +4024,7 @@ function openWindow(p) {
     toast2("429 Too Many Requests: --max-processes reached.", "wors-toast-error");
     return;
   }
-  const bundled = p.bundled && kernelVar("--wapp-mode", "bundled") !== "shared";
+  const bundled = p.bundled && !isolation(p) && kernelVar("--wapp-mode", "bundled") !== "shared";
   const titleText = h("span", { class: "wors-title-text" }, p.title || p.name);
   const titleMeta = bundled ? h("span", { class: "wors-title-meta" }, ` (bundled WOrS ${VERSION}, 2.4 GB)`) : null;
   const btn = (cls, label, sym, fn) => {
@@ -4027,6 +4053,7 @@ function openWindow(p) {
     class: "wors-frame",
     src: frameSrc(p),
     title: p.title || p.name,
+    ...isolation(p) ? { "data-app": isolation(p).app, "data-app-origin": isolation(p).origin, "data-pid": p.pid } : {},
     allow: "clipboard-read; clipboard-write; fullscreen; autoplay; microphone; camera; geolocation; encrypted-media; picture-in-picture; display-capture; web-share",
     allowfullscreen: true
   });
@@ -4440,7 +4467,12 @@ Press any key to reboot.`;
     el.addEventListener("click", go, { once: true });
   }, 600);
 }
+function appKey(e, pid2) {
+  const name = hotkeyName(e);
+  if (name) hotkey(name, pid2);
+}
 window.wors = {
+  appKey,
   wins,
   apps: () => apps,
   openWindow,

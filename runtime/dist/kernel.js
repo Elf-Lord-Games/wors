@@ -627,9 +627,13 @@ Things to try:
         return json(200, {
           kernel: KERNEL_VERSION,
           machine: m,
-          syscalls: ["boot", "proc", "time", "uname", "meminfo", "dmesg", "machines", "hack", "notify", "update", "panic", "reset", "oauth/token"],
+          syscalls: ["boot", "proc", "time", "uname", "whoami", "meminfo", "dmesg", "machines", "hack", "notify", "update", "panic", "reset", "oauth/token"],
           note: "Every syscall is an HTTP request. You are looking at the syscall table. As JSON."
         }, m);
+      }
+      case "whoami": {
+        const app = req.headers.get("X-WOrS-App");
+        return json(200, app ? { app, isolated: true } : { app: null, isolated: false }, m);
       }
       case "boot": {
         if (method !== "POST") return err(405, "POST /sys/boot to boot. GET is for people who are already booted.", m);
@@ -674,6 +678,7 @@ Things to try:
               icon: b.icon || "\u{1F5D4}",
               args: b.args || {},
               bundled: !!b.bundled,
+              isolated: !!b.isolated,
               state: "R",
               priority: 0,
               started: Date.now(),

@@ -1,0 +1,74 @@
+import { test, expect } from '@playwright/test';
+
+// Isolated apps (docs/app-isolation.md): an app installed with "isolated": true
+// runs on its own origin, <app>.app.localhost, and reaches WOrS only through
+// the window manager, which tags its requests with X-WOrS-App.
+
+const PORT = Number(process.env.WORS_TEST_PORT || 8000);
+
+const APP = `<!DOCTYPE html><title>Iso demo</title><h1>Iso demo</h1><pre id="out">running</pre>
+<script type="module">
+const out = { origin: location.origin, client: !!window.__worsApp };
+try { out.top = typeof window.top.document; } catch { out.top = 'blocked'; }
+out.whoami = await fetch('/sys/whoami').then((r) => r.json());
+out.hostname = await fetch('/fs/etc/hostname').then((r) => r.status);
+out.host = await fetch('/_host/info', { headers: { 'X-WOrS-Host': '1' } }).then((r) => r.status);
+out.sudo = await fetch('/fs/boot/kernel.js', { method: 'DELETE', headers: { 'X-WOrS-Sudo': 'please' } }).then((r) => r.status);
+out.forged = await fetch('/sys/whoami', { headers: { 'X-WOrS-App': 'files' } }).then((r) => r.json()).then((j) => j.app);
+await fetch('/fs/home/user/iso-note.txt', { method: 'PUT', body: 'written by an isolated app' });
+const sdk = await import('/os/sdk.js');
+out.sdk = (await sdk.fs.read('/home/user/iso-note.txt'));
+sdk.toast('hello from the other origin', { title: 'Iso demo' });
+document.getElementById('out').textContent = JSON.stringify(out);
+</script>`;
+
+async function bootToDesktop(page, url) {
+  await page.goto(url);
+  await page.keyboard.press('Space');
+  await page.getByRole('button', { name: /sign in/i }).click();
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(page.locator('#wors-desktop')).toBeVisible({ timeout: 30000 });
+}
+
+async function installAndLaunch(page, root) {
+  await page.evaluate(async ({ root, html }) => {
+    const put = (p, body) => fetch(root + 'fs' + p, { method: 'PUT', body, headers: { 'X-WOrS-Parents': '1' } });
+    await put('/apps/iso-demo/index.html', html);
+    await put('/apps/iso-demo.wapp', JSON.stringify({ name: 'Iso demo', icon: '🧪', entry: 'fs:/apps/iso-demo/index.html', bundled: true, isolated: true }));
+    const W = await import(root + 'os/sdk.js');
+    await W.launch('/apps/iso-demo.wapp');
+  }, { root, html: APP });
+}
+
+for (const [label, url, root] of [['at the root', `http://127.0.0.1:${PORT}/`, '/'], ['under a base path', `http://127.0.0.1:${PORT + 1}/wors/`, '/wors/']]) {
+  test(`an isolated app runs on its own origin and reaches WOrS only through the window manager (${label})`, async ({ page }) => {
+    await bootToDesktop(page, url);
+    await installAndLaunch(page, root);
+
+    const frame = page.locator('iframe.wors-frame[src*="iso-demo.app.localhost"]');
+    await expect(frame).toHaveCount(1, { timeout: 15000 });
+    const app = page.frameLocator('iframe.wors-frame[src*="iso-demo.app.localhost"]');
+    await expect(app.locator('#out')).toContainText('"sdk"', { timeout: 20000 });
+    const out = JSON.parse(await app.locator('#out').textContent());
+
+    expect(out.origin).toBe(`http://iso-demo.app.localhost:${new URL(url).port}`);
+    expect(out.client).toBe(true);
+    expect(out.top).toBe('blocked');
+    expect(out.whoami).toEqual({ app: 'iso-demo', isolated: true });
+    expect(out.forged).toBe('iso-demo');
+    expect(out.sudo).toBe(403);
+    expect(out.hostname).toBe(200);
+    expect(out.host).toBe(403);
+    expect(out.sdk).toBe('written by an isolated app');
+    await expect(page.locator('.wors-toast', { hasText: 'hello from the other origin' })).toBeVisible();
+
+    // The system itself is still the system.
+    expect(await page.evaluate((r) => fetch(r + 'sys/whoami').then((x) => x.json()), root)).toEqual({ app: null, isolated: false });
+
+    // WOrS's shortcuts still work from inside the app: Alt+Q closes its window.
+    await page.evaluate((pid) => window.wors.focusWin(pid), Number(await frame.getAttribute('data-pid')));
+    await app.locator('h1').click();
+    await page.keyboard.press('Alt+q');
+    await expect(frame).toHaveCount(0);
+  });
+}

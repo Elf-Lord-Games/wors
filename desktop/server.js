@@ -53,10 +53,24 @@ function start({ root: rootOf, port, info, power, updater }) {
   };
   const trusted = (req) => req.headers['x-wors-host'] === '1' && (!req.headers.origin || origins.has(req.headers.origin));
 
+  // Isolated apps get their own origin, <app>.app.localhost, which serves only these (docs/app-isolation.md).
+  const appHost = new RegExp(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.app\\.localhost:${port}$`);
+  const appFile = (res, pathname) => {
+    const name = { '/.wors/boot.html': 'boot.html', '/.wors/client.js': 'client.js', '/.wors/sw.js': 'sw.js' }[pathname];
+    if (!name) { res.writeHead(404, { 'Content-Type': 'text/plain' }).end('404 Not Found'); return; }
+    fs.readFile(path.join(path.resolve(rootOf()), 'os', 'app', name), (err, data) => {
+      if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }).end('404 Not Found'); return; }
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(name)], 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });
+      res.end(data);
+    });
+  };
+
   const server = http.createServer((req, res) => {
     res.setHeader('Server', 'wors-electron');
-    if (!hosts.has(req.headers.host)) return json(res, 421, { error: 'Misdirected Request' });
     const pathname = new URL(req.url, 'http://x').pathname;
+    if (appHost.test(req.headers.host || '')) return appFile(res, pathname);
+    if (!hosts.has(req.headers.host)) return json(res, 421, { error: 'Misdirected Request' });
+    if (pathname === '/.wors/isolation') return json(res, 200, { suffix: 'app.localhost' });
 
     if (pathname.startsWith('/_host/')) {
       if (req.method === 'OPTIONS') { res.writeHead(403).end(); return; } // never approve a preflight

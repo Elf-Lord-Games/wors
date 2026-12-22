@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- An isolated app's first page: installs the proxy service worker, then goes to the app. docs/app-isolation.md -->
+<meta charset="utf-8">
+<title>Starting…</title>
+<script src="/.wors/client.js"></script>
+<body style="font: 14px system-ui, sans-serif; color: #888; margin: 2em">
+<script>
+(async () => {
+  const to = new URLSearchParams(location.search).get('to') || '';
+  if (!to.startsWith('/') || to.startsWith('//') || to.startsWith('/.wors/')) throw new Error(`400 Bad Request: nowhere to go (to=${to})`);
+  const sw = navigator.serviceWorker;
+  if (!sw) throw new Error('501 Not Implemented: this browser has no service workers');
+  await sw.register('/.wors/sw.js', { scope: '/', updateViaCache: 'none' });
+  await sw.ready;
+  if (!sw.controller) await new Promise((r) => sw.addEventListener('controllerchange', r, { once: true }));
+  location.replace(to);
+})().catch((e) => { document.body.textContent = String(e.message || e); });
+</script>

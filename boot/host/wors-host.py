@@ -61,6 +61,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.environ.get("WORS_ROOT", "/opt/wors")
 PORT = int(os.environ.get("WORS_PORT", "8080"))
 ALLOWED_ORIGINS = {f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}"}
+APP_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.localhost:" + str(PORT))
+APP_FILES = {"/.wors/boot.html": "boot.html", "/.wors/client.js": "client.js", "/.wors/sw.js": "sw.js"}
 STATE = os.environ.get("WORS_STATE", "/var/lib/wors")
 REPO = os.environ.get("WORS_UPDATE_REPO", "Elf-Lord-Games/wors")
 TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
@@ -936,7 +938,32 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e:  # report it to WOrS rather than crash the host
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
 
+    def _app_file(self):
+        """An isolated app's origin serves only these three files (docs/app-isolation.md)."""
+        name = APP_FILES.get(self.path.split("?")[0])
+        path = os.path.join(served_root(), "os", "app", name) if name else None
+        if not path or not os.path.isfile(path):
+            return self._json(404, {"error": "not found"})
+        with open(path, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8" if name.endswith(".html") else "text/javascript")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Service-Worker-Allowed", "/")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_HEAD(self):
+        if APP_HOST.fullmatch(self.headers.get("Host") or ""):
+            self.send_response(404)
+            return self.end_headers()
+        return super().do_HEAD()
+
     def do_GET(self):
+        if APP_HOST.fullmatch(self.headers.get("Host") or ""):
+            return self._app_file()
+        if self.path.split("?")[0] == "/.wors/isolation":
+            return self._json(200, {"suffix": "app.localhost"})
         if not self.path.startswith("/_host/"):
             return super().do_GET()
         path, _, query = self.path.partition("?")
@@ -975,7 +1002,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         action = self.path.split("?")[0]
-        if action not in POST_ROUTES:
+        if action not in POST_ROUTES or APP_HOST.fullmatch(self.headers.get("Host") or ""):
             return self._json(404, {"error": "not found"})
         if not self._trusted():
             return self._json(403, {"error": "forbidden"})
