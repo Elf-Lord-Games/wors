@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { recalc, display, parseInput, shift, adjust, formatValue, dateToSerial, editText } from '../apps/sheets/formula.js';
+import { recalc, display, parseInput, shift, adjust, formatValue, dateToSerial, editText, WHY } from '../apps/sheets/formula.js';
 
 /** A one-sheet workbook from { A1: '12', B2: '=A1*2' }, recalculated; returns the displayed text of each cell. */
 function sheet(inputs, more = {}) {
@@ -76,4 +76,22 @@ test('copying a formula shifts relative references, and deleting rows breaks the
   assert.equal(shift('SUM(A1:B2)+$C$1+C$1+$C1', 2, 1), 'SUM(B3:C4)+$C$1+D$1+$C3');
   assert.equal(adjust('SUM(B2:B3)', 'Sheet1', 'Sheet1', 'row', 0, 1), 'SUM(B3:B4)');
   assert.equal(adjust('A5*2', 'Sheet1', 'Sheet1', 'row', 4, -1), '#REF!*2');
+});
+
+test('a failed formula says why', () => {
+  const cells = {};
+  const inputs = { A1: '5', B1: '=A1*', B2: '=FOO(1)', B3: '=A1/0', B4: '=B3+1', B5: '=total+1', B6: '=B6+1', B7: '=A1*2' };
+  for (const [k, text] of Object.entries(inputs)) cells[k] = { f: parseInput(text).f, v: parseInput(text).v };
+  recalc({ sheets: [{ name: 'Sheet1', cells, cols: {} }] });
+  assert.match(WHY.get(cells.B1), /^Sheets can't read this formula: formula ends too soon\.$/);
+  assert.equal(WHY.get(cells.B2), 'There is no function called FOO.');
+  assert.equal(WHY.get(cells.B3), 'It, or a cell it uses, divides by zero.');
+  assert.equal(WHY.get(cells.B4), 'It, or a cell it uses, divides by zero.');
+  assert.match(WHY.get(cells.B5), /^There is no name called total\./);
+  assert.match(WHY.get(cells.B6), /circle of formulas/);
+  assert.equal(WHY.get(cells.B7), undefined);
+  // Fix the formula, and the reason goes with the error.
+  cells.B2.f = 'SUM(1)';
+  recalc({ sheets: [{ name: 'Sheet1', cells, cols: {} }] });
+  assert.equal(WHY.get(cells.B2), undefined);
 });
