@@ -42,7 +42,7 @@ const TYPES = {
 
 const REASONS = {
   200: 'OK', 201: 'Created', 202: 'Accepted', 301: 'Moved Permanently', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
-  404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 413: 'Content Too Large', 500: 'Internal Server Error',
+  404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 413: 'Content Too Large', 421: 'Misdirected Request', 500: 'Internal Server Error',
   501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 507: 'Insufficient Storage',
 };
 
@@ -85,6 +85,9 @@ export function startHost({ platform, machine, config }) {
   const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]);
   // An isolated app's origin, <app>.app.localhost: one DNS label, then this port (docs/app-isolation.md).
   const APP_HOST = new RegExp(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.app\\.localhost(?::${PORT})?$`);
+  // The Host names this host answers to, besides app hosts. Anything else is 421, so a page
+  // whose own name was re-pointed at 127.0.0.1 (DNS rebinding) never shares an origin with WOrS.
+  const OWN_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'].flatMap((h) => [h, `${h}:${PORT}`]));
 
   // ------------------------------------------------------------- files
   const readText = (path) => {
@@ -770,6 +773,11 @@ export function startHost({ platform, machine, config }) {
         req.bodyStart = end + 4;
         req.app = APP_HOST.test(req.headers.host || '');
         req.guest = conn.guest === true && !req.app; // an app host never unlocks anything
+        // A guest's stream comes from a program on this machine, never over TCP, so no page can
+        // rebind a name onto it; guests send Host: wors-host, or a CONNECT's target, or none.
+        if (conn.guest !== true && !req.app && !OWN_HOSTS.has(req.headers.host)) {
+          return reply(421, { error: 'misdirected request: this host answers only to localhost, 127.0.0.1 and [::1]' });
+        }
         if (req.method === 'CONNECT') {
           if (req.app) return reply(404, { error: 'not found' });
           conn.onData = null;
