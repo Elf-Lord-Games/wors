@@ -65,7 +65,7 @@ function host({ withAppFiles = true } = {}) {
     if (guest) conn.guest = true;
     accept(conn);
     const data = body === undefined ? Buffer.alloc(0) : Buffer.from(body);
-    const head = [`${method} ${path} HTTP/1.1`, `Host: ${hostHeader}`];
+    const head = [`${method} ${path} HTTP/1.1`, ...(hostHeader === null ? [] : [`Host: ${hostHeader}`])];
     if (!('Content-Length' in headers)) head.push(`Content-Length: ${data.length}`);
     for (const [k, v] of Object.entries(headers)) head.push(`${k}: ${v}`);
     conn.onData(Buffer.concat([Buffer.from(head.join('\r\n') + '\r\n\r\n'), data]));
@@ -194,10 +194,72 @@ test('a Host that is not one DNS label before .app.localhost is not an app host'
     '',
   ];
   for (const hostHeader of hostile) {
-    // Not an app host: no app files, and the main site, as for any other Host.
+    // Not an app host, and not one of the host's own names either: 421 for everything.
     const r = await request('GET', '/.wors/boot.html', { host: hostHeader });
-    assert.equal(r.status, 404, `${JSON.stringify(hostHeader)} must not get the app files`);
+    assert.equal(r.status, 421, `${JSON.stringify(hostHeader)} must not get the app files`);
     assert.equal(r.headers['service-worker-allowed'], undefined);
-    assert.equal((await request('GET', '/index.html', { host: hostHeader })).status, 200, JSON.stringify(hostHeader));
+    assert.equal((await request('GET', '/index.html', { host: hostHeader })).status, 421, JSON.stringify(hostHeader));
   }
+});
+
+// DNS rebinding: a page on evil.com re-points evil.com at 127.0.0.1 and is then same-origin
+// with whatever answers there. The host answers only to its own names, so it never does.
+const REBOUND = [
+  'evil.com', `evil.com:${PORT}`,
+  '127.0.0.1.nip.io', `127.0.0.1.nip.io:${PORT}`,
+  'localhost.evil.com', `localhost.evil.com:${PORT}`,
+  'localhost:1', `localhost:${PORT}0`, '127.0.0.1:80', '[::1]:1', `localhost.:${PORT}`, `localhost:${PORT}.evil.com`,
+  `user@localhost:${PORT}`, `localhost ${PORT}`, '[::1', '::1', `0.0.0.0:${PORT}`, `127.0.0.2:${PORT}`, '',
+];
+
+test('a rebinding-style Host, or none at all, gets 421 and nothing else', async () => {
+  const { request, calls } = host();
+  for (const hostHeader of [...REBOUND, null]) {
+    const what = hostHeader === null ? 'no Host' : JSON.stringify(hostHeader);
+    for (const [method, path, opts] of [
+      ['GET', '/index.html'],
+      ['HEAD', '/'],
+      ['GET', '/.wors/isolation'],
+      ['GET', '/_host/info', { headers: TRUSTED }],
+      ['GET', '/_host/storage', { headers: { 'X-WOrS-Host': '1' } }],
+      ['POST', '/_host/poweroff', { headers: TRUSTED }],
+      ['OPTIONS', '/_host/info'],
+      ['PUT', '/_host/state/a', { body: 'x' }],
+      ['CONNECT', 'example.org:443'],
+    ]) {
+      const r = await request(method, path, { host: hostHeader, ...opts });
+      assert.equal(r.status, 421, `${method} ${path} with ${what}`);
+      assert.match(r.json().error, /misdirected request: this host answers only to localhost, 127\.0\.0\.1 and \[::1\]/);
+      assert.equal(r.headers['access-control-allow-origin'], undefined);
+    }
+  }
+  assert.deepEqual(calls, [], 'nothing reached the machine');
+});
+
+test('localhost, 127.0.0.1 and [::1], on the host\'s port or none, are the host', async () => {
+  const { request } = host();
+  for (const name of ['localhost', '127.0.0.1', '[::1]']) {
+    for (const hostHeader of [name, `${name}:${PORT}`]) {
+      assert.equal((await request('GET', '/index.html', { host: hostHeader })).status, 200, hostHeader);
+      assert.equal((await request('GET', '/.wors/isolation', { host: hostHeader })).status, 200, hostHeader);
+      const info = await request('GET', '/_host/info', { host: hostHeader, headers: { 'X-WOrS-Host': '1' } });
+      assert.equal(info.status, 200, hostHeader);
+    }
+  }
+});
+
+test('a guest connection is never turned away for its Host', async () => {
+  // Guests are streams from programs on this machine, never TCP. The kernel's C client sends
+  // Host: wors-host, a CONNECT sends its target, and the engine's tests send none.
+  const { request, calls } = host();
+  for (const [i, hostHeader] of ['wors-host', 'example.org:443', 'evil.com', null].entries()) {
+    const dns = await request('GET', '/_host/dns?name=example.org', { host: hostHeader, guest: true });
+    assert.equal(dns.status, 200, `dns with ${hostHeader}`);
+    assert.equal((await request('PUT', `/_host/state/${i}.txt`, { host: hostHeader, guest: true, body: 'hi' })).status, 201, `state with ${hostHeader}`);
+    // The machine refuses every dial here: 502 from the tunnel, not 421 from the Host check.
+    assert.equal((await request('CONNECT', 'example.org:443', { host: hostHeader, guest: true })).status, 502, `CONNECT with ${hostHeader}`);
+  }
+  assert.ok(calls.some((c) => c[0] === 'dial'));
+  // An app host stays an app host on a guest connection too.
+  assert.equal((await request('GET', '/_host/dns?name=example.org', { host: APP, guest: true })).status, 404);
 });

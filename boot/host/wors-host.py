@@ -900,6 +900,22 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Server", "wors-host")
         super().end_headers()
 
+    def parse_request(self):
+        """Answers only to localhost, 127.0.0.1 and [::1] on this port (or none), and app hosts.
+
+        Anything else is 421, whatever the method, so a page whose own name was
+        re-pointed at 127.0.0.1 (DNS rebinding) never shares an origin with WOrS.
+        """
+        if not super().parse_request():
+            return False
+        host = self.headers.get("Host") or ""
+        port = self.server.server_address[1]
+        if host in {h + p for h in ("localhost", "127.0.0.1", "[::1]") for p in ("", f":{port}")} or APP_HOST.fullmatch(host):
+            return True
+        self.close_connection = True
+        self._json(421, {"error": "misdirected request: this host answers only to localhost, 127.0.0.1 and [::1]"})
+        return False
+
     def _trusted(self):
         if self.headers.get("X-WOrS-Host") != "1":
             return False

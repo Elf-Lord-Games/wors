@@ -9,6 +9,7 @@ nmcli and friends faked: nothing here touches a disk or a network.
 import importlib.util
 import json
 import os
+import socket
 import threading
 import unittest
 import urllib.error
@@ -565,6 +566,47 @@ class HttpTests(HostTestCase):
         self.tools.on(["nmcli"], (8, "", "Error: NetworkManager is not running."))
         self.assertEqual(self.call("GET", "/_host/network/wifi", headers=self.H), (503, {"error": "NetworkManager is not running."}))
         self.assertEqual(self.call("GET", "/_host/nope", headers=self.H)[0], 404)
+
+    def raw(self, method, path, host_header, headers=""):
+        """One request with exactly this Host (None: no Host at all). Returns (status, body)."""
+        port = self.server.server_address[1]
+        head = f"{method} {path} HTTP/1.1\r\n" + (f"Host: {host_header}\r\n" if host_header is not None else "") + headers
+        with socket.create_connection(("127.0.0.1", port)) as s:
+            s.sendall((head + "Content-Length: 0\r\nConnection: close\r\n\r\n").encode())
+            data = b""
+            while chunk := s.recv(65536):
+                data += chunk
+        status = int(data.split(b" ", 2)[1])
+        return status, data.split(b"\r\n\r\n", 1)[1]
+
+    def test_rebinding_hosts_get_421(self):
+        """DNS rebinding: evil.com re-pointed at 127.0.0.1 must never be same-origin with WOrS."""
+        port = self.server.server_address[1]
+        rebound = ["evil.com", f"evil.com:{port}", "127.0.0.1.nip.io", f"127.0.0.1.nip.io:{port}",
+                   "localhost.evil.com", f"localhost.evil.com:{port}", "localhost:1", f"localhost:{port}0",
+                   "127.0.0.1:80", "[::1]:1", f"localhost.:{port}", f"localhost:{port}.evil.com",
+                   f"user@localhost:{port}", "::1", f"0.0.0.0:{port}", f"127.0.0.2:{port}", f"notepad.app.localhost:{port}0", "", None]
+        T = "X-WOrS-Host: 1\r\n"
+        for host_header in rebound:
+            for method, path, headers in [("GET", "/", ""), ("HEAD", "/", ""), ("GET", "/.wors/isolation", ""),
+                                          ("GET", "/_host/info", T), ("GET", "/_host/network", T),
+                                          ("POST", "/_host/poweroff", T), ("OPTIONS", "/_host/info", ""), ("PUT", "/x", "")]:
+                with self.subTest(host=host_header, method=method, path=path):
+                    status, body = self.raw(method, path, host_header, headers)
+                    self.assertEqual(status, 421)
+                    if method != "HEAD":
+                        self.assertIn("this host answers only to localhost, 127.0.0.1 and [::1]", json.loads(body)["error"])
+        self.assertEqual(self.tools.calls, [])
+
+    def test_own_hosts_are_served(self):
+        port = self.server.server_address[1]
+        for name in ("localhost", "127.0.0.1", "[::1]"):
+            for host_header in (name, f"{name}:{port}"):
+                with self.subTest(host=host_header):
+                    self.assertEqual(self.raw("GET", "/.wors/isolation", host_header)[0], 200)
+                    self.assertEqual(self.raw("GET", "/_host/info", host_header, "X-WOrS-Host: 1\r\n")[0], 200)
+        # App hosts too (wors-host.py's app hosts carry its configured port).
+        self.assertEqual(self.raw("GET", "/_host/info", f"notepad.app.localhost:{host.PORT}", "X-WOrS-Host: 1\r\n")[0], 404)
 
 
 if __name__ == "__main__":

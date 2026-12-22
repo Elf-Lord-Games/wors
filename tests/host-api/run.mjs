@@ -309,6 +309,22 @@ function rawStatus(text) {
   });
 }
 
+describe('the host answers only to its own names (DNS rebinding)', () => {
+  const ask = (path, host, head = '') => rawStatus(`GET ${path} HTTP/1.1\r\n${host === null ? '' : `Host: ${host}\r\n`}${head}\r\n`);
+
+  it('localhost and 127.0.0.1 on its port are served', async () => {
+    for (const host of [`localhost:${PORT}`, `127.0.0.1:${PORT}`]) assert.equal(await ask('/', host), 200, host);
+  });
+
+  it('any other Host, or none, is 421', async () => {
+    for (const host of ['evil.com', `evil.com:${PORT}`, `127.0.0.1.nip.io:${PORT}`, `localhost.evil.com:${PORT}`, 'localhost:1', null]) {
+      for (const [path, head] of [['/', ''], ['/_host/info', 'X-WOrS-Host: 1\r\n']]) {
+        assert.equal(await ask(path, host, head), 421, `${path} with ${host === null ? 'no Host' : host}`);
+      }
+    }
+  });
+});
+
 describe('the engine\'s network and files are not for network clients', () => {
   it('CONNECT is refused, with or without the header', async () => {
     for (const head of ['', 'X-WOrS-Host: 1\r\n']) {

@@ -99,7 +99,7 @@ test('CONNECT from anything but a guest is 403, and nothing is dialled', async (
     const net = network();
     const { open } = host({ dial: net.dial });
     const c = open(guest);
-    c.send('CONNECT 10.0.0.1:22 HTTP/1.1\r\nX-WOrS-Host: 1\r\n\r\n');
+    c.send('CONNECT 10.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:8765\r\nX-WOrS-Host: 1\r\n\r\n');
     await tick();
     assert.equal(c.status(), 403);
     assert.equal(net.dialed.length, 0);
@@ -162,7 +162,7 @@ test('GET /_host/dns is 404 for anyone else, header or not, and 501 with no reso
   const resolve = async () => ['1.2.3.4'];
   for (const head of ['', 'X-WOrS-Host: 1\r\n']) {
     const c = host({ resolve }).open();
-    c.send(`GET /_host/dns?name=example.org HTTP/1.1\r\n${head}\r\n`);
+    c.send(`GET /_host/dns?name=example.org HTTP/1.1\r\nHost: 127.0.0.1:8765\r\n${head}\r\n`);
     await tick();
     assert.equal(c.status(), 404);
   }

@@ -16,6 +16,7 @@ The long-term plan is to drop Linux. A future host written for something else on
 ## Rules for every endpoint
 
 - **Local only.** Listen on `127.0.0.1`, and serve WOrS itself from the same origin (`http://localhost:<port>/`), because service workers need a secure context.
+- **Only its own names.** The `Host` header must be `localhost`, `127.0.0.1` or `[::1]`, alone or with the host's own port (`localhost:8080`), or an [app host](#isolated-apps). Anything else, a missing `Host` included, is **421 Misdirected Request** with `{"error": "misdirected request: this host answers only to localhost, 127.0.0.1 and [::1]"}`, for every path and method, before anything else is looked at. This stops DNS rebinding: a page on `evil.com` that re-points `evil.com` at `127.0.0.1` would otherwise be same-origin with the host, and could read WOrS's files and call `/_host/` without a preflight. Names that merely start or end like a local one (`localhost.evil.com`, `127.0.0.1.nip.io`) and other ports (`localhost:1`) are 421 too. A [guest connection](#the-engines-network) is exempt: it comes from a program on this machine through the platform, never over TCP, so no page can rebind a name onto it. The kernel's C client sends `Host: wors-host`, and a `CONNECT` names its target. The JavaScript host core and `wors-host.py` do all of this. `desktop/server.js` (Electron) is stricter: only `localhost:<port>` and `127.0.0.1:<port>`. `scripts/serve.mjs`, a dev server, checks nothing.
 - **The header guard.** Every request must carry `X-WOrS-Host: 1`. A web page on another origin can't send a custom header without a CORS preflight, and a host **never approves a preflight** (`OPTIONS` answers 403), so websites open in the WOrS Browser can't reach the host. If a request has an `Origin` header, it must be the host's own origin. Without the header: `GET /_host/info` answers **404** (a page can't even tell it's on WOrS), everything else **403**.
 - **JSON in, JSON out.** Request bodies are JSON objects (at most 4 KB). Every answer is `application/json`. Errors are `{"error": "a sentence a person can read"}` with an HTTP status that says what kind of error it is:
 
@@ -26,6 +27,7 @@ The long-term plan is to drop Linux. A future host written for something else on
 | 403 | No `X-WOrS-Host` header, or another origin |
 | 404 | No such endpoint, or the thing named doesn't exist (a network out of range, a disk that isn't offered) |
 | 409 | Not now: something is already in progress, or already done |
+| 421 | The `Host` header isn't one of the host's own names (see "Only its own names") |
 | 500 | A tool the host ran failed; the message says what it said |
 | 501 | This machine can't do that (a tool isn't installed) |
 | 502 | Something outside the host failed (a download, a network that wouldn't connect) |
@@ -50,7 +52,7 @@ Everything outside `/_host/` is WOrS itself, a static site, served from the host
 An app marked `"isolated": true` runs on its own origin, `http://<app>.app.localhost:<port>/` ([app-isolation.md](app-isolation.md)). The host tells the two apart by the `Host` header:
 
 - **An app host** is one DNS label (`a-z`, `0-9` and `-`, 1 to 63 characters, not starting or ending with `-`), then `.app.localhost`, then optionally `:<port>`, the host's own port: `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.localhost(?::<port>)?$`. It serves exactly three files, from the served WOrS folder's `os/app/`: `GET /.wors/boot.html`, `GET /.wors/client.js` and `GET /.wors/sw.js`, each with `Service-Worker-Allowed: /`. **Everything else there is 404**: other paths, other methods (`HEAD` and `POST` included), all of `/_host/`, and the guest-only routes even on a guest connection. An app host never unlocks anything.
-- **Any other `Host`** (`localhost`, `evil.com`, `a.b.app.localhost`, a 64-character label) is the main host, as before. It answers `GET /.wors/isolation` with `{"suffix": "app.localhost"}`, so WOrS knows this host can give apps their own origins.
+- **The host's own names** (`localhost`, `127.0.0.1`, `[::1]`, on its port or none) are the main host, as before. Every other `Host` (`evil.com`, `a.b.app.localhost`, a 64-character label) is **421** (see [Rules for every endpoint](#rules-for-every-endpoint)), except on a guest connection, where it is the main host. The main host answers `GET /.wors/isolation` with `{"suffix": "app.localhost"}`, so WOrS knows this host can give apps their own origins.
 
 The JavaScript host core does this. `wors-host.py`, `desktop/server.js` and `scripts/serve.mjs` do too, with app isolation's first step (#57): the first two require the port, and `serve.mjs`, a dev server, takes any port.
 
