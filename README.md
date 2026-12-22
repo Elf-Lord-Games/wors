@@ -51,7 +51,7 @@ QuickJS → WebAssembly → the browser.
 | Login | **OAuth 2.0.** Logging into your own computer is "Sign in with WOrS", complete with a consent screen asking for access to your soul. |
 | The clock | Polls `GET /sys/time` every second. Time is an API now. |
 | Swap | 4 KB of cookies. |
-| `sudo` | Adds an `X-WOrS-Sudo: please` header. |
+| `sudo` | Adds an `X-WOrS-Sudo: please` header. For an installed app, the desktop asks you first. |
 | Apps | **Electron-style.** Every installed app ships with its **own complete copy of WOrS**. Launching Calculator boots a whole second WOrS (with its own kernel instance, filesystem and window manager) in kiosk mode, then runs Calculator inside it. Task Manager lists the bloat. WOrS itself is also an Electron app now; see above. |
 | Shutting down | Closing the tab. You'll be asked "Leave site? Changes you made may not be saved." (On bare metal, it actually powers off. In the desktop app, it quits.) |
 
@@ -80,7 +80,16 @@ The App Store's **Installs on your device** section downloads an app into `/apps
 
 [`apps/store/install.js`](apps/store/install.js) asks [jsDelivr](https://www.jsdelivr.com) for the file list (`data.jsdelivr.com/v1/packages/gh/<repo>@<ref>?structure=flat`) and downloads each file from `cdn.jsdelivr.net`, six at a time, with `PUT fs/apps/<name>/<file>` for each. jsDelivr won't serve a GitHub repository over 50 MB (it answers `403`), so for those the list comes from GitHub's API (`git/trees/<ref>?recursive=1`) and the files from `raw.githubusercontent.com`. All three send CORS headers, so it works in WOrS Lite too. Refs are commits or versions, so an install today gets the same bytes as one next year. The store shows progress in files and bytes, and failures as status codes (`404 Not Found: the file list of …`). `store ls` and `store install <app>` do the same from the Terminal, and `uninstall <app>` removes the `.wapp` and the files.
 
-Installed apps are ordinary web pages served from your origin, so, like anything you install from a folder or a `.zip`, they can read your WOrS files. Only install apps you'd trust with them; the ones in the catalog are open source, from their authors' own repositories.
+### Apps are kept apart
+
+On bare metal and in the desktop app, every app you install, from the Store or from a folder or `.zip`, runs on **its own origin**, `http://<app>.app.localhost:<port>`. The browser itself then keeps it away from the desktop, from other apps and from WOrS's storage ([docs/app-isolation.md](docs/app-isolation.md)). Its requests still work as before: `fetch('/fs/...')` reaches the kernel through the window manager, which marks who's asking. Such an app sees:
+
+- **its own files**: its code in `/apps/<app>/` (read-only) and its data in `~/.local/share/<app>/`;
+- **what you give it**: a file you open with it, or pick in its Open or Save dialog (`sdk.pick()`, drawn by the desktop where the app can't reach). **Settings › App permissions** lists these, with **Revoke**;
+- **`sudo`, only if you say so**: the desktop asks *"Allow Todo to delete /boot/kernel.js?"*, once per request;
+- **never a secret**: the GitHub token, the Assistant's API keys and Chat's private key are written with `{ secret: true }`. They're encrypted at rest with a key the browser won't export, refused to every installed app, and left out of backups unless you ask.
+
+Everything else is `403`. **WOrS Lite** can't do this, because GitHub Pages serves one origin. There, installed apps can read your WOrS files, as the Store says before you install one. The apps WOrS comes with are part of the system and can use every file.
 
 ## What's in the box
 
@@ -393,7 +402,7 @@ The full list, and the plan for taking over each piece from Linux until WOrS run
 
 **The WOrS kernel** is the last stage of that plan, and it isn't in a release. As of December 2026, on the `feat/standalone-metal-qemu` branch, it boots in QEMU through UEFI, runs QuickJS with the JavaScript host's core unchanged, has a network driver and a TCP/IP stack written in JavaScript, and runs native programs. The browser engine (WPE WebKit) starts on it but doesn't get far enough to show WOrS yet. Until it does, bare metal means Debian and Chromium.
 
-WOrS can't fake everything a browser won't allow: there's no hardware drivers of its own (the bootable image borrows Linux's), and process isolation is only as strong as an iframe. Everything else is real: the files persist, the processes are separate documents, the status codes are genuine HTTP responses, and the CSS does schedule your processes.
+WOrS can't fake everything a browser won't allow: there's no hardware drivers of its own (the bootable image borrows Linux's), and the apps WOrS comes with, like every app in WOrS Lite, share one origin, so they're only as separate as iframes are. Installed apps on bare metal and in the desktop app get [their own origins](#apps-are-kept-apart). Everything else is real: the files persist, the processes are separate documents, the status codes are genuine HTTP responses, and the CSS does schedule your processes.
 
 The QuickJS API bridge deliberately grants browser access; it is an execution
 layer, not a security sandbox. It retains bridged references for the lifetime
