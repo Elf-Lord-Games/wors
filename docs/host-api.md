@@ -45,6 +45,15 @@ Everything outside `/_host/` is WOrS itself, a static site, served from the host
 - Content types by extension, at least: `.html` `text/html`, `.js` and `.mjs` `text/javascript`, `.css` `text/css`, `.json` `application/json`, `.svg` `image/svg+xml`, `.wasm` `application/wasm` (WebAssembly streaming compilation refuses anything else).
 - A missing file is **404**. Nothing outside the folder is ever served, whatever the path says (`..`, `%2e%2e`, `%2f`): **404**, **400** or **403**.
 
+## Isolated apps
+
+An app marked `"isolated": true` runs on its own origin, `http://<app>.app.localhost:<port>/` ([app-isolation.md](app-isolation.md)). The host tells the two apart by the `Host` header:
+
+- **An app host** is one DNS label (`a-z`, `0-9` and `-`, 1 to 63 characters, not starting or ending with `-`), then `.app.localhost`, then optionally `:<port>`, the host's own port: `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.localhost(?::<port>)?$`. It serves exactly three files, from the served WOrS folder's `os/app/`: `GET /.wors/boot.html`, `GET /.wors/client.js` and `GET /.wors/sw.js`, each with `Service-Worker-Allowed: /`. **Everything else there is 404**: other paths, other methods (`HEAD` and `POST` included), all of `/_host/`, and the guest-only routes even on a guest connection. An app host never unlocks anything.
+- **Any other `Host`** (`localhost`, `evil.com`, `a.b.app.localhost`, a 64-character label) is the main host, as before. It answers `GET /.wors/isolation` with `{"suffix": "app.localhost"}`, so WOrS knows this host can give apps their own origins.
+
+The JavaScript host core does this. `wors-host.py`, `desktop/server.js` and `scripts/serve.mjs` do too, with app isolation's first step (#57): the first two require the port, and `serve.mjs`, a dev server, takes any port.
+
 ## `GET /_host/info`
 
 What this host is and what it can do. WOrS calls it at boot, and only uses the other endpoints when this says they exist.

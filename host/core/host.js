@@ -83,6 +83,8 @@ export function startHost({ platform, machine, config }) {
   const REPO = config.repo || 'Elf-Lord-Games/wors';
   const FAKE = Boolean(config.fake && machine.fake);
   const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]);
+  // An isolated app's origin, <app>.app.localhost: one DNS label, then this port (docs/app-isolation.md).
+  const APP_HOST = new RegExp(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.app\\.localhost(?::${PORT})?$`);
 
   // ------------------------------------------------------------- files
   const readText = (path) => {
@@ -603,6 +605,18 @@ export function startHost({ platform, machine, config }) {
     return [200, TYPES[ext] || 'application/octet-stream', data];
   }
 
+  // ------------------------------------------------ isolated apps
+  // An app host serves only these three files, from os/app/. Everything else
+  // there is 404: no /_host/, no guest routes, no other method.
+  const APP_FILES = { '/.wors/boot.html': 'boot.html', '/.wors/client.js': 'client.js', '/.wors/sw.js': 'sw.js' };
+
+  function appFile(conn, req) {
+    const name = req.method === 'GET' && Object.prototype.hasOwnProperty.call(APP_FILES, req.path) ? APP_FILES[req.path] : null;
+    const data = name ? files.readFile(`${servedRoot()}/os/app/${name}`) : null;
+    if (!data) return sendJson(conn, 404, { error: 'not found' });
+    send(conn, 200, name.endsWith('.html') ? TYPES.html : TYPES.js, data, { 'Service-Worker-Allowed': '/' });
+  }
+
   // ------------------------------------------------------------ HTTP
   // Everything written to a connection goes through its outbox: at most CHUNK bytes per write,
   // and after a write returns false, nothing more until conn.onWritable(). So a guest's kernel
@@ -657,6 +671,10 @@ export function startHost({ platform, machine, config }) {
   const sendJson = (conn, status, obj, head) => send(conn, status, 'application/json', utf8(JSON.stringify(obj)), {}, head);
 
   async function handle(conn, req) {
+    if (req.app) return appFile(conn, req);
+    if (req.path === '/.wors/isolation' && (req.method === 'GET' || req.method === 'HEAD')) {
+      return sendJson(conn, 200, { suffix: 'app.localhost' }, req.method === 'HEAD');
+    }
     if (req.method === 'OPTIONS') return send(conn, 403, null, null); // never approve a preflight
     if (req.guest && (req.path + '/').startsWith(STATE_PREFIX)) {
       try {
@@ -750,8 +768,10 @@ export function startHost({ platform, machine, config }) {
         req = parseHead(fromUtf8(buf.subarray(0, end)) ?? '');
         if (!req) return reply(400, { error: 'bad request' });
         req.bodyStart = end + 4;
-        req.guest = conn.guest === true;
+        req.app = APP_HOST.test(req.headers.host || '');
+        req.guest = conn.guest === true && !req.app; // an app host never unlocks anything
         if (req.method === 'CONNECT') {
+          if (req.app) return reply(404, { error: 'not found' });
           conn.onData = null;
           if (!req.guest) return sendJson(conn, 403, { error: 'forbidden' });
           platform.clearTimeout(timer); // a tunnel may stay open for as long as it's used
