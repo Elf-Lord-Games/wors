@@ -1773,12 +1773,35 @@ $("rot").onclick = () => {
   rot = (rot + 90) % 360;
   apply();
 };
-$("open").onclick = () => $("pick").click();
+async function freeName(dir, name) {
+  const dot = name.lastIndexOf(".") > 0 ? name.lastIndexOf(".") : name.length;
+  for (let n = 1; ; n++) {
+    const p = `${dir}/${n === 1 ? name : `${name.slice(0, dot)} (${n})${name.slice(dot)}`}`;
+    if (!await fs.stat(p).catch(() => null)) return p;
+  }
+}
+async function openPicked() {
+  const p = await sdk_default.pick({ mode: "open", title: "Open an image" });
+  if (!p) return;
+  if (!sdk_default.IMAGE_EXT.test(p)) {
+    $("status").textContent = `${p.split("/").pop()} isn't an image Photos can show.`;
+    return;
+  }
+  load(p);
+}
+$("open").onclick = openPicked;
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+    e.preventDefault();
+    openPicked();
+  }
+});
+$("import").onclick = () => $("pick").click();
 $("pick").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
   if (!f) return;
-  const p = `/home/user/Pictures/${f.name}`;
+  const p = await freeName("/home/user/Pictures", f.name);
   await fs.write(p, f, { parents: true });
   load(p);
 };

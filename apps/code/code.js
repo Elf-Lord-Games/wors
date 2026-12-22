@@ -69,7 +69,15 @@ function sync() {
   $('gutter').scrollTop = text.scrollTop;
 }
 text.addEventListener('scroll', sync);
-const dirty = () => document.body.classList.toggle('dirty', path !== null && text.value !== saved);
+// The title ends in " •" while there are unsaved changes: that is how the
+// window manager knows to ask before closing, shutting down or signing out.
+let shownTitle = '';
+function dirty() {
+  const d = path !== null && text.value !== saved;
+  document.body.classList.toggle('dirty', d);
+  const t = path === null ? '' : `Code: ${path.split('/').pop()}${d ? ' •' : ''}`;
+  if (t && t !== shownTitle) { shownTitle = t; W.setTitle(t).catch(() => {}); }
+}
 text.addEventListener('input', () => { render(true); dirty(); });
 
 /* ---------------------------------------------------------------- files */
@@ -82,7 +90,6 @@ async function load(p) {
   const t = st ? await fs.read(p) : '';
   path = p; saved = t; text.value = t; $('path').value = p;
   text.setSelectionRange(0, 0); text.scrollTop = 0; text.scrollLeft = 0;
-  W.setTitle(`Code: ${p.split('/').pop()}`).catch(() => {});
   status(st ? `${p}  ·  ${langFor(p) || 'plain text'}` : `${p} does not exist yet. Saving will PUT it into existence.`);
   if (!root || !p.startsWith(root + '/')) await setRoot((await gh.findRoot(p)) || p.slice(0, p.lastIndexOf('/')) || '/');
   else markActive();
@@ -95,7 +102,6 @@ async function save() {
     await fs.write(p, text.value, { parents: true });
     const isNew = p !== path;
     path = p; saved = text.value; dirty();
-    W.setTitle(`Code: ${p.split('/').pop()}`).catch(() => {});
     status(`Saved ${p} (PUT, ${W.fmtBytes(new Blob([saved]).size)})${clone && p === `${clone}/sw.js` ? '. That was the kernel: Run boots it.' : ''}`);
     if (isNew) await drawTree();
     refreshChanges();
@@ -233,7 +239,7 @@ $('path').addEventListener('keydown', (e) => { if (e.key === 'Enter') load($('pa
 W.on((m) => {
   if (m.type !== 'fs-change' || m.machine !== W.machine) return;
   if (m.path === path && text.value === saved && m.op === 'write') {
-    fs.read(path).then((t) => { if (text.value === saved && t !== saved) { saved = t; text.value = t; render(); status(`${path} changed on disk; reloaded.`); } }).catch(() => {});
+    fs.read(path).then((t) => { if (text.value === saved && t !== saved) { saved = t; text.value = t; render(); dirty(); status(`${path} changed on disk; reloaded.`); } }).catch(() => {});
   }
   if (root && (m.path.startsWith(root + '/') || (m.to && m.to.startsWith(root + '/'))) && m.op !== 'write') drawTree();
 });

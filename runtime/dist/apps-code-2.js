@@ -1904,7 +1904,17 @@ function sync() {
   $("gutter").scrollTop = text.scrollTop;
 }
 text.addEventListener("scroll", sync);
-var dirty = () => document.body.classList.toggle("dirty", path !== null && text.value !== saved);
+var shownTitle = "";
+function dirty() {
+  const d = path !== null && text.value !== saved;
+  document.body.classList.toggle("dirty", d);
+  const t = path === null ? "" : `Code: ${path.split("/").pop()}${d ? " \u2022" : ""}`;
+  if (t && t !== shownTitle) {
+    shownTitle = t;
+    sdk_default.setTitle(t).catch(() => {
+    });
+  }
+}
 text.addEventListener("input", () => {
   render(true);
   dirty();
@@ -1925,8 +1935,6 @@ async function load(p) {
   text.setSelectionRange(0, 0);
   text.scrollTop = 0;
   text.scrollLeft = 0;
-  sdk_default.setTitle(`Code: ${p.split("/").pop()}`).catch(() => {
-  });
   status2(st ? `${p}  \xB7  ${langFor(p) || "plain text"}` : `${p} does not exist yet. Saving will PUT it into existence.`);
   if (!root || !p.startsWith(root + "/")) await setRoot(await findRoot(p) || p.slice(0, p.lastIndexOf("/")) || "/");
   else markActive();
@@ -1941,8 +1949,6 @@ async function save() {
     path = p;
     saved = text.value;
     dirty();
-    sdk_default.setTitle(`Code: ${p.split("/").pop()}`).catch(() => {
-    });
     status2(`Saved ${p} (PUT, ${sdk_default.fmtBytes(new Blob([saved]).size)})${clone && p === `${clone}/sw.js` ? ". That was the kernel: Run boots it." : ""}`);
     if (isNew) await drawTree();
     refreshChanges();
@@ -2111,6 +2117,7 @@ sdk_default.on((m) => {
         saved = t;
         text.value = t;
         render();
+        dirty();
         status2(`${path} changed on disk; reloaded.`);
       }
     }).catch(() => {
