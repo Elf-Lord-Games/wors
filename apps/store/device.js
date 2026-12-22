@@ -78,6 +78,8 @@ export function deviceSection(grid, { status, bundled }) {
 
   async function doInstall(app, verb) {
     const slug = slugOf(app);
+    const apart = await W.canIsolate();
+    if (!apart && !(await W.confirm(`WOrS Lite runs every app on one origin, so ${app.name} will be able to read and change all your files, like the apps WOrS comes with. The desktop app and bare metal keep each app to what you give it.`, { title: `Install ${app.name}?`, ok: 'Install' }))) return;
     busy.set(slug, { pct: 0, text: 'Asking for the file list…' });
     render();
     const b = await bundled();
@@ -101,7 +103,7 @@ export function deviceSection(grid, { status, bundled }) {
       });
       busy.delete(slug);
       await refresh();
-      status(`${verb} ${app.name} to ${p} from ${sourceId(app.install)}${b ? ', with its own copy of WOrS (2.4 GB)' : ''}. It runs from your disk, offline. It's on your desktop.`);
+      status(`${verb} ${app.name} to ${p} from ${sourceId(app.install)}${b ? ', with its own copy of WOrS (2.4 GB)' : ''}. It runs from your disk, offline${apart ? ', on its own origin, and sees only the files you give it' : ''}. It's on your desktop.`);
     } catch (e) {
       busy.delete(slug);
       render();

@@ -87,6 +87,7 @@
       <button data-tab="datetime">🕒 Date &amp; time</button>
       <button data-tab="sound">🔔 Sound &amp; notifications</button>
       <button data-tab="defaults">↪️ Default apps</button>
+      <button data-tab="appPerms">🔐 App permissions</button>
       <button data-tab="assistantPrefs">🤖 Assistant</button>
       <button data-tab="kernel">🧠 Kernel</button>
       <button data-tab="network" hidden>📶 Network</button>
@@ -203,6 +204,12 @@
       <h2>Default apps</h2>
       <p>Which app opens a file when you double-click it. To change one, open a file's Properties (right-click it in Files or on the Desktop) and pick an app under <b>Opens with</b>. They're kept in <code>/etc/defaults.json</code>.</p>
       <table><thead><tr><th>Type</th><th>Opens with</th><th></th></tr></thead><tbody id="defaultsList"></tbody></table>
+    </section>
+
+    <section id="appPerms">
+      <h2>App permissions</h2>
+      <p id="appPermsHow">Apps you install run on their own origin and see only their own files, plus what you give them: a file you open with the app, or pick in its Open or Save dialog. They're kept in <code>/etc/grants</code>.</p>
+      <table><thead><tr><th>App</th><th>Can use</th><th></th></tr></thead><tbody id="appPermsList"></tbody></table>
     </section>
 
     <section id="kernel">

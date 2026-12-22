@@ -1,6 +1,6 @@
 # App isolation: the design
 
-**Status: approved; steps 1 and 2 built.** Apps marked `"isolated": true` run on their own origin in the desktop app, on bare metal and under `scripts/serve.mjs`. The kernel enforces grants, and the file picker and Open With grant files. `sudo` prompts and secrets are still to come. [The plan](#the-plan) says what's done.
+**Status: approved; steps 1 to 3 built.** Apps marked `"isolated": true` run on their own origin in the desktop app, on bare metal and under `scripts/serve.mjs`. The kernel enforces grants, and the file picker and Open With grant files. Apps installed from the Store or from files are isolated by default. `sudo` prompts and secrets are still to come. [The plan](#the-plan) says what's done.
 
 ## The problem
 
@@ -166,7 +166,7 @@ Each step ends with tests that would fail without it.
    - reading `node_modules`.
 
    Everything else, `/etc/grants` and `/dev` included, is `403`. Spawning a process is system-only, and spawning an isolated app with `args.path` grants it that file (Open With). `tests/browser/isolation.spec.js` covers these; turning the gate off, or letting a read-only grant write, fails it. `sdk.pick({ mode: 'open' | 'save' | 'folder' })` in an isolated app asks the desktop, which shows its own dialog (the app can't see into it) and grants the app the path the person chose, read and write. The test picks one file and checks that the app can read it but not the file beside it.
-3. **Installed apps open isolated** on bare metal and in the desktop app. On Lite the store says the app can see all your files. Settings > Apps shows and revokes grants.
+3. **Installed apps open isolated. Done.** The Store's installer and `sdk.installFiles` write `"isolated": true`. `sdk.canIsolate()` asks the server's `.wors/isolation`. On Lite, the Store asks first (*"...will be able to read and change all your files"*). **Settings > App permissions** lists each installed app's grants, with Revoke, and says on Lite that apps aren't kept apart. Apps installed from a URL (`installUrl`) live on someone else's origin already, and the apps WOrS ships are unchanged.
 4. **`sudo` prompts** for isolated apps.
 5. **Secrets.** The `secret` flag, encryption at rest, and backups that leave them out. `gh`, Chat and the Assistant mark their secrets.
 

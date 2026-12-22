@@ -99,6 +99,19 @@ test('opening a file with an isolated app grants it that file', async ({ page })
     return (await fetch('/fs/etc/grants/iso-demo.json')).json();
   });
   expect(grants).toEqual({ paths: { '/home/user/Documents/letter.txt': 'rw' } });
+
+  // Settings > App permissions lists the grant, and Revoke takes it away.
+  await page.evaluate(async () => {
+    await fetch('/fs/apps/iso-demo.wapp', { method: 'PUT', body: JSON.stringify({ name: 'Iso demo', icon: '🧪', entry: 'fs:/apps/iso-demo/index.html', isolated: true }) });
+    await fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Settings', entry: 'apps/settings/index.html', args: { tab: 'appPerms' } }) });
+  });
+  const settings = page.frameLocator('iframe[src*="apps/settings/index.html"]');
+  await settings.getByRole('button', { name: '🔐 App permissions' }).dispatchEvent('click'); // Notepad may open on top
+  const row = settings.locator('#appPermsList tr', { hasText: 'Iso demo' });
+  await expect(row).toContainText('/home/user/Documents/letter.txt (read and change)');
+  await settings.getByRole('button', { name: "Revoke Iso demo's access to /home/user/Documents/letter.txt" }).dispatchEvent('click');
+  await expect(row).toContainText('Only its own files');
+  expect(await page.evaluate(() => fetch('/fs/etc/grants/iso-demo.json').then((r) => r.json()))).toEqual({ paths: {} });
 });
 
 test('an isolated app gets a file only through the desktop picker, and then only that file', async ({ page }) => {
@@ -129,4 +142,13 @@ document.getElementById('out').textContent = JSON.stringify(out);
   await expect(frame.locator('#out')).not.toHaveText('running', { timeout: 15000 });
   const out = JSON.parse(await frame.locator('#out').textContent());
   expect(out).toEqual({ before: 403, path: '/home/user/Documents/picked.txt', text: 'the picked one', other: 403 });
+});
+
+test('where WOrS cannot isolate apps (Lite), Settings says installed apps can see every file', async ({ page }) => {
+  await page.context().route('**/.wors/isolation', (r) => r.fulfill({ status: 404, body: 'Not Found' })); // the kernel's fetch too
+  await bootToDesktop(page, `http://127.0.0.1:${PORT}/`);
+  await page.evaluate(() => fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Settings', entry: 'apps/settings/index.html', args: { tab: 'appPerms' } }) }));
+  const settings = page.frameLocator('iframe[src*="apps/settings/index.html"]');
+  await settings.getByRole('button', { name: '🔐 App permissions' }).dispatchEvent('click');
+  await expect(settings.locator('#appPermsHow')).toContainText('WOrS Lite runs every app on one origin');
 });
