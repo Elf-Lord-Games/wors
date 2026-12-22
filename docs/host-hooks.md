@@ -53,14 +53,17 @@ The core always passes `'127.0.0.1'` and the configured port. A TCP socket liste
 | Member | |
 | --- | --- |
 | `conn.onData` | Set by the core, inside `onConnection`. Call it with each chunk of bytes received (`Uint8Array`), and with `null` when the client closes its side. |
-| `conn.write(bytes)` | Send all of these bytes. It may queue a copy and return at once, or block until they're sent. The core may reuse `bytes` afterwards. It returns `false` if the connection is gone or closing. |
+| `conn.write(bytes)` | Send all of these bytes (the core sends at most 4096 at a time). It may queue a copy and return at once, or block until they're sent. The core may reuse `bytes` afterwards. It returns `false` if the connection is gone or closing, or if its queue is full. Either way the bytes were taken, and the core writes nothing more until `conn.onWritable()`. |
+| `conn.onWritable` | Set by the core. A platform whose `write` returns `false` for a full queue calls it once there's room again. |
 | `conn.close()` | Close the connection, **after** sending everything written to it. Calling it twice is harmless. |
 | `conn.guest` | Set by the platform, before `onConnection`. `true` only when the connection comes from a program on this machine that the platform vouches for: on the WOrS kernel, a stream a native program opened with `WORS_HOST_CONNECT`. Never set it for a TCP client. It unlocks `CONNECT`, `GET /_host/dns` and the engine's files under `/_host/state/`. |
 
 Two ordering rules follow from how the core uses a connection:
 
 1. **No data before `onConnection` returns.** The core sets `onData` inside `onConnection`, so the platform must not deliver the first chunk until `onConnection` has returned. Queue it, or start reading only afterwards.
-2. **`close()` drains before the FIN.** The core writes a whole response and calls `close()` straight away. If `write` queues, `close()` must send the queued bytes first and only then close the socket. It stops reading at once, though. A platform may give up on a client that won't take the bytes, after a timeout of its own. The QuickJS platform uses 30 s.
+2. **`close()` drains before the FIN.** That includes a chunk taken by a `write` that returned `false`. The core writes a whole response and calls `close()` straight away. If `write` queues, `close()` must send the queued bytes first and only then close the socket. It stops reading at once, though. A platform may give up on a client that won't take the bytes, after a timeout of its own. The QuickJS platform uses 30 s.
+
+So a guest's kernel never holds more than one chunk from the core, which is what `WORS_HOST_CONNECT` needs. In a `CONNECT` tunnel the core also calls `remote.pause()` when the guest is full and `remote.resume()` when it drains, if the machine's connections have them.
 
 `host/hooks/quickjs.js` works this way. Its sockets are non-blocking, `write` queues a copy and sends what the socket takes, and the rest goes out when the socket is writable. `close` finishes the queue, and reading starts after `onConnection` returns.
 

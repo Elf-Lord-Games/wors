@@ -408,10 +408,13 @@ export function startHost({ platform, machine, config }) {
       return gone ? conn.close() : sendJson(conn, err.status, { error: err.message });
     }
     if (gone) return remote.close();
-    conn.write(utf8('HTTP/1.1 200 Connection Established\r\n\r\n'));
+    const box = outbox(conn);
+    box.write(utf8('HTTP/1.1 200 Connection Established\r\n\r\n'));
+    // While the guest's side is full, stop reading from the remote, if its stack can.
+    box.onDrain = () => remote.resume && remote.resume();
     remote.onData = (chunk) => {
-      if (chunk === null) conn.close();
-      else if (conn.write(chunk) === false) remote.close();
+      if (chunk === null) box.end();
+      else if (!box.write(chunk) && remote.pause) remote.pause();
     };
     conn.onData = (chunk) => {
       if (chunk === null) remote.close();
@@ -601,21 +604,54 @@ export function startHost({ platform, machine, config }) {
   }
 
   // ------------------------------------------------------------ HTTP
+  // Everything written to a connection goes through its outbox: at most CHUNK bytes per write,
+  // and after a write returns false, nothing more until conn.onWritable(). So a guest's kernel
+  // never holds more than one chunk for us (docs/host-hooks.md).
+  const CHUNK = 4096;
+  function outbox(conn) {
+    if (conn.outbox) return conn.outbox;
+    const queue = [];
+    let off = 0, paused = false, ending = false;
+    const pump = () => {
+      paused = false;
+      while (queue.length && !paused) {
+        const buf = queue[0];
+        const end = Math.min(off + CHUNK, buf.length);
+        if (conn.write(buf.subarray(off, end)) === false) paused = true;
+        if (end >= buf.length) { queue.shift(); off = 0; } else off = end;
+      }
+      if (queue.length) return;
+      if (ending) conn.close(); // close() lets the last chunk go first, even after a false
+      else if (!paused && box.onDrain) box.onDrain();
+    };
+    conn.onWritable = pump;
+    const box = conn.outbox = {
+      onDrain: null,
+      write(bytes) {
+        if (bytes.length) queue.push(bytes);
+        if (!paused) pump();
+        const i = queue.indexOf(bytes);
+        if (i >= 0) queue[i] = bytes.slice(); // the caller may reuse its buffer
+        return !paused;
+      },
+      end() {
+        ending = true;
+        if (!queue.length) conn.close();
+      },
+    };
+    return box;
+  }
+
   function send(conn, status, type, data, extra = {}, head = false) {
     const lines = [`HTTP/1.1 ${status} ${REASONS[status] || 'Status'}`, 'Server: wors-host', 'Cache-Control: no-cache', 'Connection: close'];
     if (type) lines.push(`Content-Type: ${type}`);
     if (!('Content-Length' in extra)) lines.push(`Content-Length: ${data ? data.length : 0}`);
     for (const [k, v] of Object.entries(extra)) lines.push(`${k}: ${v}`);
-    const headBytes = utf8(lines.join('\r\n') + '\r\n\r\n');
-    if (!head && data && data.length) {
-      const all = new Uint8Array(headBytes.length + data.length);
-      all.set(headBytes);
-      all.set(data, headBytes.length);
-      conn.write(all);
-    } else {
-      conn.write(headBytes);
-    }
-    conn.close();
+    const box = outbox(conn);
+    if (conn.replying) conn.replying();
+    box.write(utf8(lines.join('\r\n') + '\r\n\r\n'));
+    if (!head && data && data.length) box.write(data);
+    box.end();
   }
 
   const sendJson = (conn, status, obj, head) => send(conn, status, 'application/json', utf8(JSON.stringify(obj)), {}, head);
@@ -683,6 +719,11 @@ export function startHost({ platform, machine, config }) {
       done = true;
       platform.clearTimeout(timer);
       closeOnce();
+    };
+    // Once an answer starts, the client sets the pace. If it hangs up first, stop.
+    conn.replying = () => {
+      platform.clearTimeout(timer);
+      conn.onData = (chunk) => { if (chunk === null) conn.close(); };
     };
     const reply = (status, obj) => {
       conn.onData = null;

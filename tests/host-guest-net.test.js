@@ -178,3 +178,32 @@ test('a guest gets nothing more than that: other host routes still need the guar
   await tick();
   assert.equal(c.status(), 403);
 });
+
+test('a full guest pauses the remote and gets 4 KiB at a time; draining resumes it', async () => {
+  const net = network();
+  const { open } = host({ dial: net.dial });
+  const c = open(true);
+  const out = [];
+  let room = Infinity;
+  c.conn.write = (b) => { out.push(Buffer.from(b)); room--; return room > 0; };
+  c.send('CONNECT example.org:443 HTTP/1.1\r\n\r\n');
+  await tick();
+  const remote = net.dialed[0];
+  let pauses = 0;
+  let resumes = 0;
+  remote.pause = () => { pauses++; };
+  remote.resume = () => { resumes++; };
+  room = 1;
+  remote.onData(Buffer.alloc(10000, 1));
+  assert.equal(pauses, 1, 'a write that says false pauses the remote');
+  const written = out.length;
+  remote.onData(Buffer.alloc(100, 2));
+  assert.equal(out.length, written, 'nothing more is written until onWritable');
+  for (let i = 0; i < 100 && !resumes; i++) { room = 1; c.conn.onWritable(); }
+  assert.equal(resumes, 1);
+  assert.ok(out.every((b) => b.length <= 4096));
+  const all = Buffer.concat(out);
+  assert.equal(all.length - all.indexOf('\r\n\r\n') - 4, 10100);
+  remote.onData(null);
+  assert.ok(c.closed());
+});
