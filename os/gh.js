@@ -41,7 +41,7 @@ export async function token() {
   try { return (await fs.read(TOKEN_FILE)).trim() || null; } catch { return null; }
 }
 export async function setToken(t) {
-  await fs.write(TOKEN_FILE, t.trim() + '\n', { parents: true });
+  await fs.write(TOKEN_FILE, t.trim() + '\n', { parents: true, secret: true });
 }
 export async function clearToken() {
   await fs.rm(TOKEN_FILE).catch(() => {});

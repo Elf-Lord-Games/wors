@@ -1,4 +1,5 @@
 import { createVM } from './bridge.js';
+import { seal, unseal } from './sealed.js';
 
 const base = new URL('../../', import.meta.url).href;
 const timers = new Set(), intervals = new Set();
@@ -34,6 +35,7 @@ bindings.clearInterval = id => { clearInterval(id); intervals.delete(id); };
 bindings.__random = n => crypto.getRandomValues(new Uint8Array(n));
 // SubtleCrypto, for npm's integrity checks. Undefined outside a secure context.
 if (crypto.subtle) bindings.__subtle = crypto.subtle;
+if (crypto.subtle) Object.assign(bindings, { __seal: seal, __unseal: unseal }); // for kernels bundled in an app
 bindings.console = Object.fromEntries(['log', 'info', 'warn', 'error', 'debug'].map(level => [level,
   (...args) => console[level](...args.map(value => value?.stack || value))]));
 

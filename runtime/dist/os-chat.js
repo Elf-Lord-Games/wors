@@ -165,7 +165,9 @@ var __lazy = (() => {
       lock,
       people: () => readJson(PEOPLE, []),
       account: (backend) => readJson(accountFile(backend), null),
-      saveAccount: (backend, account) => writeJson(accountFile(backend), account),
+      saveAccount: (backend, account) => fs.write(accountFile(backend), `${JSON.stringify(account, null, 2)}
+`, { parents: true, secret: true }),
+      // its private key
       status: () => readJson(STATUS, null).catch(() => null),
       /** Changes people.json. `fn` gets the list and may change it; what it returns is the answer. */
       updatePeople: (fn) => lock(async () => {

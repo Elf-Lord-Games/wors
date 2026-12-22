@@ -172,7 +172,7 @@
     for (let i = 0; i < children.length; i++) {
       const rel = children[i].slice(pre.length), n = nodes[i];
       if (!n) continue;
-      out.push({ name: rel, type: n.type, size: n.size || 0, mtime: n.mtime, mime: n.type === "file" ? mimeFor(rel, n.mime) : null });
+      out.push({ name: rel, type: n.type, size: n.size || 0, mtime: n.mtime, mime: n.type === "file" ? mimeFor(rel, n.mime) : null, ...n.secret ? { secret: true } : {} });
     }
     out.sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1);
     return out;
@@ -257,7 +257,10 @@
       const existing = await idbGet("files", key);
       if (existing && existing.type === "dir") return err(409, `EISDIR: '${path}' is a directory`, m);
       const blob = await req.blob();
-      await writeNode(m, path, { type: "file", data: blob, mime: req.headers.get("Content-Type") || "", size: blob.size, mtime: Date.now() });
+      const secret = !!(req.headers.get("X-WOrS-Secret") || existing && existing.secret);
+      if (secret && typeof __seal !== "function") return err(501, "Not Implemented: this kernel has no way to encrypt a secret", m);
+      const data = secret ? await __seal(blob) : blob;
+      await writeNode(m, path, { type: "file", data, mime: req.headers.get("Content-Type") || "", size: blob.size, mtime: Date.now(), ...secret ? { secret } : {} });
       broadcast({ type: "fs-change", machine: m, path, op: existing ? "write" : "create" });
       return existing ? respond(204, null, {}, m) : json(201, { created: path, size: blob.size }, m);
     }
@@ -334,9 +337,21 @@
       );
       return respond(200, method === "HEAD" ? null : html, { "Content-Type": "text/html; charset=utf-8", "X-WOrS-Type": "file" }, m);
     }
+    if (n.secret) {
+      if (method === "HEAD") n = { ...n, data: null };
+      else if (typeof __unseal !== "function") return err(501, "Not Implemented: this kernel has no way to decrypt a secret", m);
+      else {
+        try {
+          n = { ...n, data: await __unseal(n.data, n.mime || "") };
+        } catch {
+          return err(500, `EIO: '${path}' is a secret this browser profile can't decrypt`, m);
+        }
+      }
+    }
     const size = n.size || 0;
     const headers = {
       "Content-Type": mimeFor(path, n.mime),
+      ...n.secret ? { "X-WOrS-Secret": "1", "Cache-Control": "no-store" } : {},
       "Last-Modified": new Date(n.mtime || 0).toUTCString(),
       "Accept-Ranges": "bytes",
       "X-WOrS-Type": "file"
@@ -1407,6 +1422,8 @@ Things to try:
     if (!/^[a-z0-9-]{1,63}$/.test(app)) return no("be named that");
     if (hasSudo(req)) return kind === "fs" && within(path, "/etc/grants") ? no("change its own permissions") : null;
     if (kind === "fs") {
+      const n = await idbGet("files", fkey(m, path));
+      if (n && n.secret) return no(`touch '${path}': it's a secret`);
       const reads = ["GET", "HEAD", "OPTIONS", "PROPFIND", "COPY"].includes(method);
       if (!await appMay(m, app, path, !reads)) return no(`${reads ? "read" : "change"} '${path}'`);
       if (method === "MOVE" || method === "COPY") {

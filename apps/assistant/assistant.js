@@ -826,7 +826,7 @@ $('setupForm').addEventListener('submit', async (e) => {
   const key = $('keyInput').value.trim();
   if (!key) return setStatus('That key is empty. 400 Bad Request.');
   try {
-    await fs.write(keyFile(p), key, { parents: true });
+    await fs.write(keyFile(p), key, { parents: true, secret: true });
     keys[p.id] = key;
     $('keyInput').value = '';
     delete modelLists[p.id];

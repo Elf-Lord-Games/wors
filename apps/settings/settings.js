@@ -472,16 +472,22 @@ $('noWallpaper').onclick = async () => {
 
 /* ---------------------------------------------------------------- backup */
 
+const SECRETS_LIST = '.wors-secrets.json';
 $('backup').onclick = async () => {
   $('backupInfo').textContent = 'Walking the filesystem with GET requests…';
   try {
-    const files = await W.walk('/');
+    const withSecrets = $('backupSecrets').checked;
+    const all = await W.walk('/');
+    const files = all.filter((f) => withSecrets || !f.secret);
     const entries = [];
     for (const f of files) entries.push({ name: f.path.slice(1), blob: await fs.readBlob(f.path) });
+    const secrets = files.filter((f) => f.secret).map((f) => f.path);
+    if (secrets.length) entries.push({ name: SECRETS_LIST, blob: new Blob([JSON.stringify(secrets, null, 2)]) }); // so a restore keeps them secret
     $('backupInfo').textContent = `Compressing ${entries.length} files…`;
     const blob = await W.zip(entries);
     W.download(blob, `wors-backup-${new Date().toISOString().slice(0, 10)}.zip`);
-    $('backupInfo').textContent = `Backed up ${entries.length} files (${W.fmtBytes(blob.size)}).`;
+    const left = all.length - files.length;
+    $('backupInfo').textContent = `Backed up ${files.length} files (${W.fmtBytes(blob.size)})${left ? `, leaving out ${left} keys and tokens` : ''}.`;
   } catch (e) { $('backupInfo').textContent = `${e.status || ''} ${e.message}`; }
 };
 $('restoreBackup').onclick = () => $('restoreInput').click();
@@ -491,12 +497,16 @@ $('restoreInput').onchange = async (e) => {
   if (!f) return;
   if (!confirm('Restore this backup? Files in it overwrite files with the same path. Other files are left alone.')) return;
   try {
-    const entries = await W.unzip(f);
+    let entries = await W.unzip(f);
+    const list = entries.find((x) => x.name === SECRETS_LIST);
+    const secrets = new Set(list ? JSON.parse(await list.blob.text()) : []);
+    entries = entries.filter((x) => x !== list);
     let n = 0;
     W.sudo(true);
     try {
       for (const x of entries) {
-        await fs.write('/' + x.name.replace(/^\/+/, ''), x.blob, { parents: true });
+        const path = '/' + x.name.replace(/^\/+/, '');
+        await fs.write(path, x.blob, { parents: true, secret: secrets.has(path) });
         if (++n % 10 === 0) $('backupInfo').textContent = `Restored ${n}/${entries.length}…`;
       }
     } finally { W.sudo(false); }

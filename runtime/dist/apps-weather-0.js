@@ -784,9 +784,11 @@ var fs = {
   async readJson(p) {
     return JSON.parse(await fs.read(p));
   },
-  async write(p, data2, { parents = false } = {}) {
+  /** { secret: true } for a key or token: encrypted at rest, never served to an installed app, left out of backups. */
+  async write(p, data2, { parents = false, secret = false } = {}) {
     const headers = {};
     if (parents) headers["X-WOrS-Parents"] = "1";
+    if (secret) headers["X-WOrS-Secret"] = "1";
     if (typeof data2 === "string") headers["Content-Type"] = "text/plain; charset=utf-8";
     return must(req("PUT", "fs" + enc(norm(p)), { body: data2 instanceof Blob || typeof data2 === "string" || data2 instanceof ArrayBuffer || ArrayBuffer.isView(data2) ? data2 : JSON.stringify(data2, null, 2), headers }));
   },
@@ -1074,7 +1076,7 @@ async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = fals
       if (e.type === "dir") {
         if (includeDirs) out.push({ path: p, type: "dir", size: 0 });
         if (depth < maxDepth) await go(p, depth + 1);
-      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime });
+      } else out.push({ path: p, type: "file", size: e.size, mtime: e.mtime, ...e.secret ? { secret: true } : {} });
     }
   }
   await go(norm(dir), 0);

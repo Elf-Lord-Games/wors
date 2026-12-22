@@ -1,4 +1,5 @@
 import { createVM } from './bridge.js';
+import { seal, unseal } from './sealed.js';
 
 // Event listeners must be installed synchronously, before QuickJS finishes
 // compiling. A suspended worker starts a new VM before serving its first call.
@@ -10,6 +11,8 @@ for (const name of ['registration', 'clients', 'location', 'navigator', 'indexed
 bindings.fetch = self.fetch.bind(self);
 bindings.addEventListener = (type, listener) => { if (type === 'fetch') dispatch = listener; };
 bindings.__random = n => crypto.getRandomValues(new Uint8Array(n));
+bindings.__seal = seal;
+bindings.__unseal = unseal;
 bindings.console = Object.fromEntries(['log', 'info', 'warn', 'error', 'debug'].map(level => [level,
   (...args) => console[level](...args.map(value => value?.stack || value))]));
 const ready = (async () => {
