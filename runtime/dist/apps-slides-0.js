@@ -3134,6 +3134,7 @@ stage.addEventListener("keydown", (e) => {
     e.preventDefault();
     return startEditing(el.id);
   }
+  if (el && el.type === "text" && e.key.length === 1 && !ctrl && !e.altKey) return startEditing(el.id);
   if (el && e.key.startsWith("Arrow")) {
     e.preventDefault();
     const d = e.shiftKey ? 10 : 1;

@@ -151,6 +151,9 @@ stage.addEventListener('keydown', (e) => {
   if (ctrl && e.key.toLowerCase() === 'd' && el) { e.preventDefault(); return change(() => { const copy = { ...el, id: newId(), x: el.x + 20, y: el.y + 20 }; slide().els.push(copy); selected = copy.id; }); }
   if (el && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); return deleteElement(); }
   if (el && (e.key === 'Enter' || e.key === 'F2') && el.type === 'text') { e.preventDefault(); return startEditing(el.id); }
+  // Typing on a selected text box replaces its text, as in every presentation program. No preventDefault:
+  // the key lands in the box, which startEditing has focused with all of its text selected.
+  if (el && el.type === 'text' && e.key.length === 1 && !ctrl && !e.altKey) return startEditing(el.id);
   if (el && e.key.startsWith('Arrow')) {
     e.preventDefault();
     const d = e.shiftKey ? 10 : 1;
