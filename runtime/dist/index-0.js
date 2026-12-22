@@ -3014,8 +3014,8 @@ function taskbarMenu(x, y) {
     { label: "Show desktop", icon: "\u{1F5A5}\uFE0F", action: () => {
       for (const pid2 of wins.keys()) minimize(pid2);
     } },
-    { label: "Close all windows", icon: "\u2716\uFE0F", action: () => {
-      for (const pid2 of [...wins.keys()]) closeWin(pid2);
+    { label: "Close all windows", icon: "\u2716\uFE0F", action: async () => {
+      for (const pid2 of [...wins.keys()]) await closeWin(pid2);
     } }
   ]);
 }
@@ -3134,7 +3134,7 @@ function toggleMenu() {
   });
   const footer = h("div", { class: "wors-menu-footer" }, account, h("span", { class: "wors-grow" }), settingsBtn, power);
   const renderApps = () => results.replaceChildren(...apps.map((a) => item(a.name, appGlyph(a.name, a.icon || "\u{1F5D4}"), () => launchApp(a))));
-  const doSearch = debounce(async () => {
+  const runSearch = async () => {
     const raw = search2.value.trim();
     const q = raw.toLowerCase();
     if (!q) return renderApps();
@@ -3157,13 +3157,15 @@ function toggleMenu() {
     if (search2.value.trim() !== raw) return;
     hits[0].classList.add("wors-menu-first");
     results.replaceChildren(...hits);
-  }, 120);
+  };
+  const doSearch = debounce(runSearch, 120);
   search2.addEventListener("input", doSearch);
-  search2.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      const first = results.querySelector(".wors-menu-item");
-      if (first) first.click();
-    }
+  search2.addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    await runSearch();
+    const first = results.querySelector(".wors-menu-item");
+    if (first && !menuEl.hidden) first.click();
   });
   menuEl.replaceChildren(
     h("div", { class: "wors-menu-header" }, h("span", { class: "wors-menu-title" }, "Start"), h("span", { class: "wors-menu-version" }, `WOrS ${VERSION}${HOST ? ` \xB7 ${hostLabel()}` : ""}`)),
@@ -3905,8 +3907,8 @@ function renderRecents() {
   const list = h("div", { class: "wors-recents-list", role: "list" });
   for (const w of order) list.append(recentCard(w, w.proc.pid === current));
   const clear = h("button", { class: "wors-recents-clear", type: "button" }, "Close all");
-  clear.addEventListener("click", () => {
-    for (const pid2 of [...wins.keys()]) closeWin(pid2);
+  clear.addEventListener("click", async () => {
+    for (const pid2 of [...wins.keys()]) await closeWin(pid2);
     phoneHome();
   });
   recentsEl.replaceChildren(
@@ -4251,10 +4253,12 @@ function focusWin(pid2) {
 function minimize(pid2) {
   const w = wins.get(pid2);
   if (!w) return;
+  const wasFront = w.el.classList.contains("wors-focused");
   w.minimized = true;
   w.el.classList.add("wors-minimized");
   w.el.classList.remove("wors-focused");
   w.task.classList.remove("wors-task-active");
+  if (wasFront && !phone) focusTop();
 }
 function restore(pid2) {
   const w = wins.get(pid2);
@@ -4269,8 +4273,27 @@ function toggleMax(pid2) {
   w.el.classList.toggle("wors-maximized");
   saveSession();
 }
-function closeWin(pid2) {
-  proc.kill(pid2).catch(() => removeWindow(pid2));
+async function closeWin(pid2) {
+  const w = wins.get(pid2);
+  const title = w && (w.proc.title || "");
+  if (title.endsWith(" \u2022")) {
+    focusWin(pid2);
+    const ok = await sdk_default.confirm(
+      `${title.slice(0, -2)} has unsaved changes. Close it anyway, and lose them?`,
+      { title: "Unsaved changes", ok: "Close without saving", danger: true }
+    );
+    if (!ok || !wins.has(pid2)) return;
+  }
+  return proc.kill(pid2).catch(() => removeWindow(pid2));
+}
+function focusTop() {
+  const next = zOrder().find((x) => !x.minimized);
+  if (!next) return;
+  focusWin(next.proc.pid);
+  try {
+    next.frame.focus();
+  } catch {
+  }
 }
 function removeWindow(pid2) {
   const w = wins.get(pid2);
@@ -4281,6 +4304,7 @@ function removeWindow(pid2) {
   w.procEl.remove();
   wins.delete(pid2);
   setTimeout(() => w.el.remove(), 160);
+  if (wasFront && !phone) focusTop();
   phoneStack = phoneStack.filter((x) => x !== pid2);
   if (phone) {
     if (wasFront) phoneBackTo();

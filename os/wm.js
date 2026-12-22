@@ -866,7 +866,7 @@ function taskbarMenu(x, y) {
     { label: 'Keyboard shortcuts', icon: '⌨️', hint: 'Alt+/', action: showShortcuts },
     '-',
     { label: 'Show desktop', icon: '🖥️', action: () => { for (const pid of wins.keys()) minimize(pid); } },
-    { label: 'Close all windows', icon: '✖️', action: () => { for (const pid of [...wins.keys()]) closeWin(pid); } },
+    { label: 'Close all windows', icon: '✖️', action: async () => { for (const pid of [...wins.keys()]) await closeWin(pid); } },
   ]);
 }
 
@@ -960,7 +960,7 @@ function toggleMenu() {
   const footer = h('div', { class: 'wors-menu-footer' }, account, h('span', { class: 'wors-grow' }), settingsBtn, power);
 
   const renderApps = () => results.replaceChildren(...apps.map((a) => item(a.name, appGlyph(a.name, a.icon || '🗔'), () => launchApp(a))));
-  const doSearch = debounce(async () => {
+  const runSearch = async () => {
     const raw = search.value.trim();
     const q = raw.toLowerCase();
     if (!q) return renderApps();
@@ -983,10 +983,16 @@ function toggleMenu() {
     if (search.value.trim() !== raw) return;
     hits[0].classList.add('wors-menu-first');
     results.replaceChildren(...hits);
-  }, 120);
+  };
+  const doSearch = debounce(runSearch, 120);
   search.addEventListener('input', doSearch);
-  search.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { const first = results.querySelector('.wors-menu-item'); if (first) first.click(); }
+  search.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter') return;
+    // Search for what is typed now, not what was typed 120 ms ago: a quick "writer" + Enter opens Writer, not Files.
+    e.preventDefault();
+    await runSearch();
+    const first = results.querySelector('.wors-menu-item');
+    if (first && !menuEl.hidden) first.click();
   });
   menuEl.replaceChildren(
     h('div', { class: 'wors-menu-header' }, h('span', { class: 'wors-menu-title' }, 'Start'), h('span', { class: 'wors-menu-version' }, `WOrS ${VERSION}${HOST ? ` · ${hostLabel()}` : ''}`)),
@@ -1565,7 +1571,7 @@ function renderRecents() {
   const list = h('div', { class: 'wors-recents-list', role: 'list' });
   for (const w of order) list.append(recentCard(w, w.proc.pid === current));
   const clear = h('button', { class: 'wors-recents-clear', type: 'button' }, 'Close all');
-  clear.addEventListener('click', () => { for (const pid of [...wins.keys()]) closeWin(pid); phoneHome(); });
+  clear.addEventListener('click', async () => { for (const pid of [...wins.keys()]) await closeWin(pid); phoneHome(); });
   recentsEl.replaceChildren(
     h('div', { class: 'wors-recents-head' },
       h('div', { class: 'wors-recents-heading' }, 'Recent apps'),
@@ -1828,7 +1834,13 @@ function focusWin(pid) {
   w.el.style.zIndex = ++zTop;
   if (phone) { if (w.minimized) restore(pid); phoneState(); }
 }
-function minimize(pid) { const w = wins.get(pid); if (!w) return; w.minimized = true; w.el.classList.add('wors-minimized'); w.el.classList.remove('wors-focused'); w.task.classList.remove('wors-task-active'); }
+function minimize(pid) {
+  const w = wins.get(pid);
+  if (!w) return;
+  const wasFront = w.el.classList.contains('wors-focused');
+  w.minimized = true; w.el.classList.add('wors-minimized'); w.el.classList.remove('wors-focused'); w.task.classList.remove('wors-task-active');
+  if (wasFront && !phone) focusTop();
+}
 function restore(pid) { const w = wins.get(pid); if (!w) return; w.minimized = false; w.el.classList.remove('wors-minimized'); }
 function toggleMax(pid) {
   const w = wins.get(pid);
@@ -1837,7 +1849,30 @@ function toggleMax(pid) {
   w.el.classList.toggle('wors-maximized');
   saveSession();
 }
-function closeWin(pid) { proc.kill(pid).catch(() => removeWindow(pid)); }
+/**
+ * Close a window with SIGTERM. Apps mark unsaved work by ending their title
+ * with " •" (Writer, Sheets, Slides, Notepad), and closing one of those asks
+ * first. `kill` and Task Manager don't ask: a signal is a signal.
+ */
+async function closeWin(pid) {
+  const w = wins.get(pid);
+  const title = w && (w.proc.title || '');
+  if (title.endsWith(' •')) {
+    focusWin(pid);
+    const ok = await W.confirm(`${title.slice(0, -2)} has unsaved changes. Close it anyway, and lose them?`,
+      { title: 'Unsaved changes', ok: 'Close without saving', danger: true });
+    if (!ok || !wins.has(pid)) return;
+  }
+  return proc.kill(pid).catch(() => removeWindow(pid));
+}
+
+/** The window under the one that closed or minimized gets the focus, as on every desktop. */
+function focusTop() {
+  const next = zOrder().find((x) => !x.minimized);
+  if (!next) return;
+  focusWin(next.proc.pid);
+  try { next.frame.focus(); } catch { /* */ }
+}
 
 function removeWindow(pid) {
   const w = wins.get(pid);
@@ -1848,6 +1883,7 @@ function removeWindow(pid) {
   w.procEl.remove();
   wins.delete(pid);
   setTimeout(() => w.el.remove(), 160);
+  if (wasFront && !phone) focusTop();
   phoneStack = phoneStack.filter((x) => x !== pid);
   if (phone) {
     if (wasFront) phoneBackTo();

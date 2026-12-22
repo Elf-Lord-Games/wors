@@ -25,7 +25,14 @@
     let path = W.args.path ? norm(W.args.path) : '';
     let saved = '';
     W.onTrace((r) => { $('status').textContent = `${r.method} ${r.path} -> ${r.status} ${r.statusText} (${r.ms.toFixed(1)} ms)`; });
-    const dirty = () => document.body.classList.toggle('dirty', $('text').value !== saved);
+    let wasDirty = false;
+    // Unsaved work puts " •" in the title, like the office apps, and the window manager asks before closing it.
+    const dirty = () => {
+      const d = $('text').value !== saved;
+      document.body.classList.toggle('dirty', d);
+      if (d !== wasDirty) { wasDirty = d; W.setTitle(`Notepad: ${(path || $('path').value || 'untitled.txt').split('/').pop()}${d ? ' •' : ''}`).catch(() => {}); }
+    };
+    const okToDiscard = () => !document.body.classList.contains('dirty') || confirm('Discard your unsaved changes?');
 
     async function load(p) {
       p = norm(p);
@@ -50,8 +57,8 @@
       }
     }
     $('save').onclick = save;
-    $('open').onclick = () => load($('path').value);
-    $('path').addEventListener('keydown', (e) => { if (e.key === 'Enter') load($('path').value); });
+    $('open').onclick = () => { if (okToDiscard()) load($('path').value); };
+    $('path').addEventListener('keydown', (e) => { if (e.key === 'Enter' && okToDiscard()) load($('path').value); });
     $('text').addEventListener('input', dirty);
     $('text').addEventListener('keydown', (e) => {
       if (e.key === 's' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
