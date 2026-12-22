@@ -5,8 +5,8 @@
 // after three duplicate ACKs, zero-window probes, and orderly close.
 //
 // Deliberate limits: out-of-order segments are dropped and re-requested, not
-// buffered; no window scaling, SACK or timestamps; the receive window is a
-// fixed 64 KB because data goes to the application as it arrives.
+// buffered; no window scaling, SACK or timestamps. The receive window is
+// 64 KB less what's held for an application that has called pause().
 
 import { u16, u32, put16, put32, checksum, pseudoSum, formatIp, parseIp, netError } from './wire.js';
 
@@ -83,6 +83,22 @@ export function createTcp(stack) {
 
   const keyOf = (remoteIp, remotePort, localPort) => `${remoteIp}:${remotePort}:${localPort}`;
 
+  const windowOf = (c) => Math.max(0, RECEIVE_WINDOW - (c.heldBytes || 0));
+
+  /** Hand held data to an application that has resumed, then the close if it came meanwhile. */
+  function release(c) {
+    while (c.held.length && !c.paused && !c.closed) {
+      const chunk = c.held.shift();
+      c.heldBytes -= chunk.length;
+      if (c.onData) c.onData(chunk);
+    }
+    if (c.held.length || c.paused || c.closed) return;
+    if (c.heldFin) {
+      c.heldFin = false;
+      if (c.onData) c.onData(null);
+    }
+  }
+
   function segment(c, flags, seq, payload = null, mss = false) {
     const options = mss ? 4 : 0;
     const length = payload ? payload.length : 0;
@@ -93,7 +109,7 @@ export function createTcp(stack) {
     put32(s, 8, flags & ACK ? c.rcvNxt : 0);
     s[12] = ((HEADER + options) / 4) << 4;
     s[13] = flags;
-    put16(s, 14, RECEIVE_WINDOW);
+    put16(s, 14, windowOf(c));
     if (mss) {
       s[20] = 2;
       s[21] = 4;
@@ -148,6 +164,10 @@ export function createTcp(stack) {
       this.timing = null; // [seq, sentAt] of the segment being timed
       this.ackPending = false;
       this.onData = null;
+      this.paused = false;
+      this.held = []; // in-order data received while paused
+      this.heldBytes = 0;
+      this.heldFin = false;
       this.onEstablished = null;
       this.onFailed = null;
       this.closed = false; // gone: reset, timed out, or fully closed
@@ -164,6 +184,20 @@ export function createTcp(stack) {
       this.queue.push(bytes.slice());
       pump(this);
       return true;
+    }
+
+    /** Stop delivering data. What arrives is held, and the window we advertise shrinks to match. */
+    pause() {
+      this.paused = true;
+    }
+
+    /** Deliver what was held, and tell the peer the window is open again. */
+    resume() {
+      if (!this.paused) return;
+      const wasShut = windowOf(this) < OUR_MSS;
+      this.paused = false;
+      release(this);
+      if (wasShut && !this.closed) segment(this, ACK, this.sndNxt);
     }
 
     close() {
@@ -405,8 +439,9 @@ export function createTcp(stack) {
 
     // Is the segment inside our receive window? (RFC 9293, 3.10.7.4)
     const offset = seqDiff(seq, c.rcvNxt);
-    const acceptable = payload.length === 0 ? offset >= 0 && offset < RECEIVE_WINDOW || offset === 0
-      : offset < RECEIVE_WINDOW && offset + payload.length > 0;
+    const wnd = windowOf(c);
+    const acceptable = payload.length === 0 ? offset >= 0 && offset < wnd || offset === 0
+      : offset < wnd && offset + payload.length > 0;
     if (!acceptable) {
       if (!(flags & RST)) segment(c, ACK, c.sndNxt);
       return;
@@ -503,10 +538,14 @@ export function createTcp(stack) {
         segment(c, ACK, c.sndNxt); // a duplicate ACK asks for the gap
         gotFin = false;
       } else {
-        const fresh = payload.subarray(-offset);
+        const fresh = payload.subarray(-offset, -offset + wnd);
+        if (fresh.length < payload.length + offset) gotFin = false; // past the window: the peer sends the rest again
         c.rcvNxt = seqAdd(c.rcvNxt, fresh.length);
         scheduleAck(c);
-        if (fresh.length && c.onData) c.onData(fresh.slice());
+        if (fresh.length && c.paused) {
+          c.held.push(fresh.slice());
+          c.heldBytes += fresh.length;
+        } else if (fresh.length && c.onData) c.onData(fresh.slice());
         if (c.closed) return;
       }
     } else if (gotFin && offset !== 0) {
@@ -521,7 +560,8 @@ export function createTcp(stack) {
       else if (c.state === 'FIN_WAIT_1') c.state = c.finAcked ? 'TIME_WAIT' : 'CLOSING';
       else timeWait(c);
       if (c.state === 'TIME_WAIT' && !c.timeWaitTimer) timeWait(c);
-      if (c.onData) c.onData(null);
+      if (c.held.length || c.paused) c.heldFin = true;
+      else if (c.onData) c.onData(null);
       return;
     }
     if (gotFin && c.state === 'TIME_WAIT') segment(c, ACK, c.sndNxt);
