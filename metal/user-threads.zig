@@ -1,5 +1,5 @@
 pub const saved_words = 20;
-const max_threads = 16;
+const max_threads = 64;
 
 pub const Wait = struct {
     address: ?usize, // Null waits for a descriptor change.

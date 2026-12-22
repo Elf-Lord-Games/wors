@@ -111,6 +111,28 @@ static int verify_mappings(void) {
         sysconf(_SC_AVPHYS_PAGES) != available ? 7 : 0;
 }
 
+static int verify_demand_mappings(void) {
+    const size_t page = 4096;
+    const size_t length = 1536ul * 1024 * 1024;
+    const size_t initial = wors_resident_memory();
+    volatile char *area = mmap(NULL, length, PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (area == MAP_FAILED || wors_resident_memory() != initial)
+        return 1;
+    if (area[0] || area[length - 1] || wors_resident_memory() != initial + 2 * page)
+        return 2;
+    area[0] = 42;
+    area[length - 1] = 55;
+    if (madvise((void *)area, page, MADV_DONTNEED) || wors_resident_memory() != initial + page
+        || area[0] || area[length - 1] != 55)
+        return 3;
+    if (mprotect((void *)area, page, PROT_READ) || area[0]
+        || munmap((void *)area, length) || wors_resident_memory() != initial)
+        return 4;
+    puts("WORS_DEMAND_MAPPING_VERIFIED");
+    return 0;
+}
+
 struct thread_test {
     pthread_mutex_t mutex;
     pthread_cond_t condition;
@@ -171,6 +193,56 @@ static int verify_threads(void) {
     pthread_condattr_destroy(&attr);
     pthread_cond_destroy(&test.condition);
     return pthread_mutex_destroy(&test.mutex) ? 6 : 0;
+}
+
+static void *wait_for_release(void *argument) {
+    struct thread_test *test = argument;
+    pthread_mutex_lock(&test->mutex);
+    while (!test->complete)
+        pthread_cond_wait(&test->condition, &test->mutex);
+    pthread_mutex_unlock(&test->mutex);
+    return NULL;
+}
+
+static int verify_process_capacity(void) {
+    const size_t allocation_size = 16ul * 1024 * 1024;
+    volatile char *allocation = malloc(allocation_size);
+    if (!allocation)
+        return 6;
+    allocation[0] = 17;
+    allocation[allocation_size - 1] = 29;
+    if (allocation[0] != 17 || allocation[allocation_size - 1] != 29)
+        return 7;
+    free((void *)allocation);
+    int descriptors[64];
+    for (size_t i = 0; i < sizeof(descriptors) / sizeof(descriptors[0]); ++i) {
+        descriptors[i] = dup(STDOUT_FILENO);
+        if (descriptors[i] < 0)
+            return 1;
+    }
+    for (size_t i = 0; i < sizeof(descriptors) / sizeof(descriptors[0]); ++i)
+        if (close(descriptors[i]))
+            return 2;
+    struct thread_test test = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) || pthread_attr_setstacksize(&attr, 128 * 1024))
+        return 3;
+    pthread_t threads[40];
+    for (size_t i = 0; i < sizeof(threads) / sizeof(threads[0]); ++i)
+        if (pthread_create(&threads[i], &attr, wait_for_release, &test))
+            return 4;
+    pthread_mutex_lock(&test.mutex);
+    test.complete = 1;
+    pthread_cond_broadcast(&test.condition);
+    pthread_mutex_unlock(&test.mutex);
+    for (size_t i = 0; i < sizeof(threads) / sizeof(threads[0]); ++i)
+        if (pthread_join(threads[i], NULL))
+            return 5;
+    pthread_attr_destroy(&attr);
+    pthread_cond_destroy(&test.condition);
+    pthread_mutex_destroy(&test.mutex);
+    puts("WORS_PROCESS_CAPACITY_VERIFIED");
+    return 0;
 }
 
 static void *write_pipe(void *argument) {
@@ -297,9 +369,15 @@ int main(void) {
     int mapping_result = verify_mappings();
     if (mapping_result)
         return 20 + mapping_result;
+    int demand_result = verify_demand_mappings();
+    if (demand_result)
+        return 70 + demand_result;
     int thread_result = verify_threads();
     if (thread_result)
         return 30 + thread_result;
+    int capacity_result = verify_process_capacity();
+    if (capacity_result)
+        return 80 + capacity_result;
     int pipe_result = verify_pipe();
     if (pipe_result)
         return 40 + pipe_result;

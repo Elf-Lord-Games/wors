@@ -17,7 +17,7 @@ const ipc = @import("user-ipc.zig");
 
 const com1 = 0x3f8;
 var memory_map: [128 * 1024]u8 align(8) = undefined;
-var kernel_stack: [256 * 1024]u8 align(16) = undefined;
+var kernel_stack: [1024 * 1024]u8 align(16) = undefined;
 var kernel_framebuffer: Framebuffer = undefined;
 var kernel_memory_map: uefi.tables.MemoryMapSlice = undefined;
 var frames: memory.Frames = .{};

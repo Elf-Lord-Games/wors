@@ -31,6 +31,8 @@ const heap_base = code_address + heap_index * page_size;
 const map_index = std.mem.alignForward(usize, heap_index + user_heap.page_count + 1, entries_per_table);
 const map_base = code_address + map_index * page_size;
 const table_count = (map_index + user_map.page_count) / entries_per_table;
+const directory_count = (table_count + entries_per_table - 1) / entries_per_table;
+const table_offset = 1 + directory_count;
 const demo = @embedFile(".cache/user-demo.elf");
 const max_disk_program_size = 256 * 1024 * 1024;
 const max_spawn_arguments = 16;
@@ -65,12 +67,12 @@ const DirectoryHandle = struct {
     nonblocking: bool = false,
 };
 const Descriptor = union(enum) { input, output, entropy, file: usize, directory: *DirectoryHandle, pipe_read: usize, pipe_write: usize, socket: user_socket.Endpoint, shared: usize };
-const descriptor_count = 32;
+const descriptor_count = 128;
 const Descriptors = [descriptor_count]?Descriptor;
 const DescriptorFlags = [descriptor_count]bool;
 const Files = [descriptor_count]?File;
 const Pipes = [8]Pipe;
-const initial_descriptors: Descriptors = .{ .input, .output, .output } ++ @as([29]?Descriptor, @splat(null));
+const initial_descriptors: Descriptors = .{ .input, .output, .output } ++ @as([descriptor_count - 3]?Descriptor, @splat(null));
 var active_descriptors: ?*Descriptors = null;
 var active_descriptor_flags: ?*DescriptorFlags = null;
 var active_files: ?*Files = null;
@@ -159,8 +161,12 @@ fn userChunk(address: usize, length: usize, writable: bool) ?[]u8 {
     if (address < code_address or address >= user_address_end or length > user_address_end - address) return null;
     const pages = active_pages orelse return null;
     const offset = address - code_address;
-    const mapping = pages[offset / page_size];
+    var mapping = pages[offset / page_size];
     const required = if (writable) user_writable else user_readonly;
+    if (mapping & required != required and active_mappings.fault(address, writable, false)) {
+        flushActive();
+        mapping = pages[offset / page_size];
+    }
     if (mapping & required != required) return null;
     const physical: [*]u8 = @ptrFromInt(mapping & 0x000f_ffff_ffff_f000);
     const within_page = offset % page_size;
@@ -1089,7 +1095,8 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
             };
         },
         20 => {
-            const base = active_mappings.map(address, length, destination) catch |err| return mappingError(err);
+            if (capacity > 1) return -22;
+            const base = active_mappings.map(address, length, destination, capacity != 0) catch |err| return mappingError(err);
             flushActive();
             return @intCast(base);
         },
@@ -1121,6 +1128,7 @@ export fn wors_user_syscall(number: usize, address: usize, length: usize, destin
         33 => return fdControl(address, length, destination),
         34 => {
             active_mappings.advise(address, length, destination != 0) catch |err| return mappingError(err);
+            flushActive();
             return 0;
         },
         35 => {
@@ -1265,10 +1273,45 @@ fn userSyscall() callconv(.naked) void {
         : .{ .memory = true });
 }
 
+export fn wors_user_demand_fault(address: usize, error_code: usize) bool {
+    if (error_code & 5 != 4) return false; // Only non-present faults from ring 3.
+    if (!active_mappings.fault(address, error_code & 2 != 0, error_code & 16 != 0)) return false;
+    flushActive();
+    return true;
+}
+
 fn userPageFault() callconv(.naked) void {
     asm volatile (
         \\cmpq %[user_cs], 16(%%rsp)
         \\jne 2f
+        \\pushq %%rax
+        \\pushq %%rcx
+        \\pushq %%rdx
+        \\pushq %%r8
+        \\pushq %%r9
+        \\pushq %%r10
+        \\pushq %%r11
+        \\subq $552, %%rsp
+        \\fxsave64 32(%%rsp)
+        \\fxrstor64 wors_initial_user_fpu(%%rip)
+        \\cld
+        \\mov %%cr2, %%rcx
+        \\movq 608(%%rsp), %%rdx
+        \\call wors_user_demand_fault
+        \\fxrstor64 32(%%rsp)
+        \\test %%al, %%al
+        \\leaq 552(%%rsp), %%rsp
+        \\popq %%r11
+        \\popq %%r10
+        \\popq %%r9
+        \\popq %%r8
+        \\popq %%rdx
+        \\popq %%rcx
+        \\popq %%rax
+        \\jz 3f
+        \\addq $8, %%rsp
+        \\iretq
+        \\3:
         \\mov %%cr2, %%rcx
         \\cmp %%rdx, %%rcx
         \\jne 1f
@@ -1401,13 +1444,13 @@ const AddressSpace = struct {
 
     fn init(frames: *memory.Frames) !AddressSpace {
         const allocator = frames.allocator();
-        const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (2 + table_count + stack_pages) * page_size);
+        const pages = try allocator.alignedAlloc(u8, .fromByteUnits(page_size), (table_offset + table_count + stack_pages) * page_size);
         @memset(pages, 0);
-        const tables: *[2 + table_count][entries_per_table]u64 = @ptrCast(pages.ptr);
-        const mappings: *[table_count * entries_per_table]u64 = @ptrCast(&tables[2]);
-        const stack = pages[(2 + table_count) * page_size ..];
-        tables[0][0] = @intFromPtr(&tables[1]) | user_writable;
-        for (0..table_count) |index| tables[1][index] = @intFromPtr(&tables[2 + index]) | user_writable;
+        const tables: *[table_offset + table_count][entries_per_table]u64 = @ptrCast(pages.ptr);
+        const mappings: *[table_count * entries_per_table]u64 = @ptrCast(&tables[table_offset]);
+        const stack = pages[(table_offset + table_count) * page_size ..];
+        for (0..directory_count) |index| tables[0][index] = @intFromPtr(&tables[1 + index]) | user_writable;
+        for (0..table_count) |index| tables[1 + index / entries_per_table][index % entries_per_table] = @intFromPtr(&tables[table_offset + index]) | user_writable;
         for (mappings[stack_index..][0..stack_pages], 0..) |*entry, index| {
             entry.* = @intFromPtr(stack.ptr + index * page_size) | user_writable | cpu.no_execute;
         }
@@ -1438,7 +1481,7 @@ const AddressSpace = struct {
     }
 
     fn initialStack(self: *AddressSpace, arguments: []const []const u8) usize {
-        const stack = self.pages[(2 + table_count) * page_size ..];
+        const stack = self.pages[(table_offset + table_count) * page_size ..];
         var offset = stack.len;
         var pointers: [max_spawn_arguments]usize = undefined;
         for (arguments, 0..) |argument, index| {

@@ -85,11 +85,15 @@ Receive returns zero after its peer exits and queued messages are drained.
 Each startup program has its own descriptor table. Calls 13–19 open and read
 regular files on the EFI disk, seek, fetch basic metadata, close descriptors,
 and write to the console. Relative paths are resolved from the disk root.
+The FAT boot volume holds read-only system assets and executables. The
+JavaScript host owns user files, browser storage, network connections and DNS.
 Call 12 sets the thread-local storage pointer. Calls 20–22 manage private
-anonymous mappings in a separate 64 MiB address range. Pages reserved with
-no access receive physical memory when they first become accessible.
+anonymous mappings in a separate 2 GiB address range. Reservations with
+MAP_NORESERVE receive physical pages on first access and release them on
+discard advice. The mlibc allocator also uses this address range. Each process
+supports 128 file descriptors.
 Calls 23–27 create and exit a thread, return its ID, and wait or wake on a
-shared 32-bit value. Each process can schedule up to 16 threads that share
+shared 32-bit value. Each process can schedule up to 64 threads that share
 its address space and descriptors. Each thread has its own register state,
 stack, and thread-local storage. Call 28 returns UTC milliseconds.
 Calls 29–31 create process-local pipes, poll descriptors, and duplicate

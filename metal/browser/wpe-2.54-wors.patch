@@ -663,3 +663,60 @@ diff --git a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp b/Source/WebKit/
  #if ENABLE(LLVM_PROFILE_GENERATION) && USE(GLIB)
      // __llvm_profile_dump() is not async-signal-safe but losing profile
      // data from auxiliary processes would make PGO collection impractical.
+diff --git a/Source/WTF/wtf/Assertions.cpp b/Source/WTF/wtf/Assertions.cpp
+--- a/Source/WTF/wtf/Assertions.cpp
++++ b/Source/WTF/wtf/Assertions.cpp
+@@ -752,6 +752,23 @@
+     __builtin_unreachable();
+ }
+
++#elif OS(WORS)
++
++// Preserve the source location when a native guest crashes without a core dump.
++static NO_RETURN_DUE_TO_CRASH void crashWithSourceLocation(int line, const char* file, const char* function)
++{
++    WTFReportAssertionFailure(file, line, function, nullptr);
++    CRASH();
++}
++
++void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { crashWithSourceLocation(line, file, function); }
++void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { crashWithSourceLocation(line, file, function); }
++void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { crashWithSourceLocation(line, file, function); }
++void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { crashWithSourceLocation(line, file, function); }
++void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister, UCPURegister, UCPURegister) { crashWithSourceLocation(line, file, function); }
++void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister, UCPURegister) { crashWithSourceLocation(line, file, function); }
++void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister) { crashWithSourceLocation(line, file, function); }
++
+ #else
+
+ void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH(); }
+diff --git a/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp b/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
+--- a/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
++++ b/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
+@@ -90,7 +90,7 @@
+         else
+             flags |= MAP_EXECUTABLE_FOR_JIT;
+     }
+-#elif OS(LINUX) || OS(HAIKU)
++#elif OS(LINUX) || OS(HAIKU) || OS(WORS)
+     UNUSED_PARAM(jitCageEnabled);
+     if (uncommitted)
+         flags |= MAP_NORESERVE;
+@@ -134,7 +134,7 @@
+
+ void* OSAllocator::tryReserveUncommitted(size_t bytes, Usage usage, void* address, bool writable, bool executable, bool jitCageEnabled, unsigned numGuardPagesToAddOnEachEnd)
+ {
+-#if OS(LINUX) || OS(HAIKU)
++#if OS(LINUX) || OS(HAIKU) || OS(WORS)
+     UNUSED_PARAM(usage);
+     void* result = tryReserveAndCommitImpl(bytes, usage, address, writable, executable, jitCageEnabled, numGuardPagesToAddOnEachEnd, /* uncommitted */ true);
+     if (result)
+@@ -260,7 +260,7 @@
+
+ void OSAllocator::decommit(void* address, size_t bytes)
+ {
+-#if OS(LINUX) || OS(HAIKU)
++#if OS(LINUX) || OS(HAIKU) || OS(WORS)
+     while (madvise(address, bytes, MADV_DONTNEED) == -1 && errno == EAGAIN) { }
+ #elif HAVE(MADV_FREE_REUSE)
+     while (madvise(address, bytes, MADV_FREE_REUSABLE) == -1 && errno == EAGAIN) { }

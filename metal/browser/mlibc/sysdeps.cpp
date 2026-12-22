@@ -210,15 +210,15 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *tid, void *stack) {
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
-    auto result = wors_call(WORS_ALLOCATE, size, 0, 0, 0);
+    auto result = wors_call(WORS_MAP_ANONYMOUS, 0, size, PROT_READ | PROT_WRITE, WORS_MAP_NORESERVE);
     if (result < 0)
         return -result;
     *pointer = reinterpret_cast<void *>(result);
     return 0;
 }
 
-int Sysdeps<AnonFree>::operator()(void *pointer, size_t) {
-    return -wors_call(WORS_RELEASE, reinterpret_cast<uintptr_t>(pointer), 0, 0, 0);
+int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
+    return -wors_call(WORS_UNMAP, reinterpret_cast<uintptr_t>(pointer), size, 0, 0);
 }
 
 int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int flags, struct stat *out) {
@@ -498,10 +498,11 @@ int Sysdeps<Ppoll>::operator()(pollfd *fds, nfds_t count, const timespec *timeou
 }
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int protection, int flags, int fd, off_t offset, void **out) {
     intptr_t result;
-    if (flags == (MAP_PRIVATE | MAP_ANONYMOUS)) {
+    if ((flags & ~MAP_NORESERVE) == (MAP_PRIVATE | MAP_ANONYMOUS)) {
         if (fd != -1 || offset)
             return EINVAL;
-        result = wors_call(WORS_MAP_ANONYMOUS, reinterpret_cast<uintptr_t>(hint), size, protection, 0);
+        result = wors_call(WORS_MAP_ANONYMOUS, reinterpret_cast<uintptr_t>(hint), size, protection,
+                flags & MAP_NORESERVE ? WORS_MAP_NORESERVE : 0);
     } else if (flags == MAP_SHARED) {
         if (fd < 0 || offset < 0)
             return EINVAL;

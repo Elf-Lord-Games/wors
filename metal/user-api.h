@@ -64,6 +64,7 @@ enum wors_call {
 };
 
 enum wors_fd_control { WORS_FD_GET_CLOEXEC, WORS_FD_SET_CLOEXEC, WORS_FD_GET_STATUS, WORS_FD_SET_STATUS };
+enum wors_map_flag { WORS_MAP_NORESERVE = 1 };
 enum wors_fd_flag { WORS_FD_WRITABLE = 1, WORS_FD_NONBLOCK = 2, WORS_FD_CLOEXEC = 4, WORS_FD_READWRITE = 8, WORS_FD_DIRECTORY = 16 };
 enum wors_file_kind { WORS_REGULAR_FILE = 1, WORS_DIRECTORY = 2, WORS_CONSOLE = 3, WORS_FIFO = 4, WORS_ENTROPY_DEVICE = 5, WORS_SOCKET = 6, WORS_SHARED_MEMORY = 7 };
 struct wors_file_info {

@@ -3,11 +3,12 @@ const page_size = @import("memory.zig").page_size;
 const no_execute = @import("cpu.zig").no_execute;
 const SharedPool = @import("user-shared.zig").Pool;
 
-pub const page_count = 16 * 1024;
+pub const page_count = 512 * 1024; // 2 GiB of process-local virtual mappings.
 const address_mask = 0x000f_ffff_ffff_f000;
 const reserved = 1 << 9;
 const pending = 1 << 10;
 const shared = 1 << 11;
+const demand = @as(u64, 1) << 52; // Software bit in x86-64 page-table entries.
 const present_user = 5;
 const writable = 2;
 const read_bit = 1;
@@ -69,7 +70,12 @@ pub const Mappings = struct {
 
     fn apply(self: Mappings, entries: []u64, flags: u64) !void {
         if (flags != reserved) try self.allocateBacking(entries);
-        for (entries) |*entry| entry.* = (entry.* & (address_mask | shared)) | flags;
+        for (entries) |*entry| {
+            const backing = entry.* & address_mask;
+            const lazy = entry.* & demand;
+            const permissions_bits = if (lazy != 0 and backing == 0) flags & ~@as(u64, 1) else flags;
+            entry.* = backing | (entry.* & shared) | lazy | permissions_bits;
+        }
     }
 
     fn available(self: Mappings, count: usize) !usize {
@@ -81,7 +87,7 @@ pub const Mappings = struct {
         return error.OutOfMemory;
     }
 
-    pub fn map(self: Mappings, hint: usize, length: usize, protection: usize) !usize {
+    pub fn map(self: Mappings, hint: usize, length: usize, protection: usize, lazy: bool) !usize {
         const count = try pageCount(length);
         const flags = try permissions(protection);
         const hinted = if (hint == 0) null else self.range(hint, count) catch null;
@@ -90,10 +96,24 @@ pub const Mappings = struct {
         else
             self.base + (try self.available(count)) * page_size;
         const entries = try self.range(address, count);
-        @memset(entries, reserved);
+        @memset(entries, reserved | (if (lazy) demand else @as(u64, 0)));
         errdefer @memset(entries, 0);
         try self.apply(entries, flags);
         return address;
+    }
+
+    pub fn fault(self: Mappings, address: usize, writing: bool, executing: bool) bool {
+        if (address < self.base) return false;
+        const index = (address - self.base) / page_size;
+        if (index >= self.entries.len) return false;
+        const entry = &self.entries[index];
+        if (entry.* & demand == 0 or entry.* & address_mask != 0 or entry.* & 4 == 0) return false;
+        if (writing and entry.* & writable == 0) return false;
+        if (executing and entry.* & no_execute != 0) return false;
+        const page = self.allocator.alignedAlloc(u8, .fromByteUnits(page_size), page_size) catch return false;
+        @memset(page, 0);
+        entry.* |= @intFromPtr(page.ptr) | 1;
+        return true;
     }
 
     pub fn mapShared(self: Mappings, hint: usize, length: usize, protection: usize, object: usize, offset: usize) !usize {
@@ -127,9 +147,14 @@ pub const Mappings = struct {
         const entries = try self.range(address, try pageCount(length));
         if (std.mem.indexOfScalar(u64, entries, 0) != null) return error.OutOfMemory;
         if (!discard) return;
-        for (entries) |entry| {
-            const physical = entry & address_mask;
-            if (physical == 0 or entry & shared != 0) continue;
+        for (entries) |*entry| {
+            const physical = entry.* & address_mask;
+            if (physical == 0 or entry.* & shared != 0) continue;
+            if (entry.* & demand != 0) {
+                self.freeBacking(entry.*);
+                entry.* &= ~(address_mask | @as(u64, 1));
+                continue;
+            }
             const bytes: [*]u8 = @ptrFromInt(physical);
             @memset(bytes[0..page_size], 0);
         }
