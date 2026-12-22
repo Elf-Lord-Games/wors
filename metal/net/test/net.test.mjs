@@ -318,6 +318,31 @@ describe('TCP', () => {
     assert.equal(conn.write(ascii('x')), false);
   });
 
+  it('holds data while paused, shuts the window, and delivers all of it in order on resume', async () => {
+    const world = createWorld();
+    const a = world.add(1, '10.0.2.15');
+    const b = world.add(2, '10.0.2.2');
+    let server = null;
+    b.tcp.listen(80, (c) => { server = c; });
+    let conn = null;
+    a.tcp.connect('10.0.2.2', 80).then((c) => { conn = c; });
+    assert.ok(await world.run(10000, () => conn !== null && server !== null), 'connected');
+    const received = [];
+    let closed = false;
+    conn.onData = (chunk) => (chunk === null ? (closed = true) : received.push(chunk));
+    conn.pause();
+    const data = bytes(200 * 1024);
+    server.write(data);
+    server.close();
+    await world.run(20000);
+    assert.equal(received.length, 0, 'nothing is delivered while paused');
+    assert.ok(conn.heldBytes > 0 && conn.heldBytes <= 0xffff, `at most one window is held (${conn.heldBytes})`);
+    assert.ok(!closed, 'the close waits behind the held data');
+    conn.resume();
+    assert.ok(await world.run(120000, () => closed), 'the rest arrives, then the close');
+    assert.deepEqual(concat(received), data);
+  });
+
   it('never has more unacknowledged data out than the peer allows', async () => {
     // A hand-made peer: it answers the SYN with a 2000-byte window and MSS 500,
     // and never acknowledges data, so the sender must stop at 2000 bytes.
