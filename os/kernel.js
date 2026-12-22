@@ -1359,6 +1359,8 @@ async function appGate(req, url, m, kind, path, app) {
   const method = req.method.toUpperCase();
   const no = (what) => err(403, `EACCES: ${app} can't ${what}`, m);
   if (!/^[a-z0-9-]{1,63}$/.test(app)) return no('be named that');
+  // The desktop passes sudo on only after the person allowed this one request (os/isolation.js).
+  if (hasSudo(req)) return kind === 'fs' && within(path, '/etc/grants') ? no('change its own permissions') : null;
   if (kind === 'fs') {
     const reads = ['GET', 'HEAD', 'OPTIONS', 'PROPFIND', 'COPY'].includes(method);
     if (!(await appMay(m, app, path, !reads))) return no(`${reads ? 'read' : 'change'} '${path}'`);

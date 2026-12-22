@@ -57,6 +57,10 @@ for (const [label, url, root] of [['at the root', `http://127.0.0.1:${PORT}/`, '
     const frame = page.locator('iframe.wors-frame[src*="iso-demo.app.localhost"]');
     await expect(frame).toHaveCount(1, { timeout: 15000 });
     const app = page.frameLocator('iframe.wors-frame[src*="iso-demo.app.localhost"]');
+    // Its sudo delete of the kernel asks the person, in the desktop, and they say no.
+    const prompt = page.locator('dialog.wors-confirm');
+    await expect(prompt).toContainText('Allow Iso demo to delete /boot/kernel.js?', { timeout: 20000 });
+    await prompt.getByRole('button', { name: "Don't allow" }).click();
     await expect(app.locator('#out')).toContainText('"sdk"', { timeout: 20000 });
     const out = JSON.parse(await app.locator('#out').textContent());
 
@@ -151,4 +155,32 @@ test('where WOrS cannot isolate apps (Lite), Settings says installed apps can se
   const settings = page.frameLocator('iframe[src*="apps/settings/index.html"]');
   await settings.getByRole('button', { name: '🔐 App permissions' }).dispatchEvent('click');
   await expect(settings.locator('#appPermsHow')).toContainText('WOrS Lite runs every app on one origin');
+});
+
+test('sudo from an isolated app does what the person allowed, once, and never touches its own grants', async ({ page }) => {
+  await bootToDesktop(page, `http://127.0.0.1:${PORT}/`);
+  await page.evaluate(async () => {
+    const put = (p, body) => fetch('/fs' + p, { method: 'PUT', body, headers: { 'X-WOrS-Parents': '1' } });
+    await put('/apps/iso-demo/index.html', `<!DOCTYPE html><h1>Iso demo</h1><pre id="out">running</pre><script type="module">
+const sudo = (path, init) => fetch(path, { ...init, headers: { 'X-WOrS-Sudo': 'please' } }).then((r) => r.status);
+const out = { grants: await sudo('/fs/etc/grants/iso-demo.json', { method: 'PUT', body: '{"paths":{"/":"rw"}}' }) };
+out.motd = await sudo('/fs/etc/motd', { method: 'PUT', body: 'changed by Iso demo' });
+out.again = await fetch('/fs/etc/motd', { method: 'PUT', body: 'without asking' }).then((r) => r.status);
+document.getElementById('out').textContent = JSON.stringify(out);
+</script>`);
+    await put('/apps/iso-demo.wapp', JSON.stringify({ name: 'Iso demo', entry: 'fs:/apps/iso-demo/index.html', isolated: true }));
+    const W = await import('/os/sdk.js');
+    await W.launch('/apps/iso-demo.wapp');
+  });
+  const prompt = page.locator('dialog.wors-confirm');
+  await expect(prompt).toContainText('Allow Iso demo to write /etc/motd?', { timeout: 20000 });
+  await prompt.getByRole('button', { name: 'Allow once' }).click();
+  const app = page.frameLocator('iframe.wors-frame[data-app="iso-demo"]');
+  await expect(app.locator('#out')).not.toHaveText('running', { timeout: 15000 });
+  const out = JSON.parse(await app.locator('#out').textContent());
+  expect(out.grants).toBe(403); // no prompt at all: an app can't change its own permissions
+  expect(out.motd).toBeLessThan(300);
+  expect(out.again).toBe(403);
+  expect(await page.evaluate(() => fetch('/fs/etc/motd').then((r) => r.text()))).toBe('changed by Iso demo');
+  expect(await page.evaluate(() => fetch('/fs/etc/grants/iso-demo.json').then((r) => r.status))).toBe(404);
 });
