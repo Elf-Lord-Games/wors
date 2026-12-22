@@ -529,6 +529,22 @@ function lookup(key, table, idx, approx, horizontal) {
 export const FUNCTION_NAMES = Object.keys(FUNCS).sort();
 
 /**
+ * Why a cell's formula failed, in words: set by recalc() for each cell that
+ * ends in an error. Kept beside the cell, not in it, so files don't change.
+ */
+export const WHY = new WeakMap();
+const MEANING = {
+  '#DIV/0!': 'It, or a cell it uses, divides by zero.',
+  '#VALUE!': 'A value has the wrong type here or in a cell it uses, such as text where a number belongs.',
+  '#REF!': "It, or a cell it uses, refers to a cell or sheet that isn't there.",
+  '#NAME?': "It, or a cell it uses, has a name or function that Sheets doesn't know.",
+  '#N/A': 'A lookup found no match, here or in a cell it uses.',
+  '#NUM!': "The result isn't a number Sheets can hold, such as one that is infinitely big.",
+  '#CIRC!': 'It depends on its own value, through a circle of formulas.',
+};
+let why = '';
+
+/**
  * Evaluate a parsed formula. `ctx.cell(sheet, c, r)` returns a cell's value
  * (evaluating its formula if it has one); `ctx.sheet` is the formula's own sheet.
  */
@@ -550,7 +566,7 @@ function ev(n, ctx) {
     case 'err': return ERROR_CODES[n.v];
     case 'blank': return null;
     case 'paren': return ev(n.a, ctx);
-    case 'name': throw ERR.NAME;
+    case 'name': why = `There is no name called ${n.v}. Text in a formula goes in "quotes".`; throw ERR.NAME;
     case 'ref': {
       if (n.c < 0 || n.r < 0) throw ERR.REF;
       const sheet = n.sheet ?? ctx.sheet;
@@ -596,7 +612,7 @@ function ev(n, ctx) {
     }
     case 'fn': {
       const f = FUNCS[n.name.replace(/^_XLFN\./, '')];
-      if (!f) throw ERR.NAME;
+      if (!f) { why = `There is no function called ${n.name}.`; throw ERR.NAME; }
       // IF and IFERROR only evaluate the branch they need, so =IF(A1=0,0,1/A1) is fine.
       if (n.name === 'IF') {
         const c = bool1(ev(n.args[0] || { t: 'blank' }, ctx));
@@ -790,6 +806,8 @@ export function recalc(model) {
     if (st === 2) return valueOf(cell);
     if (st === 1) return ERR.CIRC;
     state.set(id, 1);
+    const outer = why;
+    why = '';
     let v;
     try {
       let cached = AST.get(cell);
@@ -801,12 +819,14 @@ export function recalc(model) {
         cell: (n, c, r) => compute(byName.get(String(n).toLowerCase()), addr(c, r)),
       });
     } catch (e) {
+      if (e instanceof SyntaxError) why = `Sheets can't read this formula: ${e.message}.`;
       v = e instanceof SyntaxError ? ERR.NAME : isError(e) ? e : ERR.VALUE;
     }
     // A function we don't know, in a file from elsewhere: keep the value the file came with.
     if (v === ERR.NAME && cell.cached !== undefined) v = cell.cached;
     count++;
-    if (isError(v)) { cell.e = v.code; cell.v = null; } else { delete cell.e; cell.v = v; }
+    if (isError(v)) { cell.e = v.code; cell.v = null; WHY.set(cell, (v === ERR.NAME && why) || MEANING[v.code] || ''); } else { delete cell.e; cell.v = v; WHY.delete(cell); }
+    why = outer;
     state.set(id, 2);
     return v;
   }

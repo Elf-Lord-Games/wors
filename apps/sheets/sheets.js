@@ -6,7 +6,7 @@
  * because every DOM call from QuickJS crosses the bridge to the browser.
  */
 import { W, fs, norm, $, esc, extOf, baseName, dirName, stem, lib, readBase64, writeBase64, base64ToBlob, MIME, fileDialog, documentWindow, okToDiscard, printWindow, fail } from '../office/office.js';
-import { recalc, display, editText, parseInput, addr, parseAddr, colName } from './formula.js';
+import { recalc, display, editText, parseInput, addr, parseAddr, colName, WHY } from './formula.js';
 import { newBook, usedSize, fromDelimited, toDelimited, fromSheetJS, toSheetJS, insertOrDelete, movedCell, renameSheet, parseDelimited, DEFAULT_WIDTH } from './workbook.js';
 
 W.applyTheme('sheets');
@@ -71,7 +71,8 @@ function render() {
       if (cell) cls = cell.e ? 'e' : typeof cell.v === 'number' ? 'n' : typeof cell.v === 'boolean' ? 'b' : '';
       if (r >= r1 && r <= r2 && c >= c1 && c <= c2 && (r1 !== r2 || c1 !== c2)) cls += ' in';
       if (r === active.r && c === active.c) cls += ' act';
-      html += `<td data-r="${r}" data-c="${c}"${cls ? ` class="${cls.trim()}"` : ''}>${cell ? esc(display(cell)) : ''}</td>`;
+      const tip = cell && cell.e && WHY.get(cell) ? ` title="${esc(`${cell.e} ${WHY.get(cell)}`)}"` : '';
+      html += `<td data-r="${r}" data-c="${c}"${cls ? ` class="${cls.trim()}"` : ''}${tip}>${cell ? esc(display(cell)) : ''}</td>`;
     }
     html += '</tr>';
   }
@@ -101,7 +102,7 @@ function renderBars() {
     }
     const f = (n) => display({ v: Math.round(n * 1e10) / 1e10, z: cell && cell.z && !/[yd@]/.test(cell.z) ? cell.z : undefined });
     text = count ? `Sum ${f(sum)} · Average ${f(sum / count)} · Count ${filled}` : `Count ${filled}`;
-  } else if (cell && cell.f) text = `${addr(active.c, active.r)} = ${display(cell)}`;
+  } else if (cell && cell.f) text = `${addr(active.c, active.r)} = ${display(cell)}${cell.e && WHY.get(cell) ? ` · ${WHY.get(cell)}` : ''}`;
   $('sel').textContent = text || addr(active.c, active.r);
 }
 

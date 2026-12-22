@@ -2622,6 +2622,17 @@ function lookup(key, table2, idx, approx, horizontal) {
   return found[k - 1];
 }
 var FUNCTION_NAMES = Object.keys(FUNCS).sort();
+var WHY = /* @__PURE__ */ new WeakMap();
+var MEANING = {
+  "#DIV/0!": "It, or a cell it uses, divides by zero.",
+  "#VALUE!": "A value has the wrong type here or in a cell it uses, such as text where a number belongs.",
+  "#REF!": "It, or a cell it uses, refers to a cell or sheet that isn't there.",
+  "#NAME?": "It, or a cell it uses, has a name or function that Sheets doesn't know.",
+  "#N/A": "A lookup found no match, here or in a cell it uses.",
+  "#NUM!": "The result isn't a number Sheets can hold, such as one that is infinitely big.",
+  "#CIRC!": "It depends on its own value, through a circle of formulas."
+};
+var why = "";
 function evaluate(node, ctx) {
   try {
     const v = ev(node, ctx);
@@ -2646,6 +2657,7 @@ function ev(n, ctx) {
     case "paren":
       return ev(n.a, ctx);
     case "name":
+      why = `There is no name called ${n.v}. Text in a formula goes in "quotes".`;
       throw ERR.NAME;
     case "ref": {
       if (n.c < 0 || n.r < 0) throw ERR.REF;
@@ -2713,7 +2725,10 @@ function ev(n, ctx) {
     }
     case "fn": {
       const f = FUNCS[n.name.replace(/^_XLFN\./, "")];
-      if (!f) throw ERR.NAME;
+      if (!f) {
+        why = `There is no function called ${n.name}.`;
+        throw ERR.NAME;
+      }
       if (n.name === "IF") {
         const c = bool1(ev(n.args[0] || { t: "blank" }, ctx));
         const branch = c ? n.args[1] : n.args[2];
@@ -2913,6 +2928,8 @@ function recalc(model) {
     if (st === 2) return valueOf(cell);
     if (st === 1) return ERR.CIRC;
     state.set(id, 1);
+    const outer = why;
+    why = "";
     let v;
     try {
       let cached = AST.get(cell);
@@ -2927,6 +2944,7 @@ function recalc(model) {
         cell: (n, c, r) => compute(byName.get(String(n).toLowerCase()), addr(c, r))
       });
     } catch (e) {
+      if (e instanceof SyntaxError) why = `Sheets can't read this formula: ${e.message}.`;
       v = e instanceof SyntaxError ? ERR.NAME : isError(e) ? e : ERR.VALUE;
     }
     if (v === ERR.NAME && cell.cached !== void 0) v = cell.cached;
@@ -2934,10 +2952,13 @@ function recalc(model) {
     if (isError(v)) {
       cell.e = v.code;
       cell.v = null;
+      WHY.set(cell, v === ERR.NAME && why || MEANING[v.code] || "");
     } else {
       delete cell.e;
       cell.v = v;
+      WHY.delete(cell);
     }
+    why = outer;
     state.set(id, 2);
     return v;
   }
@@ -3266,7 +3287,8 @@ function render() {
       if (cell) cls = cell.e ? "e" : typeof cell.v === "number" ? "n" : typeof cell.v === "boolean" ? "b" : "";
       if (r >= r1 && r <= r2 && c >= c1 && c <= c2 && (r1 !== r2 || c1 !== c2)) cls += " in";
       if (r === active.r && c === active.c) cls += " act";
-      html += `<td data-r="${r}" data-c="${c}"${cls ? ` class="${cls.trim()}"` : ""}>${cell ? esc2(display(cell)) : ""}</td>`;
+      const tip = cell && cell.e && WHY.get(cell) ? ` title="${esc2(`${cell.e} ${WHY.get(cell)}`)}"` : "";
+      html += `<td data-r="${r}" data-c="${c}"${cls ? ` class="${cls.trim()}"` : ""}${tip}>${cell ? esc2(display(cell)) : ""}</td>`;
     }
     html += "</tr>";
   }
@@ -3297,7 +3319,7 @@ function renderBars() {
     }
     const f = (n) => display({ v: Math.round(n * 1e10) / 1e10, z: cell && cell.z && !/[yd@]/.test(cell.z) ? cell.z : void 0 });
     text = count ? `Sum ${f(sum)} \xB7 Average ${f(sum / count)} \xB7 Count ${filled}` : `Count ${filled}`;
-  } else if (cell && cell.f) text = `${addr(active.c, active.r)} = ${display(cell)}`;
+  } else if (cell && cell.f) text = `${addr(active.c, active.r)} = ${display(cell)}${cell.e && WHY.get(cell) ? ` \xB7 ${WHY.get(cell)}` : ""}`;
   $("sel").textContent = text || addr(active.c, active.r);
 }
 function renderTabs() {
