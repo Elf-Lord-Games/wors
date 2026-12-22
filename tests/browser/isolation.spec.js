@@ -15,9 +15,16 @@ out.hostname = await fetch('/fs/etc/hostname').then((r) => r.status);
 out.host = await fetch('/_host/info', { headers: { 'X-WOrS-Host': '1' } }).then((r) => r.status);
 out.sudo = await fetch('/fs/boot/kernel.js', { method: 'DELETE', headers: { 'X-WOrS-Sudo': 'please' } }).then((r) => r.status);
 out.forged = await fetch('/sys/whoami', { headers: { 'X-WOrS-App': 'files' } }).then((r) => r.json()).then((j) => j.app);
-await fetch('/fs/home/user/iso-note.txt', { method: 'PUT', body: 'written by an isolated app' });
+const status = (path, init) => fetch(path, init).then((r) => r.status);
+out.ownCode = await status('/fs/apps/iso-demo/index.html', { method: 'PUT', body: 'x' });
+out.grants = await status('/fs/etc/grants/iso-demo.json');
+out.procs = await status('/sys/proc');
+out.granted = await fetch('/fs/home/user/Documents/shared.txt').then((r) => r.text());
+out.grantedWrite = await status('/fs/home/user/Documents/shared.txt', { method: 'PUT', body: 'x' });
+out.home = await status('/fs/home/user/');
 const sdk = await import('/os/sdk.js');
-out.sdk = (await sdk.fs.read('/home/user/iso-note.txt'));
+await sdk.fs.write('/home/user/.local/share/iso-demo/note.txt', 'written by an isolated app', { parents: true });
+out.sdk = await sdk.fs.read('/home/user/.local/share/iso-demo/note.txt');
 sdk.toast('hello from the other origin', { title: 'Iso demo' });
 document.getElementById('out').textContent = JSON.stringify(out);
 </script>`;
@@ -34,6 +41,8 @@ async function installAndLaunch(page, root) {
   await page.evaluate(async ({ root, html }) => {
     const put = (p, body) => fetch(root + 'fs' + p, { method: 'PUT', body, headers: { 'X-WOrS-Parents': '1' } });
     await put('/apps/iso-demo/index.html', html);
+    await put('/home/user/Documents/shared.txt', 'shared with iso-demo');
+    await put('/etc/grants/iso-demo.json', JSON.stringify({ paths: { '/home/user/Documents/shared.txt': 'r' } }));
     await put('/apps/iso-demo.wapp', JSON.stringify({ name: 'Iso demo', icon: '🧪', entry: 'fs:/apps/iso-demo/index.html', bundled: true, isolated: true }));
     const W = await import(root + 'os/sdk.js');
     await W.launch('/apps/iso-demo.wapp');
@@ -57,7 +66,13 @@ for (const [label, url, root] of [['at the root', `http://127.0.0.1:${PORT}/`, '
     expect(out.whoami).toEqual({ app: 'iso-demo', isolated: true });
     expect(out.forged).toBe('iso-demo');
     expect(out.sudo).toBe(403);
-    expect(out.hostname).toBe(200);
+    expect(out.hostname).toBe(403);
+    expect(out.ownCode).toBe(403);
+    expect(out.grants).toBe(403);
+    expect(out.procs).toBe(403);
+    expect(out.home).toBe(403);
+    expect(out.granted).toBe('shared with iso-demo');
+    expect(out.grantedWrite).toBe(403);
     expect(out.host).toBe(403);
     expect(out.sdk).toBe('written by an isolated app');
     await expect(page.locator('.wors-toast', { hasText: 'hello from the other origin' })).toBeVisible();
@@ -72,3 +87,46 @@ for (const [label, url, root] of [['at the root', `http://127.0.0.1:${PORT}/`, '
     await expect(frame).toHaveCount(0);
   });
 }
+
+test('opening a file with an isolated app grants it that file', async ({ page }) => {
+  await bootToDesktop(page, `http://127.0.0.1:${PORT}/`);
+  const grants = await page.evaluate(async () => {
+    const put = (p, body) => fetch('/fs' + p, { method: 'PUT', body, headers: { 'X-WOrS-Parents': '1' } });
+    await put('/apps/iso-demo/index.html', '<!DOCTYPE html><h1>Iso demo</h1>');
+    await put('/home/user/Documents/letter.txt', 'Dear app');
+    const W = await import('/os/sdk.js');
+    await W.proc.spawn({ name: 'Iso demo', entry: 'fs:/apps/iso-demo/index.html', isolated: true, args: { path: '/home/user/Documents/letter.txt' } });
+    return (await fetch('/fs/etc/grants/iso-demo.json')).json();
+  });
+  expect(grants).toEqual({ paths: { '/home/user/Documents/letter.txt': 'rw' } });
+});
+
+test('an isolated app gets a file only through the desktop picker, and then only that file', async ({ page }) => {
+  await bootToDesktop(page, `http://127.0.0.1:${PORT}/`);
+  await page.evaluate(async () => {
+    const put = (p, body) => fetch('/fs' + p, { method: 'PUT', body, headers: { 'X-WOrS-Parents': '1' } });
+    await put('/home/user/Documents/picked.txt', 'the picked one');
+    await put('/home/user/Documents/other.txt', 'not this one');
+    await put('/apps/iso-demo/index.html', `<!DOCTYPE html><h1>Iso demo</h1><pre id="out">running</pre><script type="module">
+const sdk = await import('/os/sdk.js');
+const out = { before: await fetch('/fs/home/user/Documents/picked.txt').then((r) => r.status) };
+out.path = await sdk.pick({ mode: 'open' });
+out.text = await fetch('/fs' + out.path).then((r) => r.text());
+out.other = await fetch('/fs/home/user/Documents/other.txt').then((r) => r.status);
+document.getElementById('out').textContent = JSON.stringify(out);
+</script>`);
+    const W = await import('/os/sdk.js');
+    await put('/apps/iso-demo.wapp', JSON.stringify({ name: 'Iso demo', entry: 'fs:/apps/iso-demo/index.html', isolated: true }));
+    await W.launch('/apps/iso-demo.wapp');
+  });
+  const picker = page.locator('dialog.wors-pick');
+  await expect(picker).toBeVisible({ timeout: 15000 });
+  await expect(picker.locator('.wors-dialog-title')).toContainText('wants to open a file');
+  await picker.getByRole('button', { name: /Documents/ }).click();
+  await picker.getByRole('button', { name: /picked\.txt/ }).click();
+  await picker.getByRole('button', { name: 'Open', exact: true }).click();
+  const frame = page.frameLocator('iframe.wors-frame[data-app="iso-demo"]');
+  await expect(frame.locator('#out')).not.toHaveText('running', { timeout: 15000 });
+  const out = JSON.parse(await frame.locator('#out').textContent());
+  expect(out).toEqual({ before: 403, path: '/home/user/Documents/picked.txt', text: 'the picked one', other: 403 });
+});

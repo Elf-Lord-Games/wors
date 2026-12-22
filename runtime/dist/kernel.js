@@ -688,6 +688,8 @@ Things to try:
               machine: m
             };
             await idbPut("proc", pkey(m, p2.pid), p2);
+            const opened = p2.isolated && p2.args && typeof p2.args.path === "string" ? norm(p2.args.path) : null;
+            if (opened && appNameOf(p2.entry) && opened !== "/" && !within(opened, "/etc/grants")) await grant(m, appNameOf(p2.entry), opened, "rw");
             klog(`machine ${m}: spawned pid ${p2.pid} (${p2.name})`);
             broadcast({ type: "spawn", machine: m, proc: p2 });
             return json(201, p2, m);
@@ -1362,6 +1364,72 @@ Things to try:
     if (await nmIsCommonJS(m, file, text)) return cjsModule(m, file);
     return Response.redirect(fsBase + enc(file), 302);
   }
+  var APP_SYSCALLS = /* @__PURE__ */ new Set(["", "whoami", "time", "uname", "notify"]);
+  var within = (p, root) => p === root || p.startsWith(root + "/");
+  function appNameOf(entry) {
+    const dir = (String(entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+    return dir ? dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "") || null : null;
+  }
+  async function grantsOf(m, app) {
+    const n = await idbGet("files", fkey(m, `/etc/grants/${app}.json`));
+    try {
+      return n && n.data && JSON.parse(await n.data.text()).paths || {};
+    } catch {
+      return {};
+    }
+  }
+  async function grant(m, app, path, mode) {
+    const g = await grantsOf(m, app);
+    if (g[path] === "rw" || g[path] === mode) return;
+    g[path] = mode;
+    await mkdirp(m, "/etc/grants");
+    const data = new Blob([JSON.stringify({ paths: g }, null, 2) + "\n"], { type: "application/json" });
+    await writeNode(m, `/etc/grants/${app}.json`, { type: "file", data, mime: "application/json", size: data.size, mtime: Date.now() });
+  }
+  async function appMay(m, app, path, write) {
+    if (within(path, "/etc/grants")) return false;
+    if (within(path, `/home/user/.local/share/${app}`)) return true;
+    if (within(path, `/apps/${app}`)) return !write;
+    let best = "", mode = null;
+    for (const [p, md] of Object.entries(await grantsOf(m, app))) {
+      const root = norm(p);
+      if (root === "/" || root === "/home" || root === "/home/user") continue;
+      if (within(path, root) && root.length > best.length) {
+        best = root;
+        mode = md;
+      }
+    }
+    return mode === "rw" || mode === "r" && !write;
+  }
+  async function appGate(req, url, m, kind, path, app) {
+    const method = req.method.toUpperCase();
+    const no = (what) => err(403, `EACCES: ${app} can't ${what}`, m);
+    if (!/^[a-z0-9-]{1,63}$/.test(app)) return no("be named that");
+    if (kind === "fs") {
+      const reads = ["GET", "HEAD", "OPTIONS", "PROPFIND", "COPY"].includes(method);
+      if (!await appMay(m, app, path, !reads)) return no(`${reads ? "read" : "change"} '${path}'`);
+      if (method === "MOVE" || method === "COPY") {
+        let dest = null;
+        try {
+          dest = parseFsUrl(new URL(req.headers.get("Destination") || "", url));
+        } catch {
+        }
+        if (dest && !await appMay(m, app, dest.path, true)) return no(`change '${dest.path}'`);
+      }
+      return null;
+    }
+    if (kind === "sys") {
+      const [call, id] = path.split("/").filter(Boolean);
+      if (APP_SYSCALLS.has(call || "")) return null;
+      if (call === "proc" && id && ["GET", "PATCH", "DELETE"].includes(method)) {
+        const p = await idbGet("proc", pkey(m, parseInt(id, 10)));
+        if (p && p.isolated && appNameOf(p.entry) === app) return null;
+      }
+      return no(`use /sys/${call || ""}`);
+    }
+    if (kind === "node_modules" && (method === "GET" || method === "HEAD")) return null;
+    return no(`use /${kind}`);
+  }
   self.addEventListener("fetch", (event) => {
     const url = new URL(event.request.url);
     if (url.origin !== location.origin || !url.pathname.startsWith(SCOPE_PATH)) return;
@@ -1384,7 +1452,10 @@ Things to try:
     event.respondWith((async () => {
       let res;
       try {
-        if (kind === "fs") res = await handleFs(event.request, url, machine, path);
+        const app = event.request.headers.get("X-WOrS-App");
+        const denied = app ? await appGate(event.request, url, machine, kind, path, app) : null;
+        if (denied) res = denied;
+        else if (kind === "fs") res = await handleFs(event.request, url, machine, path);
         else if (kind === "sys") res = await handleSys(event.request, url, machine, path);
         else if (kind === "node_modules") res = await handleNodeModules(event.request, machine, path);
         else res = handleDev(event.request, machine, path);

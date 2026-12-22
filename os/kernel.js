@@ -671,6 +671,9 @@ async function handleSys(req, url, m, path) {
             mem: fakeMem(!!b.bundled), machine: m,
           };
           await idbPut('proc', pkey(m, p.pid), p);
+          // Opening a file with an isolated app grants it that file (only the system can spawn).
+          const opened = p.isolated && p.args && typeof p.args.path === 'string' ? norm(p.args.path) : null;
+          if (opened && appNameOf(p.entry) && opened !== '/' && !within(opened, '/etc/grants')) await grant(m, appNameOf(p.entry), opened, 'rw');
           klog(`machine ${m}: spawned pid ${p.pid} (${p.name})`);
           broadcast({ type: 'spawn', machine: m, proc: p });
           return json(201, p, m);
@@ -1315,6 +1318,70 @@ async function handleNodeModules(req, m, path) {
 
 /* ------------------------------------------------------------------ router */
 
+/* ---------------------------------------------------------- isolated apps */
+// A request with X-WOrS-App comes from an isolated app, through the window manager, which
+// sets the header and drops any the app sent (docs/app-isolation.md). Such an app reaches
+// its own folders, what /etc/grants/<app>.json grants it, and a few harmless syscalls.
+
+const APP_SYSCALLS = new Set(['', 'whoami', 'time', 'uname', 'notify']);
+const within = (p, root) => p === root || p.startsWith(root + '/');
+/** The app an isolated process runs, from its entry: fs:/apps/<app>/... (the window manager's rule too). */
+function appNameOf(entry) {
+  const dir = (String(entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+  return dir ? dir.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '') || null : null;
+}
+async function grantsOf(m, app) {
+  const n = await idbGet('files', fkey(m, `/etc/grants/${app}.json`));
+  try { return (n && n.data && JSON.parse(await n.data.text()).paths) || {}; } catch { return {}; }
+}
+async function grant(m, app, path, mode) {
+  const g = await grantsOf(m, app);
+  if (g[path] === 'rw' || g[path] === mode) return;
+  g[path] = mode;
+  await mkdirp(m, '/etc/grants');
+  const data = new Blob([JSON.stringify({ paths: g }, null, 2) + '\n'], { type: 'application/json' });
+  await writeNode(m, `/etc/grants/${app}.json`, { type: 'file', data, mime: 'application/json', size: data.size, mtime: Date.now() });
+}
+async function appMay(m, app, path, write) {
+  if (within(path, '/etc/grants')) return false;
+  if (within(path, `/home/user/.local/share/${app}`)) return true;
+  if (within(path, `/apps/${app}`)) return !write;
+  let best = '', mode = null;
+  for (const [p, md] of Object.entries(await grantsOf(m, app))) {
+    const root = norm(p);
+    if (root === '/' || root === '/home' || root === '/home/user') continue; // never everything at once
+    if (within(path, root) && root.length > best.length) { best = root; mode = md; }
+  }
+  return mode === 'rw' || (mode === 'r' && !write);
+}
+/** null if an isolated app may make this request, else the 403 to answer with. */
+async function appGate(req, url, m, kind, path, app) {
+  const method = req.method.toUpperCase();
+  const no = (what) => err(403, `EACCES: ${app} can't ${what}`, m);
+  if (!/^[a-z0-9-]{1,63}$/.test(app)) return no('be named that');
+  if (kind === 'fs') {
+    const reads = ['GET', 'HEAD', 'OPTIONS', 'PROPFIND', 'COPY'].includes(method);
+    if (!(await appMay(m, app, path, !reads))) return no(`${reads ? 'read' : 'change'} '${path}'`);
+    if (method === 'MOVE' || method === 'COPY') {
+      let dest = null;
+      try { dest = parseFsUrl(new URL(req.headers.get('Destination') || '', url)); } catch { /* the handler says 400 */ }
+      if (dest && !(await appMay(m, app, dest.path, true))) return no(`change '${dest.path}'`);
+    }
+    return null;
+  }
+  if (kind === 'sys') {
+    const [call, id] = path.split('/').filter(Boolean);
+    if (APP_SYSCALLS.has(call || '')) return null;
+    if (call === 'proc' && id && ['GET', 'PATCH', 'DELETE'].includes(method)) {
+      const p = await idbGet('proc', pkey(m, parseInt(id, 10)));
+      if (p && p.isolated && appNameOf(p.entry) === app) return null; // its own windows
+    }
+    return no(`use /sys/${call || ''}`);
+  }
+  if (kind === 'node_modules' && (method === 'GET' || method === 'HEAD')) return null;
+  return no(`use /${kind}`);
+}
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== location.origin || !url.pathname.startsWith(SCOPE_PATH)) return;
@@ -1339,7 +1406,10 @@ self.addEventListener('fetch', (event) => {
   event.respondWith((async () => {
     let res;
     try {
-      if (kind === 'fs') res = await handleFs(event.request, url, machine, path);
+      const app = event.request.headers.get('X-WOrS-App');
+      const denied = app ? await appGate(event.request, url, machine, kind, path, app) : null;
+      if (denied) res = denied;
+      else if (kind === 'fs') res = await handleFs(event.request, url, machine, path);
       else if (kind === 'sys') res = await handleSys(event.request, url, machine, path);
       else if (kind === 'node_modules') res = await handleNodeModules(event.request, machine, path);
       else res = handleDev(event.request, machine, path);
