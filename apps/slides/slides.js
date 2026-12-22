@@ -184,7 +184,7 @@ $('layout').onchange = (e) => {
   if (!kind) return;
   finishEditing();
   change(() => {
-    const s = kind === 'title' ? titleSlide() : kind === 'blank' ? blankSlide() : contentSlide('Title', ['First point']);
+    const s = kind === 'title' ? titleSlide() : kind === 'blank' ? blankSlide() : contentSlide();
     deck.slides.splice(cur + 1, 0, s);
     cur++; selected = null;
   }, { rail: true });
@@ -271,7 +271,7 @@ function showSlide(i) {
     $('showHolder').innerHTML = '<div class="slide end" style="background:#000;display:grid;place-items:center">End of slide show. Click or press Esc to exit.</div>';
     $('showCount').textContent = '';
   } else {
-    $('showHolder').innerHTML = slideHtml(deck.slides[showing], deck);
+    $('showHolder').innerHTML = slideHtml(deck.slides[showing], deck, { audience: true });
     $('showCount').textContent = `${showing + 1} / ${deck.slides.length}`;
   }
   show.dataset.slide = String(showing + 1);
@@ -385,7 +385,7 @@ async function openDialog() {
 }
 function print() {
   finishEditing();
-  $('printArea').innerHTML = deck.slides.map((s) => `<div class="print-page">${slideHtml(s, deck)}</div>`).join('');
+  $('printArea').innerHTML = deck.slides.map((s) => `<div class="print-page">${slideHtml(s, deck, { audience: true })}</div>`).join('');
   printWindow();
 }
 

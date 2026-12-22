@@ -35,12 +35,19 @@ export function titleSlide(title = 'Click to add a title', subtitle = 'Click to 
     { id: newId(), type: 'text', role: 'subtitle', x: 80, y: 290, w: 800, h: 70, html: escapeText(subtitle), size: 24, align: 'center' },
   ] };
 }
-export function contentSlide(title = 'Title', body = ['First point', 'Second point']) {
+export function contentSlide(title = 'Click to add a title', body = ['Click to add text']) {
   return { id: newId(), notes: '', els: [
     { id: newId(), type: 'text', role: 'title', x: 60, y: 36, w: 840, h: 80, html: escapeText(title), size: 36, bold: true },
     { id: newId(), type: 'text', role: 'body', x: 60, y: 132, w: 840, h: 360, html: `<ul>${body.map((b) => `<li>${escapeText(b)}</li>`).join('')}</ul>`, size: 24 },
   ] };
 }
+/**
+ * A text box still holding the prompt a new slide came with ("Click to add a
+ * title") is a placeholder: the editor shows it, the show, print and .pptx
+ * leave it out. It is recognised by its text, so the file format stays as it is.
+ */
+const PROMPTS = new Set(['Click to add a title', 'Click to add a subtitle', '<ul><li>Click to add text</li></ul>']);
+export const isPlaceholder = (el) => el.type === 'text' && PROMPTS.has(String(el.html || '').trim());
 export function blankSlide() { return { id: newId(), notes: '', els: [] }; }
 export function newDeck() { return { format: 'wors-slides', version: 1, theme: 'light', slides: [titleSlide()] }; }
 
@@ -111,6 +118,7 @@ export function deckToPptx(deck, PptxGenJS, { title = '' } = {}) {
     const s = pptx.addSlide();
     s.background = { color: hex6(slide.bg || theme.bg) };
     for (const el of slide.els) {
+      if (isPlaceholder(el)) continue;
       const box = { x: inch(el.x), y: inch(el.y), w: inch(el.w), h: inch(el.h) };
       if (el.type === 'text') {
         s.addText(textRuns(el, theme), {
@@ -313,11 +321,12 @@ export async function pptxToDeck(zip) {
 
 /* ------------------------------------------------------------- rendering */
 
-/** A slide as HTML for the stage, the thumbnails, the show and print. */
-export function slideHtml(slide, deck, { selected = null, editing = null } = {}) {
+/** A slide as HTML for the stage, the thumbnails, the show and print. `audience` leaves placeholders out. */
+export function slideHtml(slide, deck, { selected = null, editing = null, audience = false } = {}) {
   const t = themeOf(deck);
   let html = `<div class="slide" style="background:${escapeAttr(slide.bg || t.bg)};color:${escapeAttr(t.fg)};font-family:${escapeAttr(fontStack(t.font))}">`;
   for (const el of slide.els) {
+    if (audience && isPlaceholder(el)) continue;
     const pos = `left:${el.x}px;top:${el.y}px;width:${el.w}px;height:${el.h}px`;
     const sel = el.id === selected ? ' sel' : '';
     const handle = el.id === selected ? '<span class="handle" aria-hidden="true"></span>' : '';
@@ -325,7 +334,7 @@ export function slideHtml(slide, deck, { selected = null, editing = null } = {})
       const st = [pos, `font-size:${(el.size || 24) * 4 / 3}px`, el.color ? `color:${el.color}` : '', el.bold ? 'font-weight:700' : '', el.italic ? 'font-style:italic' : '',
         el.underline ? 'text-decoration:underline' : '', el.align ? `text-align:${el.align}` : '', el.font ? `font-family:${fontStack(el.font)}` : '',
         el.role === 'title' && el.align === 'center' ? 'display:flex;flex-direction:column;justify-content:center' : ''].filter(Boolean).join(';');
-      html += `<div class="el el-text${sel}${el.role ? ' role-' + el.role : ''}" data-id="${el.id}" style="${escapeAttr(st)}"${el.id === editing ? ' contenteditable="true"' : ''}>${el.html || ''}${el.id === editing ? '' : handle}</div>`;
+      html += `<div class="el el-text${sel}${el.role ? ' role-' + el.role : ''}${isPlaceholder(el) ? ' placeholder' : ''}" data-id="${el.id}" style="${escapeAttr(st)}"${el.id === editing ? ' contenteditable="true"' : ''}>${el.html || ''}${el.id === editing ? '' : handle}</div>`;
     } else if (el.type === 'image') {
       html += `<div class="el el-image${sel}" data-id="${el.id}" style="${pos}"><img src="${escapeAttr(el.src)}" alt="" draggable="false">${handle}</div>`;
     } else if (el.type === 'shape') {

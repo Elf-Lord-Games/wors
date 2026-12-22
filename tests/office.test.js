@@ -7,7 +7,7 @@ import { sanitizeHtml } from '../apps/office/markup.js';
 import { htmlToBlocks, blocksToDocx, blocksToMarkdown, markdownToHtml, odtToHtml } from '../apps/writer/convert.js';
 import { fromSheetJS, toSheetJS, fromDelimited, toDelimited, insertOrDelete, renameSheet } from '../apps/sheets/workbook.js';
 import { recalc, display, parseInput } from '../apps/sheets/formula.js';
-import { newDeck, contentSlide, deckToPptx, pptxToDeck, normalizeDeck } from '../apps/slides/deck.js';
+import { newDeck, contentSlide, deckToPptx, pptxToDeck, normalizeDeck, slideHtml, isPlaceholder } from '../apps/slides/deck.js';
 
 // The vendored libraries, evaluated the way the apps evaluate them (in Node here, in QuickJS there).
 const lib = (name) => globalThis[name] || evaluateLib(readFileSync(new URL(`../apps/office/vendor/${LIBS[name].file}`, import.meta.url), 'utf8'), name);
@@ -137,4 +137,22 @@ test('Slides: a deck survives .pptx export and import', async () => {
   assert.equal(b.bg, '#003366');
   assert.deepEqual(normalizeDeck(JSON.parse(JSON.stringify(back))).slides.length, 2);
   assert.throws(() => normalizeDeck({ hello: 1 }), /isn't a WOrS Slides file/);
+});
+
+test('Slides: prompt text nobody replaced stays out of the show and the .pptx', async () => {
+  const deck = newDeck();
+  deck.slides[0].els[0].html = 'Launch plan';
+  deck.slides.push(contentSlide());
+  deck.slides[1].els[1].html = '<ul><li>Ship it</li></ul>';
+  assert.ok(isPlaceholder(deck.slides[0].els[1]), 'the untouched subtitle is a placeholder');
+  assert.ok(isPlaceholder(deck.slides[1].els[0]), 'so is the untouched title of a new content slide');
+  // The editor shows it (faintly); the audience doesn't see it.
+  assert.match(slideHtml(deck.slides[0], deck), /Click to add a subtitle/);
+  assert.doesNotMatch(slideHtml(deck.slides[0], deck, { audience: true }), /Click to add/);
+  assert.match(slideHtml(deck.slides[0], deck, { audience: true }), /Launch plan/);
+  const back = await pptxToDeck(await JSZip.loadAsync(await deckToPptx(deck, PptxGenJS).write({ outputType: 'base64' }), { base64: true }));
+  const text = back.slides.flatMap((s) => s.els.map((e) => e.html || '')).join(' ');
+  assert.match(text, /Launch plan/);
+  assert.match(text, /Ship it/);
+  assert.doesNotMatch(text, /Click to add/);
 });
