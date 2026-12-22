@@ -258,3 +258,10 @@ python3 metal/test-boot.py .cache/metal/wors-browser.img .cache/metal/browser-sm
 The test requires the browser to execute JavaScript that creates a styled DOM
 element, present its pixels to the native framebuffer, and change the pixels
 in response to a keyboard event delivered by QEMU.
+
+This probe passed in QEMU with the Linux-free WOrS kernel at `7546e82`. The
+serial output reported `WORS_NATIVE_BROWSER_FRAME_VERIFIED` and
+`WORS_NATIVE_BROWSER_INPUT_VERIFIED`, and the post-input framebuffer screenshot
+matched the expected CSS colors. Native WPE uses separate guest WebProcess and
+NetworkProcess executables. Loading the full WOrS desktop requires the host
+connection and persistent storage interfaces in development.

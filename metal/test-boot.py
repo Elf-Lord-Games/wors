@@ -314,8 +314,13 @@ def smoke_test(args, work, scratch=None, reboot=False):
                     wait_for_marker(process, serial_path, WORKER_EXITED)
                 if args.native_browser:
                     wait_for_marker(process, serial_path, NATIVE_BROWSER_FRAME, timeout=90)
+                    initial_picture = work / "framebuffer-native-browser-initial.ppm"
                     picture = work / "framebuffer-native-browser.ppm"
                     with open_qmp(qmp) as stream:
+                        qmp_command(stream, "screendump", {"filename": str(initial_picture)})
+                        width, _, pixels = read_framebuffer(initial_picture)
+                        if pixel_at(pixels, width, 8, 14) != (193, 82, 34) or pixel_at(pixels, width, 80, 14) != (19, 51, 92):
+                            raise RuntimeError("Native WPE did not present the expected initial CSS colors")
                         set_key(stream, "b", True)
                         set_key(stream, "b", False)
                         wait_for_marker(process, serial_path, NATIVE_BROWSER_INPUT, timeout=30)
