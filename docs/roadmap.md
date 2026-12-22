@@ -40,9 +40,9 @@ An operating system does two jobs. It gives programs a platform (processes, file
 ### Security
 
 - `sudo` adds an `X-WOrS-Sudo: please` header. Any app can add it, so it's a confirmation, not a permission. A real `sudo` needs the kernel to ask the user (a password or a consent prompt) and to know which process is asking.
-- Every app, including installed third-party ones, can read and write the whole filesystem. Apps should get only the folders they're granted.
+- Every app, including installed third-party ones, can read and write the whole filesystem. Apps should get only the folders they're granted. [App isolation](app-isolation.md) proposes how.
 - The QuickJS bridge is an execution layer, not a sandbox (see the README).
-- Secrets such as the GitHub token are stored in plain text in IndexedDB.
+- Secrets such as the GitHub token are stored in plain text in IndexedDB. The [app isolation](app-isolation.md#secrets) design covers them too.
 
 ### Platform
 
