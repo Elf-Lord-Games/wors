@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1330" viewBox="0 0 1200 1330" role="img" aria-labelledby="title desc">
+  <title id="title">How WOrS works</title>
+  <desc id="desc">Apps are iframes in a window manager. The SDK turns their calls into HTTP requests. A service-worker kernel answers them, with HTTP status codes as errors, and keeps files in IndexedDB over WebDAV. WOrS runs in a browser tab (Lite), in Electron (the desktop app), or on bare metal (Debian and Chromium today, the WOrS kernel later).</desc>
+  <!-- Colours are the dark defaults in os/theme.css. -->
+  <defs>
+    <radialGradient id="glow1" cx="20%" cy="8%" r="55%"><stop offset="0" stop-color="#3a3f9e"/><stop offset="1" stop-color="#3a3f9e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="glow2" cx="90%" cy="92%" r="50%"><stop offset="0" stop-color="#7a2f8f"/><stop offset="1" stop-color="#7a2f8f" stop-opacity="0"/></radialGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c7cff"/></marker>
+    <marker id="arrow-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4cd97b"/></marker>
+    <style>
+      text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #e8e9f3; }
+      .mono, .mono text { font-family: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace; }
+      .muted { fill: #9a9cb8; }
+      .accent { fill: #7c7cff; }
+      .ok { fill: #4cd97b; }
+      .danger { fill: #ff5d6c; }
+      .h { font-size: 13px; font-weight: 700; letter-spacing: .08em; fill: #7c7cff; }
+      .note { font-size: 14px; fill: #c9cae0; }
+      .note b { fill: #e8e9f3; }
+      .box { fill: #1d2038; stroke: rgba(255,255,255,.12); }
+      .box2 { fill: #262a48; stroke: rgba(255,255,255,.12); }
+    </style>
+  </defs>
+
+  <rect width="1200" height="1330" fill="#14162b"/>
+  <rect width="1200" height="1330" fill="url(#glow1)"/>
+  <rect width="1200" height="1330" fill="url(#glow2)"/>
+
+  <text x="40" y="58" font-size="30" font-weight="700">How WOrS works</text>
+  <text x="40" y="86" font-size="16" class="muted">Everything is a web app, including the operating system. Top to bottom, this is one file being read.</text>
+
+  <!-- 1. Apps and the window manager -->
+  <text x="40" y="130" class="h">APPS ARE IFRAMES, IN A WINDOW MANAGER</text>
+  <rect x="40" y="145" width="720" height="250" rx="12" fill="#14162b" stroke="rgba(255,255,255,.12)"/>
+  <rect x="40" y="145" width="720" height="250" rx="12" fill="url(#glow1)" opacity=".8"/>
+
+  <g>
+    <rect x="64" y="168" width="320" height="180" rx="10" class="box"/>
+    <path d="M74,168 h300 a10,10 0 0 1 10,10 v20 h-320 v-20 a10,10 0 0 1 10,-10 z" fill="#2a2e52"/>
+    <text x="80" y="188" font-size="13" font-weight="600">Terminal</text>
+    <text x="372" y="188" font-size="13" text-anchor="end" class="muted">–  ▢  ✕</text>
+    <text x="80" y="224" font-size="13" class="mono"><tspan class="accent">$</tspan> cat /etc/motd</text>
+    <text x="80" y="243" font-size="13" class="mono">Welcome to WOrS.</text>
+    <text x="80" y="262" font-size="13" class="mono"><tspan class="accent">$</tspan> sudo rm /boot/kernel.js</text>
+    <text x="80" y="281" font-size="13" class="mono danger">418 I'm a teapot</text>
+    <rect x="76" y="314" width="296" height="24" rx="6" fill="none" stroke="#7c7cff" stroke-dasharray="4 3"/>
+    <text x="224" y="330" font-size="12" text-anchor="middle" class="mono accent">&lt;iframe&gt; process 7</text>
+  </g>
+
+  <g>
+    <rect x="410" y="196" width="326" height="152" rx="10" class="box"/>
+    <path d="M420,196 h306 a10,10 0 0 1 10,10 v20 h-326 v-20 a10,10 0 0 1 10,-10 z" fill="#22253f"/>
+    <text x="426" y="216" font-size="13" font-weight="600" class="muted">Calculator</text>
+    <text x="724" y="216" font-size="13" text-anchor="end" class="muted">–  ▢  ✕</text>
+    <text x="573" y="268" font-size="26" text-anchor="middle" class="mono">6 × 7 = 42</text>
+    <text x="573" y="292" font-size="12" text-anchor="middle" class="muted">a plain web app that knows nothing about WOrS</text>
+    <rect x="422" y="314" width="302" height="24" rx="6" fill="none" stroke="#7c7cff" stroke-dasharray="4 3"/>
+    <text x="573" y="330" font-size="12" text-anchor="middle" class="mono accent">&lt;iframe&gt; process 9</text>
+  </g>
+
+  <path d="M40,361 h720 v22 a12,12 0 0 1 -12,12 h-696 a12,12 0 0 1 -12,-12 z" fill="#101224" fill-opacity=".82"/>
+  <circle cx="62" cy="378" r="9" fill="#7c7cff"/>
+  <rect x="84" y="367" width="90" height="22" rx="6" fill="rgba(255,255,255,.14)"/>
+  <text x="129" y="382" font-size="12" text-anchor="middle">Terminal</text>
+  <rect x="180" y="367" width="90" height="22" rx="6" fill="rgba(255,255,255,.08)"/>
+  <text x="225" y="382" font-size="12" text-anchor="middle">Calculator</text>
+  <text x="640" y="382" font-size="11" text-anchor="end" class="mono muted">polls GET sys/time</text>
+  <text x="742" y="383" font-size="13" text-anchor="end" font-weight="600">12:00</text>
+
+  <text class="note"><tspan x="790" y="172">Every program is a web page in an iframe,</tspan><tspan x="790" dy="21">and every process is also a DOM element,</tspan><tspan x="790" dy="21"><tspan class="mono">div.process</tspan>. The window manager</tspan><tspan x="790" dy="21">(<tspan class="mono">os/wm.js</tspan>) draws the windows, the</tspan><tspan x="790" dy="21">taskbar and the start menu around them.</tspan><tspan x="790" dy="32">The scheduler is CSS: <tspan class="mono">display: none</tspan></tspan><tspan x="790" dy="21">suspends a process, and <tspan class="mono">z-index</tspan> is its</tspan><tspan x="790" dy="21">priority. All of it restyles from</tspan><tspan x="790" dy="21"><tspan class="mono">/etc/user.css</tspan>.</tspan></text>
+
+  <!-- 2. The SDK -->
+  <text x="40" y="432" class="h">THE SDK</text>
+  <rect x="40" y="444" width="720" height="70" rx="10" class="box2"/>
+  <text x="62" y="472" font-size="14" class="mono"><tspan class="accent">import</tspan> { fs, proc } <tspan class="accent">from</tspan> 'wors/sdk'</text>
+  <text x="62" y="498" font-size="14" class="mono">await fs.read('/etc/motd')   <tspan class="muted">becomes</tspan>   fetch('fs/etc/motd')</text>
+
+  <text class="note"><tspan x="790" y="462"><tspan class="mono">os/sdk.js</tspan> wraps the syscalls for apps that</tspan><tspan x="790" dy="21">know about WOrS: <tspan class="mono">fs</tspan>, <tspan class="mono">proc</tspan>, <tspan class="mono">open</tspan>, <tspan class="mono">run</tspan>,</tspan><tspan x="790" dy="21"><tspan class="mono">applyTheme</tspan>. Plain web apps don't need it.</tspan></text>
+
+  <!-- request and response -->
+  <line x1="200" y1="518" x2="200" y2="598" stroke="#7c7cff" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="214" y="556" font-size="14" class="mono">GET /fs/etc/motd</text>
+  <text x="214" y="575" font-size="12" class="muted">a syscall is an HTTP request</text>
+  <line x1="560" y1="598" x2="560" y2="518" stroke="#4cd97b" stroke-width="2.5" marker-end="url(#arrow-ok)"/>
+  <text x="574" y="556" font-size="14" class="mono ok">200 OK</text>
+  <text x="574" y="575" font-size="12" class="muted">the answer, with a real status</text>
+
+  <text class="note"><tspan x="790" y="556">Open DevTools &gt; Network and</tspan><tspan x="790" dy="21">watch your OS think.</tspan></text>
+
+  <!-- 3. The kernel -->
+  <text x="40" y="626" class="h">THE KERNEL IS A SERVICE WORKER</text>
+  <rect x="40" y="638" width="720" height="186" rx="12" fill="#1d2038" stroke="#7c7cff" stroke-width="1.5"/>
+  <text x="62" y="668" font-size="18" font-weight="700">Kernel</text>
+  <text x="128" y="668" font-size="13" class="muted"><tspan class="mono">os/kernel.js</tspan>, run in QuickJS compiled to WebAssembly, loaded by <tspan class="mono">sw.js</tspan></text>
+
+  <g font-size="13" class="mono">
+    <text x="62" y="704" class="accent">GET</text><text x="128" y="704">fs/etc/motd</text><text x="262" y="704" class="muted">read a file</text>
+    <text x="62" y="727" class="accent">PUT</text><text x="128" y="727">fs/home/user/a</text><text x="262" y="727" class="muted">write one</text>
+    <text x="62" y="750" class="accent">POST</text><text x="128" y="750">sys/proc</text><text x="262" y="750" class="muted">start a process</text>
+    <text x="62" y="773" class="accent">DELETE</text><text x="128" y="773">sys/proc/42</text><text x="262" y="773" class="muted">kill it</text>
+    <text x="62" y="796" class="accent">GET</text><text x="128" y="796">sys/time</text><text x="262" y="796" class="muted">the clock</text>
+  </g>
+
+  <text x="436" y="704" font-size="13" font-weight="600" class="muted">Errors are status codes</text>
+  <g font-size="12" class="mono">
+    <rect x="436" y="716" width="148" height="26" rx="6" fill="none" stroke="#4cd97b"/>
+    <text x="446" y="733" class="ok">200 OK</text>
+    <rect x="592" y="716" width="148" height="26" rx="6" fill="none" stroke="#4cd97b"/>
+    <text x="602" y="733" class="ok">206 Partial Content</text>
+    <rect x="436" y="750" width="148" height="26" rx="6" fill="none" stroke="#ff5d6c"/>
+    <text x="446" y="767" class="danger">403 Forbidden</text>
+    <rect x="592" y="750" width="148" height="26" rx="6" fill="none" stroke="#ff5d6c"/>
+    <text x="602" y="767" class="danger">404 Not Found</text>
+    <rect x="436" y="784" width="148" height="26" rx="6" fill="none" stroke="#ff5d6c"/>
+    <text x="446" y="801" class="danger">409 Conflict</text>
+    <rect x="592" y="784" width="148" height="26" rx="6" fill="rgba(124,124,255,.18)" stroke="#7c7cff"/>
+    <text x="602" y="801">418 I'm a teapot</text>
+  </g>
+
+  <text class="note"><tspan x="790" y="660">A service worker sits between a page and</tspan><tspan x="790" dy="21">the network, so WOrS's kernel answers its</tspan><tspan x="790" dy="21">own requests the way a server would.</tspan><tspan x="790" dy="32">File not found is a real 404. A folder that</tspan><tspan x="790" dy="21">isn't empty is 409. Deleting the kernel, or</tspan><tspan x="790" dy="21">killing init, is 418 I'm a teapot.</tspan><tspan x="790" dy="32">Its source is <tspan class="mono">/boot/kernel.js</tspan>, a file</tspan><tspan x="790" dy="21">you can read, edit and delete.</tspan></text>
+
+  <!-- 4. The filesystem -->
+  <line x1="400" y1="826" x2="400" y2="866" stroke="#7c7cff" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <rect x="40" y="868" width="720" height="104" rx="10" class="box2"/>
+  <text x="62" y="896" font-size="16" font-weight="700">Filesystem: IndexedDB, over WebDAV</text>
+  <g font-size="12" class="mono">
+    <rect x="62" y="908" width="44" height="24" rx="6" class="box"/><text x="84" y="924" text-anchor="middle">GET</text>
+    <rect x="112" y="908" width="44" height="24" rx="6" class="box"/><text x="134" y="924" text-anchor="middle">PUT</text>
+    <rect x="162" y="908" width="66" height="24" rx="6" class="box"/><text x="195" y="924" text-anchor="middle">DELETE</text>
+    <rect x="234" y="908" width="58" height="24" rx="6" class="box"/><text x="263" y="924" text-anchor="middle">MKCOL</text>
+    <rect x="298" y="908" width="50" height="24" rx="6" class="box"/><text x="323" y="924" text-anchor="middle">MOVE</text>
+    <rect x="354" y="908" width="50" height="24" rx="6" class="box"/><text x="379" y="924" text-anchor="middle">COPY</text>
+    <text x="420" y="924" class="muted">Depth: infinity</text>
+  </g>
+  <text x="62" y="956" font-size="13" class="mono muted">/boot/kernel.js   /etc/user.css   /home/user   /apps   /node_modules</text>
+
+  <text class="note"><tspan x="790" y="890">Files live in the browser's IndexedDB,</tspan><tspan x="790" dy="21">on your machine. The kernel speaks</tspan><tspan x="790" dy="21">WebDAV for them: <tspan class="mono">GET /fs/</tspan> is a directory</tspan><tspan x="790" dy="21">listing, and media streams with 206.</tspan></text>
+
+  <!-- 5. Three ways it runs -->
+  <text x="40" y="1020" class="h">THREE WAYS IT RUNS: THE SAME WOrS ON TOP OF EACH</text>
+
+  <g>
+    <text x="40" y="1056" font-size="17" font-weight="700">WOrS Lite</text>
+    <text x="40" y="1076" font-size="13" class="muted">A fun demo in a browser tab</text>
+    <rect x="40" y="1090" width="360" height="34" rx="8" fill="#7c7cff"/>
+    <text x="220" y="1112" font-size="14" font-weight="700" text-anchor="middle" fill="#fff" style="fill:#fff">WOrS</text>
+    <rect x="40" y="1130" width="360" height="34" rx="8" class="box2"/>
+    <text x="220" y="1152" font-size="13" text-anchor="middle">A tab in any browser</text>
+    <rect x="40" y="1170" width="360" height="34" rx="8" class="box"/>
+    <text x="220" y="1192" font-size="13" text-anchor="middle" class="muted">No host: <tspan class="mono">_host/info</tspan> doesn't answer</text>
+    <rect x="40" y="1210" width="360" height="34" rx="8" class="box"/>
+    <text x="220" y="1232" font-size="13" text-anchor="middle" class="muted">Your computer's own OS</text>
+    <text class="note"><tspan x="40" y="1272">Sites that refuse to be framed can't load in</tspan><tspan x="40" dy="20">its Browser. Nothing to install.</tspan></text>
+  </g>
+
+  <g>
+    <text x="420" y="1056" font-size="17" font-weight="700">WOrS, the desktop app</text>
+    <text x="420" y="1076" font-size="13" class="muted">Electron, so it brings its own Chromium</text>
+    <rect x="420" y="1090" width="360" height="34" rx="8" fill="#7c7cff"/>
+    <text x="600" y="1112" font-size="14" font-weight="700" text-anchor="middle" style="fill:#fff">WOrS</text>
+    <rect x="420" y="1130" width="360" height="34" rx="8" class="box2"/>
+    <text x="600" y="1152" font-size="13" text-anchor="middle">Electron's Chromium</text>
+    <rect x="420" y="1170" width="360" height="34" rx="8" class="box2"/>
+    <text x="600" y="1192" font-size="13" text-anchor="middle"><tspan class="mono">desktop/server.js</tspan>: 127.0.0.1:9677, <tspan class="mono">_host/</tspan></text>
+    <rect x="420" y="1210" width="360" height="34" rx="8" class="box"/>
+    <text x="600" y="1232" font-size="13" text-anchor="middle" class="muted">Windows, macOS or Linux</text>
+    <text class="note"><tspan x="420" y="1272">Every site loads in its Browser, and WOrS</tspan><tspan x="420" dy="20">can fetch from any site, without CORS.</tspan></text>
+  </g>
+
+  <g>
+    <text x="800" y="1056" font-size="17" font-weight="700">WOrS on bare metal</text>
+    <text x="800" y="1076" font-size="13" class="muted">The product: WOrS is the computer's OS</text>
+    <rect x="800" y="1090" width="360" height="34" rx="8" fill="#7c7cff"/>
+    <text x="980" y="1112" font-size="14" font-weight="700" text-anchor="middle" style="fill:#fff">WOrS</text>
+    <rect x="800" y="1130" width="360" height="34" rx="8" class="box2"/>
+    <text x="980" y="1152" font-size="13" text-anchor="middle">Chromium, full screen, in a kiosk (cage)</text>
+    <rect x="800" y="1170" width="360" height="34" rx="8" class="box2"/>
+    <text x="980" y="1192" font-size="13" text-anchor="middle"><tspan class="mono">wors-host</tspan>: the <tspan class="mono">_host/</tspan> API (power, disks, Wi-Fi)</text>
+    <rect x="800" y="1210" width="360" height="34" rx="8" class="box"/>
+    <text x="980" y="1232" font-size="13" text-anchor="middle" class="muted">Debian and Linux, on the hardware</text>
+    <rect x="800" y="1256" width="360" height="56" rx="8" fill="none" stroke="#7c7cff" stroke-dasharray="5 4"/>
+    <text x="816" y="1279" font-size="13" font-weight="700" class="accent">Later: the WOrS kernel, in place of Linux</text>
+    <text x="816" y="1299" font-size="12" class="muted">Boots in QEMU on a branch; its browser engine doesn't yet.</text>
+  </g>
+</svg>
