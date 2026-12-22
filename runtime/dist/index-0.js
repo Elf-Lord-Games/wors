@@ -3226,7 +3226,19 @@ function powerMenu(x, y) {
     } }
   ], { above: true, alignRight: true });
 }
-async function reboot() {
+async function okToEndSession(verb) {
+  const dirty = [...wins.values()].map((w) => w.proc.title || "").filter((t) => t.endsWith(" \u2022")).map((t) => t.slice(0, -2));
+  if (!dirty.length) return true;
+  return sdk_default.confirm(
+    `${dirty.length === 1 ? "This window has" : "These windows have"} unsaved changes:
+${dirty.map((t) => `\u2022 ${t}`).join("\n")}
+
+${verb} anyway, and lose them?`,
+    { title: "Unsaved changes", ok: `${verb} anyway`, danger: true }
+  );
+}
+async function reboot(ask2 = true) {
+  if (ask2 !== false && !await okToEndSession("Restart")) return;
   shuttingDown = true;
   await saveSessionNow();
   if (HOST) {
@@ -3236,10 +3248,11 @@ async function reboot() {
   sessionStorage.setItem("wors-fastboot", "1");
   location.reload();
 }
-function signOut() {
+async function signOut() {
+  if (!await okToEndSession("Sign out")) return;
   localStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem("wors-locked");
-  reboot();
+  reboot(false);
 }
 async function hostPower(action) {
   try {
@@ -3248,6 +3261,7 @@ async function hostPower(action) {
   }
 }
 async function shutdown() {
+  if (!await okToEndSession("Shut down")) return;
   shuttingDown = true;
   sessionStorage.removeItem("wors-locked");
   await saveSessionNow();

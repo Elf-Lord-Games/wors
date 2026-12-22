@@ -85,3 +85,31 @@ test('closing a window with unsaved changes asks first', async ({ page }) => {
   await expect(win).toHaveCount(0);
   expect(await page.evaluate(async () => (await fetch('fs/home/user/untitled.txt')).text())).toBe('A draft worth keeping');
 });
+
+test('shutting down with unsaved work asks once, naming the windows', async ({ page }) => {
+  await desktop(page);
+  for (const name of ['one.txt', 'two.txt']) {
+    await spawn(page, 'notepad', { path: `/home/user/${name}` });
+    const notepad = page.frameLocator(`.wors-window[data-app="notepad"] iframe[src*="${name}"]`);
+    await expect(notepad.getByRole('textbox', { name: 'File path', exact: true })).toHaveValue(`/home/user/${name}`, { timeout: 30000 });
+    await notepad.getByRole('textbox', { name: 'File contents', exact: true }).fill(`draft of ${name}`);
+    await expect(page.locator('.wors-title-text', { hasText: `Notepad: ${name} •` })).toBeVisible();
+  }
+  await spawn(page, 'clock');
+  await expect(page.locator('.wors-window[data-app="clock"]')).toBeVisible({ timeout: 30000 });
+
+  await page.getByRole('button', { name: 'Start' }).click();
+  await page.getByRole('button', { name: 'Power' }).click();
+  await page.getByRole('menuitem', { name: 'Shut down' }).click();
+  const dialog = page.locator('dialog.wors-confirm');
+  await expect(dialog).toContainText('These windows have unsaved changes:\n• Notepad: one.txt\n• Notepad: two.txt');
+  await expect(dialog).not.toContainText('Clock');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('.wors-window')).toHaveCount(3);
+
+  await page.getByRole('button', { name: 'Start' }).click();
+  await page.getByRole('button', { name: 'Power' }).click();
+  await page.getByRole('menuitem', { name: 'Shut down' }).click();
+  await dialog.getByRole('button', { name: 'Shut down anyway' }).click();
+  await expect(page.locator('.wors-shutdown')).toBeVisible();
+});

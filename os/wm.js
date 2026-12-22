@@ -1028,7 +1028,20 @@ function powerMenu(x, y) {
   ], { above: true, alignRight: true });
 }
 
-async function reboot() {
+/**
+ * Restart, Shut down and Sign out close every window. If any of them holds
+ * unsaved work (a title ending in " •", as for closing one window), ask once,
+ * naming them.
+ */
+async function okToEndSession(verb) {
+  const dirty = [...wins.values()].map((w) => w.proc.title || '').filter((t) => t.endsWith(' •')).map((t) => t.slice(0, -2));
+  if (!dirty.length) return true;
+  return W.confirm(`${dirty.length === 1 ? 'This window has' : 'These windows have'} unsaved changes:\n${dirty.map((t) => `• ${t}`).join('\n')}\n\n${verb} anyway, and lose them?`,
+    { title: 'Unsaved changes', ok: `${verb} anyway`, danger: true });
+}
+
+async function reboot(ask = true) {
+  if (ask !== false && !(await okToEndSession('Restart'))) return;
   shuttingDown = true;
   await saveSessionNow();
   if (HOST) { hostPower('reboot'); return; }
@@ -1036,10 +1049,11 @@ async function reboot() {
   location.reload();
 }
 
-function signOut() {
+async function signOut() {
+  if (!(await okToEndSession('Sign out'))) return;
   localStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem('wors-locked');
-  reboot();
+  reboot(false);
 }
 
 async function hostPower(action) {
@@ -1047,6 +1061,7 @@ async function hostPower(action) {
 }
 
 async function shutdown() {
+  if (!(await okToEndSession('Shut down'))) return;
   shuttingDown = true;
   sessionStorage.removeItem('wors-locked');
   await saveSessionNow();
