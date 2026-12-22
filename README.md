@@ -84,7 +84,7 @@ Installed apps are ordinary web pages served from your origin, so, like anything
 
 ## What's in the box
 
-- **Terminal** (`wsh`): `ls cd pwd cat head tail grep wc sort find echo edit touch mkdir rm mv cp trash zip unzip ps top kill open apps curl wget ping install uninstall store chat notify sudo uname date uptime free df dmesg whoami hostname neofetch update panic reboot shutdown gh hack code wasm arm node npm npx`, with pipes, `>` and `>>`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
+- **Terminal** (`wsh`): `ls cd pwd cat head tail grep wc sort find echo edit touch mkdir rm mv cp trash zip unzip ps top kill open apps curl wget ping install uninstall store chat notify sudo uname date uptime free df dmesg whoami hostname neofetch update panic reboot shutdown gh hack code wasm arm node npm npx`, with pipes, `>` and `>>`, `;`, `&&` and `||`, history and tab completion. `http on` prints every syscall each command makes, with its status code and timing.
 - **Files**: places sidebar, thumbnails, Open with, Trash (with restore), zip and unzip, upload or drag and drop, download, and install apps.
 - **Notepad**: edit any file. Editing `/etc/user.css` restyles the OS when you save.
 - **Code**: a code editor with syntax highlighting, a file tree, and a **▶ Run** button that boots the folder you're editing as a WOrS inside WOrS. WOrS is developed in WOrS: `gh repo clone`, edit in Code, `npm install` and `npm run build` (esbuild-wasm, byte-identical to the Node build), `hack --bundles` to boot your copy, `gh pr create` to send it back. See [docs/self-hosting.md](docs/self-hosting.md).
