@@ -80,6 +80,8 @@ function renderList() {
 function renderDetail() {
   const d = $('detail');
   $('main').classList.toggle('showing', !!(current || editing || importing));
+  // On a phone the list and a contact take turns; ◀ goes back to the list, so it shows only when there is one to go back to.
+  $('back').hidden = !(current || editing || importing);
   if (importing) return renderImport(d);
   if (editing) return renderForm(d);
   const person = people.find((p) => p.path === current);

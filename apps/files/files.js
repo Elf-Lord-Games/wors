@@ -39,6 +39,8 @@ async function nav(p, push = true) {
   try {
     let list = await fs.list(target);
     if (target === TRASH) list = list.filter((e) => e.name !== '.trashinfo.json');
+    // The Trash has its own place in the sidebar; Home doesn't need to show it as a folder too.
+    else list = list.filter((e) => norm(e.name, target) !== TRASH);
     if (push && target !== cwd) history_.push(cwd);
     cwd = target;
     selected = null;

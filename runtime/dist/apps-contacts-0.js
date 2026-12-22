@@ -1908,6 +1908,7 @@ function renderList() {
 function renderDetail() {
   const d = $("detail");
   $("main").classList.toggle("showing", !!(current || editing || importing));
+  $("back").hidden = !(current || editing || importing);
   if (importing) return renderImport(d);
   if (editing) return renderForm(d);
   const person = people.find((p) => p.path === current);
