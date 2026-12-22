@@ -1405,6 +1405,7 @@ Things to try:
     const method = req.method.toUpperCase();
     const no = (what) => err(403, `EACCES: ${app} can't ${what}`, m);
     if (!/^[a-z0-9-]{1,63}$/.test(app)) return no("be named that");
+    if (hasSudo(req)) return kind === "fs" && within(path, "/etc/grants") ? no("change its own permissions") : null;
     if (kind === "fs") {
       const reads = ["GET", "HEAD", "OPTIONS", "PROPFIND", "COPY"].includes(method);
       if (!await appMay(m, app, path, !reads)) return no(`${reads ? "read" : "change"} '${path}'`);

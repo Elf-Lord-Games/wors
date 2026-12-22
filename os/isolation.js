@@ -3,7 +3,7 @@
  * the window manager runs in QuickJS, which has no MessageChannel. Which app a window is comes
  * from its frame's data-app and data-app-origin, which only the window manager writes.
  */
-import { pickDialog } from './sdk.js';
+import { pickDialog, confirmDialog } from './sdk.js';
 
 const base = new URL('../', import.meta.url).href;
 const root = new URL(base);
@@ -17,6 +17,20 @@ function fail(reply, status, message) {
   reply.postMessage({ status, statusText: '', headers: [['Content-Type', 'text/plain; charset=utf-8']], body: new TextEncoder().encode(`${status} ${message}`).buffer });
 }
 
+const VERBS = { GET: 'read', HEAD: 'read', PROPFIND: 'list', PUT: 'write', DELETE: 'delete', MOVE: 'move', COPY: 'copy', MKCOL: 'create the folder', POST: 'use', PATCH: 'change' };
+let asking = Promise.resolve(); // one sudo prompt at a time
+
+/** sudo from an isolated app: ask the person, naming the app and exactly what it wants. */
+function askSudo(app, method, rel) {
+  const what = rel.startsWith('fs/') ? decodeURIComponent(rel.slice(2)) : '/' + rel;
+  const verb = VERBS[method] || method;
+  const ask = asking.then(() => confirmDialog(
+    `${app.title} wants to ${verb} ${what} with administrator rights. Only allow this if you asked ${app.title} to do it.`,
+    { title: `Allow ${app.title} to ${verb} ${what}?`, ok: 'Allow once', cancel: "Don't allow", danger: true }));
+  asking = ask.catch(() => false);
+  return ask;
+}
+
 async function relay(app, q, reply) {
   let target;
   try { target = new URL(String(q.url || '/').replace(/^\/+/, ''), base); } catch { return fail(reply, 400, 'Bad Request'); }
@@ -24,7 +38,14 @@ async function relay(app, q, reply) {
   if (rel === null) return fail(reply, 403, 'Forbidden: outside WOrS');
   if (/^(?:vm\/[^/]+\/)?(?:_host|hack)(?:\/|$)/.test(rel)) return fail(reply, 403, `Forbidden: ${app.name} can't reach the host or dev machines`);
   const headers = new Headers();
-  for (const [k, v] of Array.isArray(q.headers) ? q.headers : []) {
+  const method = String(q.method || 'GET').toUpperCase();
+  const sent = Array.isArray(q.headers) ? q.headers : [];
+  if (sent.some(([k]) => String(k).toLowerCase() === 'x-wors-sudo')) {
+    if (/^(?:vm\/[^/]+\/)?fs\/etc\/grants(?:\/|$)/.test(rel)) return fail(reply, 403, `Forbidden: ${app.name} can't change its own permissions`);
+    if (!(await askSudo(app, method, rel))) return fail(reply, 403, 'Forbidden: you said no');
+    headers.set('X-WOrS-Sudo', 'allowed by the person, once');
+  }
+  for (const [k, v] of sent) {
     const key = String(k).toLowerCase();
     if (key.startsWith('x-wors-') && key !== 'x-wors-parents') continue;
     if (key === 'destination') {
@@ -34,7 +55,6 @@ async function relay(app, q, reply) {
     try { headers.append(k, v); } catch { /* a header fetch won't send */ }
   }
   headers.set('X-WOrS-App', app.name);
-  const method = String(q.method || 'GET').toUpperCase();
   try {
     const res = await fetch(target.href, { method, headers, body: method === 'GET' || method === 'HEAD' ? null : q.body, cache: 'no-store' });
     const body = method === 'HEAD' ? null : await res.arrayBuffer();
