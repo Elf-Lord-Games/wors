@@ -84,11 +84,12 @@ test('adding to Media Player keeps a song that has the same name', async ({ page
   expect(await get(page, '/home/user/Music/song.mp3')).toBe('the first song');
 });
 
-test("Task Manager doesn't pass off invented memory figures as measured", async ({ page }) => {
+test('Task Manager shows no invented memory figures', async ({ page }) => {
   await desktop(page);
   await spawn(page, 'taskmgr');
   const tm = page.frameLocator('.wors-window[data-app="taskmgr"] iframe');
-  const th = tm.locator('thead th').nth(4);
-  await expect(th).toHaveText('Memory (made up)', { timeout: 30000 });
-  await expect(th).toHaveAttribute('title', /nothing here is measured/);
+  await expect(tm.locator('#rows tr').first()).toContainText('End task', { timeout: 30000 });
+  await expect(tm.locator('thead').first().locator('th')).toHaveText(['PID', 'Name', 'State', 'Priority', '']);
+  await expect(tm.locator('#rows tr').first().locator('td')).toHaveCount(5);
+  await expect(tm.locator('.stat')).toHaveText([/processes/, /kernels running/, /disk/]);
 });
