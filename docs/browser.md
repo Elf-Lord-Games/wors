@@ -9,7 +9,7 @@ The Browser ([`apps/browser`](../apps/browser)) is meant to be someone's everyda
 | Every site loads | ✅ | ✅ | ✅ | Sites that send `X-Frame-Options` or `frame-ancestors` get a 403 page with "open in a real tab" |
 | Tabs: new, close, drag, reopen closed, tab menu | ✅ | ✅ | ✅ | ✅ |
 | Ctrl+click, middle-click and `target=_blank` open tabs | ✅ | ✅ | ✅ | In your files and WOrS pages; on other sites the host browser opens a real tab |
-| Address bar follows links, back and forward per tab | ✅ | ✅ | ✅ | Only inside your files and WOrS pages (other sites are sealed off) |
+| Address bar follows links, back and forward per tab | ✅ | ✅ | ✅ | Only inside your files and WOrS pages (other sites are sealed off; the Browser says when one has moved on) |
 | Address bar search and suggestions (history, bookmarks) | ✅ | ✅ | ✅ | ✅ |
 | History, history page | ✅ | ✅ | ✅ | Visits you start; not links followed inside other sites |
 | Bookmarks: bar, Ctrl+D, manager | ✅ | ✅ | ✅ | ✅ |

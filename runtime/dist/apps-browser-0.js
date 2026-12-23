@@ -2361,6 +2361,7 @@ function updateChrome() {
   if (!t) return;
   renderTab(t);
   if (document.activeElement !== $("url")) $("url").value = displayUrl(t.page && t.page !== "wors:error" ? t.page : currentUrl(t));
+  $("url").title = t.moved ? MOVED : "";
   $("back").disabled = t.pos <= 0;
   $("fwd").disabled = t.pos >= t.hist.length - 1;
   updateStar();
@@ -2377,6 +2378,7 @@ function updateStar() {
   $("star").title = on2 ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
   $("star").disabled = !u || u === NEWTAB;
 }
+var MOVED = "This page went somewhere else. WOrS Lite can't see where, so the address bar shows the last address it knows. WOrS Unchained can.";
 var status = (s) => {
   $("status").textContent = s;
 };
@@ -2422,6 +2424,7 @@ function load(t) {
   t.error = null;
   t.caps = [];
   t.adopted = false;
+  t.moved = false;
   if (url2.startsWith("wors:")) {
     if (t === cur()) status("");
     t.page = url2;
@@ -2508,6 +2511,7 @@ function onReport(t, { url: url2, title, icon }) {
     t.pos = t.hist.length - 1;
     moved = true;
   }
+  t.moved = false;
   t.hist[t.pos].title = title || "";
   t.title = title || host(url2) || displayUrl(url2).split("/").pop() || url2;
   if (icon !== void 0) t.icon = icon;
@@ -2538,6 +2542,13 @@ function onFrameLoad(t) {
   }
   t.adopted = false;
   t.caps = same ? ["find", "zoom", "print"] : [];
+  if (!same && !unchained) {
+    if (!t.expect) {
+      t.moved = true;
+      if (t === cur()) status(MOVED);
+    }
+    t.expect = false;
+  }
   if (!same && unchained) {
     t.needZoom = true;
     t.frame.contentWindow.postMessage({ worsUnchained: "adopt", token: t.token }, "*");

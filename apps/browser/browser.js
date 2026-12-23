@@ -566,6 +566,7 @@ function updateChrome() {
   if (!t) return;
   renderTab(t);
   if (document.activeElement !== $('url')) $('url').value = displayUrl(t.page && t.page !== 'wors:error' ? t.page : currentUrl(t));
+  $('url').title = t.moved ? MOVED : '';
   $('back').disabled = t.pos <= 0;
   $('fwd').disabled = t.pos >= t.hist.length - 1;
   updateStar();
@@ -583,6 +584,7 @@ function updateStar() {
   $('star').disabled = !u || u === NEWTAB;
 }
 
+const MOVED = "This page went somewhere else. WOrS Lite can't see where, so the address bar shows the last address it knows. WOrS Unchained can.";
 const status = (s) => { $('status').textContent = s; };
 
 /* ---------------------------------------------------------------- session */
@@ -620,6 +622,7 @@ function load(t) {
   t.error = null;
   t.caps = [];
   t.adopted = false;
+  t.moved = false;
   if (url.startsWith('wors:')) {
     if (t === cur()) status('');
     t.page = url;
@@ -685,6 +688,7 @@ function onReport(t, { url, title, icon }) {
     t.pos = t.hist.length - 1;
     moved = true;
   }
+  t.moved = false;
   t.hist[t.pos].title = title || '';
   t.title = title || host(url) || displayUrl(url).split('/').pop() || url;
   if (icon !== undefined) t.icon = icon;
@@ -714,6 +718,11 @@ function onFrameLoad(t) {
   } catch { /* cross-origin */ }
   t.adopted = false;
   t.caps = same ? ['find', 'zoom', 'print'] : [];
+  if (!same && !unchained) {
+    // A second load we didn't ask for: a link, a form or a redirect inside the page.
+    if (!t.expect) { t.moved = true; if (t === cur()) status(MOVED); }
+    t.expect = false;
+  }
   if (!same && unchained) {
     // Ask the extension's script in the page to report in. It swallows this
     // message, so the page never learns the token and can't fake reports.
