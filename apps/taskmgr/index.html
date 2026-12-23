@@ -24,13 +24,12 @@
 <body>
   <div class="stats">
     <div class="stat"><b id="sProcs">-</b><span>processes</span></div>
-    <div class="stat"><b id="sMem">-</b><span>RAM (reported, not real)</span></div>
     <div class="stat"><b id="sKernels">-</b><span>kernels running</span></div>
     <div class="stat"><b id="sDisk">-</b><span>disk (IndexedDB, real)</span></div>
   </div>
   <div class="content">
     <table>
-      <thead><tr><th>PID</th><th>Name</th><th>State</th><th>Priority</th><th title="The kernel picks this number when the process starts. A web page can't measure how much memory one of its frames uses, so nothing here is measured.">Memory (made up)</th><th></th></tr></thead>
+      <thead><tr><th>PID</th><th>Name</th><th>State</th><th>Priority</th><th></th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <h3>Machines</h3>
@@ -50,12 +49,11 @@
       try {
         const [list, mem, machines] = await Promise.all([proc.list(), req('GET', 'sys/meminfo').then((r) => r.json()), req('GET', 'sys/machines').then((r) => r.json())]);
         $('sProcs').textContent = list.length;
-        $('sMem').textContent = (mem.ram.reportedMB / 1024).toFixed(1) + ' GB';
         $('sKernels').textContent = `${mem.kernels.running} (${mem.kernels.bundled} bundled)`;
         $('sDisk').textContent = W.fmtBytes(mem.storage.usedBytes);
         $('rows').innerHTML = list.map((p) => `<tr class="${p.bundled ? 'bundled' : ''}">
           <td class="num">${p.pid}</td><td>${esc(p.icon || '')} ${esc(p.title || p.name)}</td><td>${STATE[p.state] || esc(p.state)}</td>
-          <td class="num">${p.priority || 0}</td><td class="num">${p.mem} MB</td>
+          <td class="num">${p.priority || 0}</td>
           <td>${p.pid === 1 ? '<button data-kill="1" class="danger" title="Go on.">End task</button>' : `<button data-kill="${p.pid}">End task</button>`}</td></tr>`).join('');
         $('machines').innerHTML = machines.map((m) => `<tr><td class="mono">${esc(m.machine)}${m.machine === W.machine ? ' (this one)' : ''}</td><td class="num">${m.processes}</td>
           <td>${m.booted ? new Date(m.booted).toLocaleTimeString() : '-'}</td>

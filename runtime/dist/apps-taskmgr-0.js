@@ -1720,12 +1720,11 @@ async function refresh() {
   try {
     const [list, mem, machines] = await Promise.all([proc.list(), req("GET", "sys/meminfo").then((r) => r.json()), req("GET", "sys/machines").then((r) => r.json())]);
     $("sProcs").textContent = list.length;
-    $("sMem").textContent = (mem.ram.reportedMB / 1024).toFixed(1) + " GB";
     $("sKernels").textContent = `${mem.kernels.running} (${mem.kernels.bundled} bundled)`;
     $("sDisk").textContent = sdk_default.fmtBytes(mem.storage.usedBytes);
     $("rows").innerHTML = list.map((p) => `<tr class="${p.bundled ? "bundled" : ""}">
           <td class="num">${p.pid}</td><td>${esc(p.icon || "")} ${esc(p.title || p.name)}</td><td>${STATE[p.state] || esc(p.state)}</td>
-          <td class="num">${p.priority || 0}</td><td class="num">${p.mem} MB</td>
+          <td class="num">${p.priority || 0}</td>
           <td>${p.pid === 1 ? '<button data-kill="1" class="danger" title="Go on.">End task</button>' : `<button data-kill="${p.pid}">End task</button>`}</td></tr>`).join("");
     $("machines").innerHTML = machines.map((m) => `<tr><td class="mono">${esc(m.machine)}${m.machine === sdk_default.machine ? " (this one)" : ""}</td><td class="num">${m.processes}</td>
           <td>${m.booted ? new Date(m.booted).toLocaleTimeString() : "-"}</td>
