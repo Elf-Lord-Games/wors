@@ -138,6 +138,24 @@ test('installs apps into the filesystem, runs them from fs/, and uninstalls them
   expect(errors).toEqual([]);
 });
 
+test('an app can come with a config file from the store: KeeWeb is told that it may run in a frame', async ({ page, context }) => {
+  const k = app('KeeWeb').install;
+  const index = '<!DOCTYPE html><title>Fake KeeWeb</title><p id="ok">refused</p><script>fetch(new URLSearchParams(location.search).get("config")).then((r) => r.json()).then((c) => { if (c.settings.allowIframes) document.getElementById("ok").textContent = "allowed"; });</script>';
+  await context.route(`https://data.jsdelivr.com/v1/packages/gh/${k.gh}@${k.ref}?structure=flat`, (route) => route.fulfill({
+    headers: cors, json: { files: [{ name: '/index.html', hash: 'x', size: index.length }] },
+  }));
+  await context.route(`https://cdn.jsdelivr.net/gh/${k.gh}@${k.ref}/index.html`, (route) => route.fulfill({ headers: cors, contentType: 'text/plain', body: index }));
+  await signIn(page);
+  await page.evaluate(async () => {
+    const { INSTALLABLE } = await import('/apps/store/installable.js');
+    const { install } = await import('/apps/store/install.js');
+    const W = await import('/os/sdk.js');
+    await W.launch(await install(INSTALLABLE.find((a) => a.name === 'KeeWeb')));
+  });
+  await expect(page.frameLocator('.wors-window[data-app="keeweb"] iframe').locator('#ok')).toHaveText('allowed', { timeout: 30000 });
+  expect(await text(page, 'fs/apps/keeweb/index.html')).toBe(index);
+});
+
 test('store install works from the Terminal too', async ({ page, context }) => {
   const t = app('Tetris').install;
   const files = { 'index.html': '<!DOCTYPE html><title>Fake Tetris</title><p>Press Space</p>', 'texture.jpg': 'jpeg-ish' };
