@@ -337,6 +337,23 @@ test('WOrS Lite says why a feature cannot reach another site', async ({ page }) 
   expect(errors).toEqual([]);
 });
 
+test("WOrS Lite says when another site's page has moved on", async ({ page }) => {
+  const errors = appErrors(page);
+  await signIn(page);
+  const b = await openBrowser(page, { url: `${OTHER}/a.html` });
+  await expect.poll(() => !!pageFrame(page, 'a.html')).toBe(true);
+  await expect(activeTab(b)).not.toHaveClass(/loading/, { timeout: 15000 });
+  await expect(b.locator('#status')).not.toContainText('went somewhere else');
+  await pageFrame(page, 'a.html').evaluate(() => { location.href = 'b.html'; });
+  await expect(b.locator('#status')).toContainText('went somewhere else');
+  await expect(b.locator('#url')).toHaveAttribute('title', /last address it knows/);
+  await visit(page, b, `${OTHER}/a.html`);
+  await expect(b.locator('#url')).toHaveAttribute('title', '');
+  await expect(activeTab(b)).not.toHaveClass(/loading/, { timeout: 15000 });
+  await expect(b.locator('#status')).not.toContainText('went somewhere else');
+  expect(errors).toEqual([]);
+});
+
 test('a private window keeps no history and says so', async ({ page }) => {
   const errors = appErrors(page);
   await signIn(page);
