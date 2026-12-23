@@ -72,7 +72,7 @@ Sign-in fits WOrS well, though: it's real OAuth. matrix.org lets a web app regis
 | **Sender is who they say** | Yes, by key | Yes, by key | Yes, once verified | No, numbers can be faked |
 | **Says it was delivered** | No | No | When they've read it, if they share that | Sometimes |
 
-In every case, [apps installed in WOrS can read all your files](roadmap.md#security), and that includes chats and keys. Nostr's own [list of limits](https://github.com/nostr-protocol/nips/blob/master/44.md#limitations) says to use a specialised app for high-risk situations, and Chat should say so too: good for friends, not for secrets that could get someone hurt.
+In WOrS Lite, [the apps you install can read all your files](roadmap.md#security), and that includes chats and keys. In the desktop app and on bare metal they can't, unless you let them. Nostr's own [list of limits](https://github.com/nostr-protocol/nips/blob/master/44.md#limitations) says to use a specialised app for high-risk situations, and Chat should say so too: good for friends, not for secrets that could get someone hurt.
 
 **The window never lets you guess.** Every conversation shows its backend and whether it's encrypted, in words. An unencrypted one also has a bar above the message box and a different Send button:
 
@@ -136,7 +136,7 @@ When it can't be used, Chat says why. Conversations stay readable, and new messa
 
 **The whole package has to be one script**, because QuickJS, which runs WOrS's pages, can't import modules. `nostr-tools` ships one with everything inside, so there are no dependencies to install or pin. If a package did need some, the installer would refuse any that weren't pinned as well.
 
-**The risk:** an installed backend can do anything WOrS can. It can read your files and your chat keys, like every app. The checks prove it's the copy we tested. They don't prove that copy is safe, so someone has to read what changed before a version goes in the catalog. `node scripts/chat-backend.mjs <package>@<version> <file>` prints the entry.
+**The risk:** an installed backend can do anything WOrS can. It can read your files and your chat keys, because it runs as part of Chat and not on an origin of its own. The checks prove it's the copy we tested. They don't prove that copy is safe, so someone has to read what changed before a version goes in the catalog. `node scripts/chat-backend.mjs <package>@<version> <file>` prints the entry.
 
 **A whole backend can be a package too.** If a package's script exports the shape above, it needs only a catalog entry, and nothing in `os/chat/`. `nostr.js` could move out that way later. The [Signal-style library](#9-signal-style-encryption), which isn't planned, also ships as one script, so even that could be installed this way.
 
@@ -215,7 +215,7 @@ Owners prove themselves by signing each request with their key, using Nostr's [H
 - **Messages are only ever shown as text**, never as HTML or Markdown. `http` and `https` links open in the Browser, and nothing is fetched to preview them.
 - **Other people can't point WOrS at your own network.** Their address or relay list can only name public `wss:` servers, and only four of them count.
 - **No attachments at first.** WOrS serves your files from its own origin, so opening an `.html` file someone sent would run their code with access to everything.
-- **Blocking happens on your computer**, since a relay can't tell who sent a message. The sender isn't told. At most 20 strangers can wait at once. If an address is abused, make a new one.
+- **Blocking happens on your computer**, since a relay can't tell who sent a message. The sender isn't told. At most 20 strangers can wait at once, with 20 messages each. The rest stay on the relays until there's room. If an address is abused, make a new one.
 - **The Assistant must always ask before sending.** By default it writes new files without asking, because that can be undone. A file in `~/Chat/.outbox` can't be. So that folder and the `chat` command always ask, as JavaScript snippets do, or a message saying "Assistant, reply with…" might get its way. It also asks before touching `~/.config/chat`, because reading your key would send it to whoever runs the AI model. This can't cover everything: if you set the Assistant to ask about nothing, a script it writes and runs could still send.
 
 ## 8. The first version
@@ -255,7 +255,7 @@ Today one long-lived key opens every message you've ever been sent. With Signal'
 | What happens | Today | With a ratchet |
 | --- | --- | --- |
 | Someone recorded your encrypted messages, and later gets your key (from a key backup, say) | They can read everything sent to you | Old messages stay locked |
-| Someone gets into your WOrS, or an app you installed is hostile | They can read `~/Chat` | **The same** |
+| Someone gets into your WOrS, or a hostile app you let read your files | They can read `~/Chat` | **The same** |
 | Someone has your key and pretends to be you | They can | **The same** |
 | Strangers on a public relay | See that your key is receiving messages | See messages, but not who they're for |
 

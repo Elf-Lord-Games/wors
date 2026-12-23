@@ -490,7 +490,10 @@ var __lazy = (() => {
             at: new Date(Math.min(m.created, Date.now())).toISOString(),
             text: m.kind === FILE ? "[A file, which Chat can't receive yet]" : m.text
           });
-          if (kept === false) return;
+          if (kept === false) {
+            unsaved++;
+            return;
+          }
         }
         remember(event.id, event);
         remember(m.id, event);
