@@ -3,7 +3,8 @@
  * /apps/<slug>/ and run it from the WOrS filesystem, offline.
  *
  * An install source is { gh: 'owner/repo', ref, path, entry, exclude } or
- * { npm: 'package', version, path, entry, exclude }. Files come from jsDelivr,
+ * { npm: 'package', version, path, entry, exclude }, either with `add`,
+ * files of ours to write next to the app's. Files come from jsDelivr,
  * which mirrors GitHub and npm with CORS headers and lists a package's files.
  * jsDelivr won't serve GitHub repositories over 50 MB, so for those the list
  * comes from GitHub's API and the files from raw.githubusercontent.com, both
@@ -122,7 +123,8 @@ export async function install(app, { bundled = true, onProgress = () => {}, conc
   const entry = trimSlashes(src.entry || 'index.html');
   const { via, files } = await listFiles(src);
   if (!files.length) throw new InstallError(404, 'Not Found', `no files at ${sourceId(src)}`);
-  if (!files.some((f) => f.path === entry)) throw new InstallError(404, 'Not Found', `${entry} isn't in ${sourceId(src)}, so there's nothing to open`);
+  const add = Object.entries(src.add || {});
+  if (!files.some((f) => f.path === entry) && !add.some(([p]) => p === entry)) throw new InstallError(404, 'Not Found', `${entry} isn't in ${sourceId(src)}, so there's nothing to open`);
   const totalBytes = files.reduce((a, f) => a + f.size, 0);
   const progress = { done: 0, total: files.length, bytes: 0, totalBytes, file: '', via };
   onProgress({ ...progress });
@@ -142,6 +144,7 @@ export async function install(app, { bundled = true, onProgress = () => {}, conc
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker));
+    for (const [p, body] of add) await fs.write(`${root}/${p}`, body, { parents: true });
   } catch (e) {
     queue.length = 0;
     await fs.rm(root, { recursive: true }).catch(() => {});

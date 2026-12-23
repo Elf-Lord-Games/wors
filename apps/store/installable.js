@@ -7,7 +7,8 @@
  *      or  { npm: 'package', version, path, entry, exclude }
  * Refs are pinned to a commit or a version, so an install today gets the same
  * bytes as an install next year. `exclude` lists files and folders (ending in
- * /) the app doesn't need. Every one of these was installed in WOrS and run
+ * /) the app doesn't need. `add` is small files of ours, { path: text }, to put
+ * next to the app's own, such as a config file. Every one of these was installed in WOrS and run
  * from fs/ before it was listed. Checked December 2026.
  *
  * Licenses: each app comes from its authors' own repository or package, under
@@ -20,7 +21,12 @@ export const INSTALLABLE = [
   // Office
   { name: 'KeeWeb', icon: '🔐', category: 'Office', license: 'MIT', size: '8.4 MB',
     desc: 'A password manager for KeePass (.kdbx) files. Encrypted, offline, and on plain http it warns you about plain http, which is fair.',
-    install: { gh: 'keeweb/keeweb', ref: 'ddd73ad740ee2a51c8c4bfb7b4617db5e076f3f3' } },
+    install: { gh: 'keeweb/keeweb', ref: 'ddd73ad740ee2a51c8c4bfb7b4617db5e076f3f3', entry: 'wors.html',
+      // KeeWeb won't start in a frame unless its config says so, and every WOrS window is a frame.
+      add: {
+        'wors.html': '<!DOCTYPE html><title>KeeWeb</title><script>location.replace("index.html?config=wors.json")</script>',
+        'wors.json': '{"settings":{"allowIframes":true}}',
+      } } },
   { name: 'Luckysheet', icon: '📊', category: 'Office', license: 'MIT', size: '10.6 MB',
     desc: 'An Excel-like spreadsheet: formulas, charts, pivot tables, conditional formatting. Opens on a demo workbook; your edits stay in its local cache. (For .xlsx, .ods and .csv files in your filesystem, use the built-in Sheets.)',
     install: { npm: 'luckysheet', version: '2.1.13', path: 'dist' } },

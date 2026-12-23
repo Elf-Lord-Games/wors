@@ -1754,7 +1754,16 @@ var INSTALLABLE = [
     license: "MIT",
     size: "8.4 MB",
     desc: "A password manager for KeePass (.kdbx) files. Encrypted, offline, and on plain http it warns you about plain http, which is fair.",
-    install: { gh: "keeweb/keeweb", ref: "ddd73ad740ee2a51c8c4bfb7b4617db5e076f3f3" }
+    install: {
+      gh: "keeweb/keeweb",
+      ref: "ddd73ad740ee2a51c8c4bfb7b4617db5e076f3f3",
+      entry: "wors.html",
+      // KeeWeb won't start in a frame unless its config says so, and every WOrS window is a frame.
+      add: {
+        "wors.html": '<!DOCTYPE html><title>KeeWeb</title><script>location.replace("index.html?config=wors.json")<\/script>',
+        "wors.json": '{"settings":{"allowIframes":true}}'
+      }
+    }
   },
   {
     name: "Luckysheet",
@@ -1975,7 +1984,8 @@ async function install2(app, { bundled: bundled2 = true, onProgress = () => {
   const entry = trimSlashes(src.entry || "index.html");
   const { via, files: files2 } = await listFiles(src);
   if (!files2.length) throw new InstallError(404, "Not Found", `no files at ${sourceId(src)}`);
-  if (!files2.some((f) => f.path === entry)) throw new InstallError(404, "Not Found", `${entry} isn't in ${sourceId(src)}, so there's nothing to open`);
+  const add = Object.entries(src.add || {});
+  if (!files2.some((f) => f.path === entry) && !add.some(([p]) => p === entry)) throw new InstallError(404, "Not Found", `${entry} isn't in ${sourceId(src)}, so there's nothing to open`);
   const totalBytes = files2.reduce((a, f) => a + f.size, 0);
   const progress = { done: 0, total: files2.length, bytes: 0, totalBytes, file: "", via };
   onProgress({ ...progress });
@@ -1994,6 +2004,7 @@ async function install2(app, { bundled: bundled2 = true, onProgress = () => {
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, files2.length) }, worker));
+    for (const [p, body] of add) await fs.write(`${root}/${p}`, body, { parents: true });
   } catch (e) {
     queue.length = 0;
     await fs.rm(root, { recursive: true }).catch(() => {
