@@ -63,6 +63,34 @@ test('only so many strangers can wait, and each can only say so much', T, async 
   await end();
 });
 
+test('what a stranger said past the limit arrives once you accept them, and room for another lets them in', T, async () => {
+  const { net, ada, grace, g, end } = await pair();
+  for (let i = 1; i <= 23; i++) await ada.store.queue(g, `m${i}`);
+  await until(() => net.boxes.get('grace1')?.length === 3, 'three to be left on the server');
+  await grace.store.accept((await grace.store.people())[0], 'Ada');
+  await until(async () => (await grace.texts('ada')).length === 23, 'the other three', 5000);
+  const from = (who) => net.deliver('grace1', { type: 'message', id: `id-${who}`, from: who, address: `fake:${who}`, short: who, text: 'hi', at: new Date().toISOString(), encrypted: true });
+  for (let i = 0; i < 21; i++) await from(`s${i}`);
+  const waiting = async () => (await grace.store.people()).filter((p) => p.state === 'request').map((p) => p.key);
+  assert.ok(!(await waiting()).includes('s20'));
+  await grace.store.forget((await grace.store.people()).find((p) => p.key === 's0'));
+  await until(async () => (await waiting()).includes('s20'), 'the next stranger', 5000);
+  await end();
+});
+
+test("deleting someone takes back what hadn't gone, so a new person by that name never gets it", T, async () => {
+  const { net, ada, g, end } = await pair();
+  net.next = { result: { state: 'waiting', status: 503 } };
+  await ada.store.queue(g, 'only for the first Grace');
+  await until(async () => (await ada.store.outbox())[0]?.retry);
+  await ada.store.forget(g);
+  await ada.add('fake', 'fake:other', 'Grace');
+  await pause(400);
+  assert.equal(net.boxes.get('other'), undefined);
+  assert.deepEqual(await ada.store.outbox(), []);
+  await end();
+});
+
 test("a message that can't be saved isn't counted as received", T, async () => {
   const { net, grace, end } = await pair();
   const ev = { type: 'message', id: 'k', from: 'ada1', address: 'fake:ada1', short: 'ada1', text: 'keep me', at: new Date().toISOString(), encrypted: true };

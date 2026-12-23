@@ -172,6 +172,22 @@ test('a backlog bigger than a relay hands over at once arrives whole', T, async 
   assert.deepEqual(await grace.texts('ada'), [...Array(35).keys()].map((i) => `m${i}`));
 });
 
+test('a relay is read again from where a stranger ran out of room, however long you take to answer', T, async () => {
+  const s = await twoRelays(), grace = machine({ nostr }), key = generateSecretKey(), file = '/home/user/Chat/.state/nostr.json';
+  const url = s.relays[0].url, mark = async () => (await grace.store.readJson(file, {})).synced?.[url];
+  await grace.turnOn('nostr', s.answers[1]);
+  const before = now() - 100;
+  await grace.store.writeJson(file, { synced: { [url]: before }, seen: {} });
+  for (let i = 0; i < 23; i++) s.relays[0].put(wrap(key, getPublicKey(keyOf(grace)), { id: String(i), text: `m${i}`, at: new Date(Date.now() - 60000 + i * 1000).toISOString() }).event);
+  await grace.boot();
+  const p = await until(async () => { const x = (await grace.store.people())[0]; return x?.waiting === 20 && x; }, 'the first 20');
+  await quiet(700);
+  assert.equal(await mark(), before, 'three are still on the relay, so it is not read to the end');
+  await grace.store.accept(p, 'Ada');
+  await until(async () => (await grace.texts('ada')).length === 23, 'the other three');
+  await until(async () => (await mark()) > before, 'the mark to move on');
+});
+
 test('refusals become statuses', T, async () => {
   assert.deepEqual(['pow: 28', 'blocked: no', 'rate-limited: slow', 'invalid: big', 'restricted: x', 'auth-required: x', 'error: x', 'what'].map(refusal), [428, 403, 429, 400, 403, 401, 502, 502]);
   const { ada, g, relays } = await pair();

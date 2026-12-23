@@ -30,6 +30,7 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
   let run = null; // {stop, done, accounts}
   let status = null, statusTimer = null;
   let tries = new Map(); // outbox id -> {n, due, retry}
+  let left = new Map(); // backend and key -> whose messages were left on the server, for want of room
 
   /* ---------------------------------------------------------- status */
 
@@ -67,7 +68,17 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
       return true;
     });
     if (news) tell(news);
+    if (!kept) left.set(`${name}/${ev.from}`, { name, key: ev.from });
     return kept;
+  }
+
+  /** You accepted someone, or answered a stranger. If that made room for what was left on the server, read it again. */
+  async function makeRoom() {
+    if (!left.size) return;
+    const people = await store.people();
+    const full = people.filter((p) => p.state === 'request').length >= MAX_REQUESTS;
+    const fits = ({ name, key }) => { const p = people.find((x) => x.backend === name && x.key === key); return p ? p.state !== 'request' : !full; };
+    if ([...left.values()].some(fits)) { left = new Map(); await refresh(true); }
   }
 
   function tell(person) {
@@ -194,7 +205,7 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
     mine.done = turn(signal, async () => {
       if (signal.aborted) return;
       status = { on: true, since: new Date().toISOString(), refused: 0, backends: {} };
-      tries = new Map();
+      tries = new Map(); left = new Map();
       await Promise.all(Object.keys(accounts).map(async (name) => {
         try { mine.backends[name] = typeof backends[name] === 'function' ? await backends[name]() : backends[name]; } catch (e) {
           if (!e.status) log(e);
@@ -250,6 +261,7 @@ export function createChat({ fs, backends, WebSocket, fetch, notify = () => {}, 
       if (paths.some((p) => Object.keys(backends).some((name) => p === accountFile(name)))) refresh();
       // npm installed or removed something. Was it what we're missing?
       else if (paths.includes(NPM_WORLD) && run && Object.keys(run.missing).length) refresh(true);
+      if (paths.includes(PEOPLE)) makeRoom().catch(log);
       if (paths.some((p) => p === CHAT || p === OUTBOX || p?.startsWith(`${OUTBOX}/`) || p === PEOPLE)) pump();
     },
     /** The network is back, or the computer woke up: don't wait for the next try. */

@@ -119,6 +119,7 @@ async function turnOn(me) {
   await chat.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(chat.locator('#pill')).toHaveText('Nostr: 2 of 2 relays', { timeout: 20000 });
   await chat.getByRole('button', { name: 'My address', exact: true }).click();
+  await expect(chat.locator('#appsSee')).toContainText(me.origin === ORIGIN ? "can't read your messages or keys unless you let them" : 'In WOrS Lite, every app you install can read all your files'); // a plain web server can't keep apps apart
   me.address = await chat.locator('#address').textContent();
 }
 async function add(me, them, name, first = '') {

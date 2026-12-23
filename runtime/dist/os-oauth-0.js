@@ -8,7 +8,7 @@ document.getElementById("client2").textContent = client;
 var SCOPES = {
   fs: ["Read, write and delete all your files", "Including the kernel. Especially the kernel."],
   proc: ["Start and kill processes", "Every window you open, and init."],
-  install: [`Install ${qs.get("package") || "nothing"}`, `A package from ${qs.get("from") || "nowhere"}: ${qs.get("size") || "of unknown size"}. It can read all your files, like everything installed in WOrS.`],
+  install: [`Install ${qs.get("package") || "nothing"}`, `A package from ${qs.get("from") || "nowhere"}: ${qs.get("size") || "of unknown size"}. It runs as part of WOrS, so it can read all your files.`],
   chat: ["Send and receive messages", `It will connect to ${qs.getAll("server").join(", ") || "no servers"}, and to the relays of people you write to. It stays connected while WOrS is open.`],
   soul: ["Access your soul", "Optional. Required."]
 };
