@@ -365,7 +365,11 @@ const flags = (args) => {
   }
   return [f, rest];
 };
-const P = (p) => norm(p, cwd);
+const P = (p) => {
+  // "" would be the current folder, which is never what `rm -r ""` meant.
+  if (p === '') throw Object.assign(new Error("'': No such file or directory"), { status: 404, statusText: 'Not Found' });
+  return norm(p, cwd);
+};
 const pad = (s, n) => String(s).padEnd(n);
 const lpad = (s, n) => String(s).padStart(n);
 
@@ -592,7 +596,8 @@ const COMMANDS = {
     const [f, paths] = flags(args);
     if (!paths.length) throw new Error('missing operand');
     for (const p of paths) {
-      try { await fs.rm(P(p), { recursive: f.has('r') || f.has('R') }); } catch (e) { if (!f.has('f')) throw e; }
+      if (/(^|\/)\.\.?\/*$/.test(p)) throw Object.assign(new Error(`refusing to delete '${p}'`), { status: 403, statusText: 'Forbidden' });
+      try { await fs.rm(P(p), { recursive: f.has('r') || f.has('R') }); } catch (e) { if (!f.has('f') || e.status !== 404) throw e; }
     }
   },
   rmdir: async (args) => { for (const d of args) await fs.rm(P(d)); },
@@ -905,8 +910,12 @@ const COMMANDS = {
     if (!args.length) throw new Error('usage: trash <path..>');
     for (const a of args) await W.trash(P(a));
   },
-  async zip([out, ...paths]) {
+  async zip(args) {
+    const [, [out, ...paths]] = flags(args);
     if (!out || !paths.length) throw new Error('usage: zip <out.zip> <path..>');
+    if ((await fs.stat(P(out)))?.type === 'file' && !/^PK(\x03\x04|\x05\x06)/.test(await (await fs.readBlob(P(out))).slice(0, 4).text())) {
+      throw Object.assign(new Error(`${P(out)} is already there, and is not a zip`), { status: 409, statusText: 'Conflict' });
+    }
     const files = [];
     for (const p of paths) {
       const abs = P(p);

@@ -7358,7 +7358,10 @@ var flags = (args2) => {
   }
   return [f, rest];
 };
-var P = (p) => norm(p, cwd);
+var P = (p) => {
+  if (p === "") throw Object.assign(new Error("'': No such file or directory"), { status: 404, statusText: "Not Found" });
+  return norm(p, cwd);
+};
 var pad2 = (s, n) => String(s).padEnd(n);
 var lpad = (s, n) => String(s).padStart(n);
 async function readInputs(files2, stdin) {
@@ -7580,10 +7583,11 @@ var COMMANDS = {
     const [f, paths] = flags(args2);
     if (!paths.length) throw new Error("missing operand");
     for (const p of paths) {
+      if (/(^|\/)\.\.?\/*$/.test(p)) throw Object.assign(new Error(`refusing to delete '${p}'`), { status: 403, statusText: "Forbidden" });
       try {
         await fs.rm(P(p), { recursive: f.has("r") || f.has("R") });
       } catch (e) {
-        if (!f.has("f")) throw e;
+        if (!f.has("f") || e.status !== 404) throw e;
       }
     }
   },
@@ -7982,8 +7986,12 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
     if (!args2.length) throw new Error("usage: trash <path..>");
     for (const a of args2) await sdk_default.trash(P(a));
   },
-  async zip([out, ...paths]) {
+  async zip(args2) {
+    const [, [out, ...paths]] = flags(args2);
     if (!out || !paths.length) throw new Error("usage: zip <out.zip> <path..>");
+    if ((await fs.stat(P(out)))?.type === "file" && !/^PK(\x03\x04|\x05\x06)/.test(await (await fs.readBlob(P(out))).slice(0, 4).text())) {
+      throw Object.assign(new Error(`${P(out)} is already there, and is not a zip`), { status: 409, statusText: "Conflict" });
+    }
     const files2 = [];
     for (const p of paths) {
       const abs = P(p);

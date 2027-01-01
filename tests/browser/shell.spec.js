@@ -156,3 +156,27 @@ test('the kernel refuses to move or copy / or a folder into itself, or over one 
   expect(await read(page, `${W}/in/beside`)).toBe('beside');
   expect(await read(page, 'fs/etc/hostname')).not.toContain('HTTP');
 });
+
+test('rm refuses "", . and .., and zip never replaces a file that is not a zip', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  await put(page, `${W}/d/a`, 'A');
+  await put(page, `${W}/b`, 'B');
+
+  // All of these used to delete the folder they were typed in, or the one above.
+  await input.fill('cd w/d; rm -r ""; rm -r .; rm -rf ./; rm -rf ..; rm -r ../d/.; mv "" ../gone'); await input.press('Enter');
+  await expect(out).toContainText("rm: 404 Not Found: '': No such file or directory");
+  await expect(out.getByText("rm: 403 Forbidden: refusing to delete '")).toHaveCount(4);
+  await expect(out).toContainText("mv: 404 Not Found: '': No such file or directory");
+  expect(await read(page, `${W}/d/a`)).toBe('A');
+  expect(await read(page, `${W}/b`)).toBe('B');
+
+  // The archive's name left out: b used to become a zip of a.
+  await input.fill('cd ..; zip b d/a'); await input.press('Enter');
+  await expect(out).toContainText('zip: 409 Conflict: /home/user/w/b is already there, and is not a zip');
+  expect(await read(page, `${W}/b`)).toBe('B');
+  // A zip can still be made again, and -r is a flag, not the archive's name.
+  await input.fill('zip -r o.zip d; zip o.zip d b'); await input.press('Enter');
+  await expect(out).toContainText('/home/user/w/o.zip: 2 files');
+});
