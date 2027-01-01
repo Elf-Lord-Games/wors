@@ -161,7 +161,7 @@ async function rename() {
   const name = await W.ask('New name:', selected.name);
   if (!name || name === selected.name) return;
   // MOVE replaces what is there, so look first: renaming must never delete another file.
-  if (await fs.exists(full(name)) && name.toLowerCase() !== selected.name.toLowerCase()) return fail({ status: 412, message: `${name} already exists here. Pick another name.` });
+  if (await fs.exists(full(name))) return fail({ status: 412, message: `${name} already exists here. Pick another name.` });
   await fs.move(full(selected.name), full(name)).catch(fail);
   nav(cwd, false);
 }

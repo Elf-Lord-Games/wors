@@ -173,3 +173,22 @@ test('Extract here asks before it replaces files', async ({ page }) => {
   await extract('Replace');
   await expect.poll(() => read(page, `${D}/k/n.txt`)).toBe('zipped n.txt');
 });
+
+test('renaming by case only works, and never replaces a separate file', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'notes.txt': 'lower', 'Notes.txt': 'upper' });
+  const D = 'fs/home/user/Documents';
+  const rename = async (from, to) => {
+    await item(from).click();
+    await item(from).press('F2');
+    await files.locator('.wors-ask-input').fill(to);
+    await files.locator('.wors-ask-input').press('Enter');
+  };
+  // Names are case-sensitive here: these are two files, and Notes.txt used to be lost.
+  await rename('notes.txt', 'Notes.txt');
+  await expect(page.locator('.wors-toast', { hasText: 'Notes.txt already exists here' })).toBeVisible();
+  expect(await read(page, `${D}/notes.txt`)).toBe('lower');
+  expect(await read(page, `${D}/Notes.txt`)).toBe('upper');
+  await rename('notes.txt', 'NOTES.txt');
+  await expect(item('NOTES.txt')).toBeVisible();
+  expect(await read(page, `${D}/NOTES.txt`)).toBe('lower');
+});

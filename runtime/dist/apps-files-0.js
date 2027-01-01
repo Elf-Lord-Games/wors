@@ -1984,7 +1984,7 @@ async function rename() {
   if (!selected) return;
   const name = await sdk_default.ask("New name:", selected.name);
   if (!name || name === selected.name) return;
-  if (await fs.exists(full(name)) && name.toLowerCase() !== selected.name.toLowerCase()) return fail2({ status: 412, message: `${name} already exists here. Pick another name.` });
+  if (await fs.exists(full(name))) return fail2({ status: 412, message: `${name} already exists here. Pick another name.` });
   await fs.move(full(selected.name), full(name)).catch(fail2);
   nav(cwd, false);
 }
