@@ -7586,8 +7586,8 @@ var COMMANDS = {
   },
   async ps() {
     const list = await proc.list();
-    const rows = [`${lpad("PID", 5)} ${lpad("PPID", 5)} STAT ${lpad("PRI", 4)} ${lpad("MEM", 8)}  NAME`];
-    for (const p of list) rows.push(`${lpad(p.pid, 5)} ${lpad(p.ppid, 5)} ${pad2(p.state, 4)} ${lpad(p.priority || 0, 4)} ${lpad((p.mem || 0) + " MB", 8)}  ${p.title || p.name}${p.bundled ? "  [bundled WOrS]" : ""}`);
+    const rows = [`${lpad("PID", 5)} ${lpad("PPID", 5)} STAT ${lpad("PRI", 4)}  NAME`];
+    for (const p of list) rows.push(`${lpad(p.pid, 5)} ${lpad(p.ppid, 5)} ${pad2(p.state, 4)} ${lpad(p.priority || 0, 4)}  ${p.title || p.name}${p.bundled ? "  [bundled WOrS]" : ""}`);
     return rows.join("\n");
   },
   async kill(args2) {
@@ -7831,7 +7831,7 @@ var COMMANDS = {
     const j = await (await req("GET", "sys/meminfo")).json();
     return [
       `${pad2("", 8)}${lpad("total", 22)}${lpad("used", 12)}`,
-      `${pad2("Mem:", 8)}${lpad("whatever the tab gets", 22)}${lpad(j.ram.reportedMB + " MB", 12)}`,
+      `${pad2("Mem:", 8)}${lpad("whatever the tab gets", 22)}${lpad("unknown", 12)}`,
       `${pad2("Swap:", 8)}${lpad("4 KB (cookies)", 22)}${lpad("0 B", 12)}`,
       `${pad2("Disk:", 8)}${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 22)}${lpad(sdk_default.fmtBytes(j.storage.usedBytes), 12)}`,
       `Kernels running: ${j.kernels.running} (${j.kernels.bundled} of them bundled inside apps)`
@@ -7878,7 +7878,7 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
       `Resolution: ${screen.width}x${screen.height}`,
       "Theme: /etc/user.css",
       `CPU: ${navigator.hardwareConcurrency || "?"} cores (borrowed from the browser)`,
-      `Memory: ${meminfo.ram.reportedMB} MB (reported) / whatever the tab gets`,
+      `Memory: whatever the tab gets`,
       `Disk: ${sdk_default.fmtBytes(meminfo.storage.usedBytes)} / ${sdk_default.fmtBytes(meminfo.storage.quotaBytes)} (IndexedDB)`
     ];
     return info.map((l, i) => `${pad2(logo[i] || "", 13)}${l}`).join("\n");
