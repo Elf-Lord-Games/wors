@@ -1288,7 +1288,7 @@ function fmtBytes(n) {
 }
 var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var someOf = (names) => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
-async function unzip(blob, { dirs = false } = {}) {
+async function unzip(blob, { dirs = false, damaged = null } = {}) {
   const buf = new Uint8Array(await blob.arrayBuffer());
   const dv = new DataView(buf.buffer);
   let eocd = -1;
@@ -1327,7 +1327,8 @@ async function unzip(blob, { dirs = false } = {}) {
     try {
       out.push({ name, blob: new Blob([await new Response(new Blob(gz).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()]) });
     } catch {
-      throw new Error(`${name} is damaged in this zip`);
+      if (!damaged) throw new Error(`${name} is damaged in this zip`);
+      damaged.push(name);
     }
   }
   return out;
@@ -2718,13 +2719,16 @@ $2("backup").onclick = async () => {
   $2("backupInfo").textContent = "Walking the filesystem with GET requests\u2026";
   try {
     const withSecrets = $2("backupSecrets").checked;
-    const all = await sdk_default.walk("/");
+    const found = await sdk_default.walk("/", { includeDirs: true });
+    const all = found.filter((f) => f.type !== "dir");
     const files2 = all.filter((f) => withSecrets || !f.secret);
     const entries = [];
     for (const f of files2) entries.push({ name: f.path.slice(1), blob: await fs.readBlob(f.path) });
+    const parents = new Set(found.map((f) => f.path.slice(0, f.path.lastIndexOf("/"))));
+    for (const f of found) if (f.type === "dir" && !parents.has(f.path)) entries.push({ name: f.path.slice(1) + "/", blob: new Blob([]) });
     const secrets = files2.filter((f) => f.secret).map((f) => f.path);
     if (secrets.length) entries.push({ name: SECRETS_LIST, blob: new Blob([JSON.stringify(secrets, null, 2)]) });
-    $2("backupInfo").textContent = `Compressing ${entries.length} files\u2026`;
+    $2("backupInfo").textContent = `Compressing ${files2.length} files\u2026`;
     const blob = await sdk_default.zip(entries);
     sdk_default.download(blob, `wors-backup-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.zip`);
     const left = all.length - files2.length;
@@ -2740,7 +2744,9 @@ $2("restoreInput").onchange = async (e) => {
   if (!f) return;
   if (!confirm("Restore this backup? Files in it overwrite files with the same path. Other files are left alone.")) return;
   try {
-    let entries = await sdk_default.unzip(f);
+    const damaged = [];
+    let entries = await sdk_default.unzip(f, { dirs: true, damaged });
+    if (damaged.includes(SECRETS_LIST)) throw new Error("its list of keys and tokens is damaged, and without it they would come back readable by any app. Nothing was restored.");
     const list = entries.find((x) => x.name === SECRETS_LIST);
     const secrets = new Set(list ? JSON.parse(await list.blob.text()) : []);
     entries = entries.filter((x) => x !== list);
@@ -2749,13 +2755,17 @@ $2("restoreInput").onchange = async (e) => {
     try {
       for (const x of entries) {
         const path = "/" + x.name.replace(/^\/+/, "");
+        if (x.dir) {
+          if (!await fs.exists(path)) await fs.mkdir(path, { parents: true });
+          continue;
+        }
         await fs.write(path, x.blob, { parents: true, secret: secrets.has(path) });
         if (++n % 10 === 0) $2("backupInfo").textContent = `Restored ${n}/${entries.length}\u2026`;
       }
     } finally {
       sdk_default.sudo(false);
     }
-    $2("backupInfo").textContent = `Restored ${n} files. Reboot to see everything.`;
+    $2("backupInfo").textContent = `Restored ${n} files.${damaged.length ? ` Damaged in this backup, and not restored: ${sdk_default.someOf(damaged)}.` : ""} Reboot to see everything.`;
   } catch (err) {
     $2("backupInfo").textContent = `Restore failed: ${err.message}`;
   }

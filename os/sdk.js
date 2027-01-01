@@ -489,8 +489,11 @@ export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 /** "a, b, c and 4 more" */
 export const someOf = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
 
-/** Minimal .zip reader (stored + deflate), so you can install web apps from a zip. */
-export async function unzip(blob, { dirs = false } = {}) {
+/**
+ * Minimal .zip reader (stored + deflate), so you can install web apps from a zip. A damaged file is
+ * an error, unless you pass a `damaged` list: then its name goes there and the rest still come out.
+ */
+export async function unzip(blob, { dirs = false, damaged = null } = {}) {
   const buf = new Uint8Array(await blob.arrayBuffer());
   const dv = new DataView(buf.buffer);
   let eocd = -1;
@@ -522,7 +525,7 @@ export async function unzip(blob, { dirs = false } = {}) {
     if (method !== 0 && method !== 8) throw new Error(`unsupported zip compression method ${method} in ${name}`);
     // As a .gz, which has the same CRC and size at its end, so the browser checks them (and much faster than QuickJS could).
     const gz = [new Uint8Array([31, 139, 8, 0, 0, 0, 0, 0, 0, 255]), ...(method ? [data] : storedBlocks(data)), check];
-    try { out.push({ name, blob: new Blob([await new Response(new Blob(gz).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()]) }); } catch { throw new Error(`${name} is damaged in this zip`); }
+    try { out.push({ name, blob: new Blob([await new Response(new Blob(gz).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()]) }); } catch { if (!damaged) throw new Error(`${name} is damaged in this zip`); damaged.push(name); }
   }
   return out;
 }

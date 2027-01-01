@@ -111,7 +111,8 @@ export declare function on(fn: (message: KernelMessage) => void): () => boolean;
 export declare function applyTheme(appName?: string): void;
 export declare function fmtBytes(n: number): string;
 export declare function esc(s: unknown): string;
-export declare function unzip(zip: Blob): Promise<Array<{ name: string; blob: Blob }>>;
+/** A damaged file is an error, or with a `damaged` list, a name added to it. `dirs` includes folders, as { name, dir: true }. */
+export declare function unzip(zip: Blob, options?: { dirs?: boolean; damaged?: string[] }): Promise<Array<{ name: string; blob: Blob; dir?: true }>>;
 /** "a, b, c and 4 more" */
 export declare function someOf(names: string[]): string;
 /** Unzip into a folder. `mayReplace` is asked when files are already there; false leaves those alone. Resolves to how many files were written. */

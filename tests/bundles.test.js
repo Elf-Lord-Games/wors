@@ -15,7 +15,7 @@ test('the desktop bundle has no chat code in it', () => {
   assert.ok(read('index-0.js').includes('runtime/dist/os-chat.js'), 'it fetches the chat bundle when needed');
   // Grown on purpose? Raise this. Grown by surprise? import() it instead.
   const size = read('index-0.js').length;
-  assert.ok(size < 200_000, `index-0.js is ${size} bytes`);
+  assert.ok(size < 205_000, `index-0.js is ${size} bytes`);
 });
 
 test('no bundle has nostr-tools or its cryptography: they come from npm', () => {

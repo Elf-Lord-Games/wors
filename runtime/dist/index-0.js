@@ -1408,7 +1408,7 @@ function fmtBytes(n) {
 }
 var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var someOf = (names) => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
-async function unzip(blob, { dirs = false } = {}) {
+async function unzip(blob, { dirs = false, damaged = null } = {}) {
   const buf = new Uint8Array(await blob.arrayBuffer());
   const dv = new DataView(buf.buffer);
   let eocd = -1;
@@ -1447,7 +1447,8 @@ async function unzip(blob, { dirs = false } = {}) {
     try {
       out.push({ name, blob: new Blob([await new Response(new Blob(gz).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()]) });
     } catch {
-      throw new Error(`${name} is damaged in this zip`);
+      if (!damaged) throw new Error(`${name} is damaged in this zip`);
+      damaged.push(name);
     }
   }
   return out;
