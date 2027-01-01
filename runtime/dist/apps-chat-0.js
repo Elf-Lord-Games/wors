@@ -1272,6 +1272,16 @@ function storedBlocks(data) {
 async function unzipTo(blob, dir, mayReplace) {
   const all = await unzip(blob, { dirs: true });
   let entries = all.filter((e) => !e.dir);
+  const names = new Set(entries.map((e) => norm("/" + e.name))), done = /* @__PURE__ */ new Set();
+  for (const e of entries) {
+    let to = norm("/" + e.name);
+    for (let n = 2; done.has(to); n++) {
+      const next = norm("/" + e.name).replace(/(\.[^./]+)?$/, (ext) => ` (${n})${ext}`);
+      if (!names.has(next)) to = next;
+    }
+    done.add(to);
+    e.name = to.slice(1);
+  }
   const taken = [];
   for (const e of entries) if ((await fs.stat(`${dir}/${e.name}`))?.type === "file") taken.push(e);
   if (taken.length && !await mayReplace(taken.map((e) => e.name))) entries = entries.filter((e) => !taken.includes(e));

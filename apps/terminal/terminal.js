@@ -294,7 +294,7 @@ async function execPipeline(toks) {
     if (!cmd) { print('wsh: syntax error near |', 'term-err'); return false; }
     const fn = COMMANDS[cmd] || ((args, stdin, ctx) => execProgram(cmd, args, stdin, ctx));
     try {
-      const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect, toFile: i === stages.length - 1 && !!redirect, ...(errorsTo ? { stderr: (text) => { errors += text; } } : {}) });
+      const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect, ...(errorsTo ? { stderr: (text) => { errors += text; } } : {}) });
       data = out === undefined || out === null ? '' : out instanceof Blob ? out : String(out);
     } catch (e) {
       const code = e && e.status ? `${e.status} ${e.statusText}: ` : '';
@@ -339,7 +339,7 @@ async function job(command, path, spec, ctx, run) {
   const process = await proc.spawn({ name: command.split('/').pop(), headless: true, ...spec });
   const controller = jobController = new AbortController();
   const off = W.on(message => { if (message.type === 'signal' && message.machine === W.machine && message.pid === process.pid) controller.abort(); });
-  let output = '';
+  const output = []; // bytes and text, for a file or the next program
   const lines = { out: null, err: null };
   // A line is made when text arrives for it, so output ending in "\n" leaves no empty line behind.
   const stream = (text, stderr = false) => {
@@ -350,13 +350,16 @@ async function job(command, path, spec, ctx, run) {
     }
   };
   const io = { signal: controller.signal, pid: process.pid,
-    stdout: text => { if (ctx.piped) output += text; else if (text) stream(text); }, stderr: text => { if (ctx.stderr) ctx.stderr(text); else if (text) stream(text, true); } };
+    stdout: text => { if (ctx.piped) output.push(text); else if (text) stream(text); }, stderr: text => { if (ctx.stderr) ctx.stderr(text); else if (text) stream(text, true); } };
   try {
     const { exitCode, note } = await run(io);
     globalThis.lastExitCode = exitCode;
     if (exitCode) print(`${command}: exited with status ${exitCode}`, 'term-dim');
     if (note) print(note, 'term-dim');
-    return ctx.piped ? output : '';
+    if (!ctx.piped) return '';
+    const blob = new Blob(output);
+    const text = await blob.arrayBuffer().then((b) => new TextDecoder('utf-8', { fatal: true }).decode(b)).then(() => true, () => false);
+    return text ? new Blob([blob], { type: 'text/plain; charset=utf-8' }) : blob;
   } finally {
     off(); jobController = null;
     await proc.kill(process.pid).catch(() => {});
@@ -367,8 +370,8 @@ function execARM(command, path, args, stdin, ctx) {
   return job(command, path, { entry: `arm:${path}`, architecture: 'armv4t' }, ctx, async (io) => {
     const bytes = new Uint8Array(await (await fs.readBlob(path)).arrayBuffer());
     const out = new TextDecoder(), err = new TextDecoder();
-    const result = await runARM(bytes, { fs, cwd, path, args, stdin: stdin || '', pid: io.pid, signal: io.signal,
-      stdout: bytes => io.stdout(out.decode(bytes, { stream: true })), stderr: bytes => io.stderr(err.decode(bytes, { stream: true })) });
+    const result = await runARM(bytes, { fs, cwd, path, args, stdin: stdin instanceof Blob ? new Uint8Array(await stdin.arrayBuffer()) : stdin || '', pid: io.pid, signal: io.signal,
+      stdout: bytes => io.stdout(ctx.piped ? bytes : out.decode(bytes, { stream: true })), stderr: bytes => io.stderr(err.decode(bytes, { stream: true })) });
     io.stdout(out.decode()); io.stderr(err.decode());
     return { exitCode: result.exitCode, note: result.unsupportedSyscalls.length && `ARM: unsupported Linux syscalls: ${result.unsupportedSyscalls.join(', ')} (returned ENOSYS)` };
   });
@@ -378,7 +381,7 @@ function execARM(command, path, args, stdin, ctx) {
 function execWASM(command, path, args, stdin, ctx) {
   return job(command, path, { entry: `wasm:${path}`, architecture: 'wasm32-wasi' }, ctx, async (io) => {
     try {
-      const result = await runWASI({ path, argv: [command, ...args], cwd, stdin: stdin || '', signal: io.signal, stdout: io.stdout, stderr: io.stderr });
+      const result = await runWASI({ path, argv: [command, ...args], cwd, stdin: stdin || '', binary: !!ctx.piped, signal: io.signal, stdout: io.stdout, stderr: io.stderr });
       return { exitCode: result.exitCode, note: result.unsupported.length && `WASI: unsupported calls: ${result.unsupported.join(', ')} (returned ENOSYS)` };
     } catch (e) {
       if (e.interrupted) throw new Error('^C (WebAssembly program interrupted)');
@@ -405,7 +408,7 @@ const pad = (s, n) => String(s).padEnd(n);
 const lpad = (s, n) => String(s).padStart(n);
 
 async function readInputs(files, stdin) {
-  if (!files.length) return stdin || '';
+  if (!files.length) return stdin instanceof Blob ? stdin.text() : stdin || '';
   let out = '';
   for (const f of files) out += await fs.read(P(f));
   return out;
@@ -576,8 +579,9 @@ const COMMANDS = {
   pwd: () => cwd,
   echo: (args) => args.join(' '),
   async cat(args, stdin, ctx) {
-    if (!args.length || !ctx.toFile) return readInputs(args, stdin);
-    // Bytes, not text: cat photo.png > copy.png has to be a copy.
+    if (!ctx.piped) return readInputs(args, stdin);
+    if (!args.length) return stdin;
+    // Bytes, not text: cat photo.png > copy.png has to be a copy, with or without another cat between.
     const parts = [];
     for (const a of args) parts.push(await fs.readBlob(P(a)));
     return new Blob(parts, { type: parts[0].type });

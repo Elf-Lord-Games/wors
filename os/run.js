@@ -4,7 +4,7 @@
  *
  * This side runs in the app, inside QuickJS. The program itself never does:
  * it runs on the browser's own engines in the worker, and only its output
- * (text) comes back across. Aborting the signal terminates the worker, which
+ * (text, or a Blob if `binary`) comes back across. Aborting the signal terminates the worker, which
  * stops even a program stuck in a loop.
  */
 import { base, prefix } from './sdk.js';
@@ -25,7 +25,7 @@ export function runWorker(script, job, { signal, stdout = () => {}, stderr = () 
     if (signal) { if (signal.aborted) return stop(); signal.addEventListener('abort', stop); }
     worker.onmessage = (event) => {
       const m = event.data;
-      if (m.type === 'stdout') stdout(m.text);
+      if (m.type === 'stdout') stdout(m.blob || m.text);
       else if (m.type === 'stderr') stderr(m.text);
       else if (m.type === 'exit') resolve({ ...m, exitCode: m.code, ms: performance.now() - t0 });
       else if (m.type === 'error') reject(Object.assign(new Error(m.message), m.status ? { status: m.status, statusText: STATUS[m.status] || '' } : {}));
@@ -35,10 +35,10 @@ export function runWorker(script, job, { signal, stdout = () => {}, stderr = () 
   }).finally(() => worker.terminate());
 }
 
-/** A WASI program: { path, argv, cwd, stdin, env } -> { exitCode, unsupported, ms }. */
-export function runWASI({ path, argv, env = {}, cwd = '/home/user', home = '/home/user', stdin = '', ...io }) {
+/** A WASI program: { path, argv, cwd, stdin, env, binary } -> { exitCode, unsupported, ms }. */
+export function runWASI({ path, argv, env = {}, cwd = '/home/user', home = '/home/user', stdin = '', binary = false, ...io }) {
   return runWorker('os/wasi/worker.js', {
-    path, argv, cwd, home, stdin,
+    path, argv, cwd, home, stdin, binary,
     env: { HOME: home, USER: 'user', PWD: cwd, PATH: '/bin:/usr/bin', LANG: 'C.UTF-8', TERM: 'dumb', ...env },
   }, io);
 }

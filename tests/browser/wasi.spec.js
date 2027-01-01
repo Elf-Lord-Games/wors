@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { openTerminal } from './terminal.js';
+import { elf, words } from '../fixtures/elf.js';
 
 async function boot(page, url = '/') {
   await page.goto(url);
@@ -117,4 +118,34 @@ test('wasm: works with WOrS hosted at a subpath', async ({ page }) => {
   const out = await run('wasi-cp words.txt copy.txt');
   expect(await out()).toBe('copied 14 bytes from words.txt to copy.txt');
   expect(await page.evaluate(async () => (await fetch('/wors/fs/home/user/copy.txt')).text())).toBe('one two three\n');
+});
+
+test('bytes go through pipes and programs unchanged', async ({ page }) => {
+  const { run } = await boot(page);
+  const raw = [137, 80, 255, 0, 254, 195, 10];
+  const put = (path, bytes) => page.evaluate(([p, b]) => fetch('/fs' + p, { method: 'PUT', body: new Uint8Array(b) }).then((r) => r.status), [path, bytes]);
+  const bytes = (path) => page.evaluate(async (p) => [...new Uint8Array(await (await fetch('/fs' + p)).arrayBuffer())], path);
+  await put('/home/user/raw.png', raw);
+  // A WASI and an ARM program that copy stdin to stdout.
+  await put('/home/user/copy.js', [...Buffer.from("import * as std from 'qjs:std'; let c; while ((c = std.in.getByte()) >= 0) std.out.putByte(c);")]);
+  await put('/home/user/armcat', [...elf(words([
+    0xe3a00000, 0xe24d1c01, 0xe3a02040, 0xe3a07003, 0xef000000, // read(0, sp - 256, 64)
+    0xe1a02000, 0xe3a00001, 0xe3a07004, 0xef000000, // write(1, the same, what it read)
+    0xe3a00000, 0xe3a07001, 0xef000000]))]); // exit(0)
+
+  for (const [line, file] of [
+    ['cat raw.png | cat > a.png', 'a.png'], ['cat raw.png | sudo cat | cat > b.png', 'b.png'],
+    ['cat raw.png | qjs --module copy.js > c.png', 'c.png'], ['cat raw.png | ./armcat > d.png', 'd.png'],
+    ['cat raw.png | ./armcat | qjs --module copy.js | cat > e.png', 'e.png'],
+  ]) {
+    await run(line);
+    expect(await bytes(`/home/user/${file}`), line).toEqual(raw);
+  }
+  // Text still is text, for the commands that want it and on the screen.
+  let out = await run('echo héllo | ./armcat | qjs --module copy.js | cat | grep llo');
+  expect(await out()).toBe('héllo');
+  out = await run('echo héllo | ./armcat');
+  expect(await out()).toBe('héllo');
+  await run('echo héllo | ./armcat > words');
+  expect(await page.evaluate(async () => { const r = await fetch('/fs/home/user/words'); return [r.headers.get('Content-Type'), await r.text()]; })).toEqual([expect.stringMatching(/^text\/plain/), expect.stringMatching(/^héllo\n?$/)]);
 });

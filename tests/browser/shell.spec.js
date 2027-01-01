@@ -228,6 +228,20 @@ test('unzip stays in its folder, notices damage, and keeps the files that are th
   expect(await read(page, `${W}/empty.txt`)).toBe('');
 });
 
+test('unzip keeps both of two files that have one name', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  await page.evaluate(async () => {
+    const W = await import('./os/sdk.js');
+    const files = [['n.txt', 'one'], ['n.txt', 'two'], ['n (2).txt', 'mine'], ['./n.txt', 'three'], ['d/LICENSE', 'a'], ['d/LICENSE', 'b']];
+    await W.fs.write('/home/user/w/twice.zip', await W.zip(files.map(([name, text]) => ({ name, blob: new Blob([text]) }))), { parents: true });
+  });
+  await input.fill('cd w; unzip twice.zip'); await input.press('Enter');
+  await expect(term.locator('#term')).toContainText('Extracted 6 files');
+  for (const [name, text] of [['n.txt', 'one'], ['n (2).txt', 'mine'], ['n (3).txt', 'two'], ['n (4).txt', 'three'], ['d/LICENSE', 'a'], ['d/LICENSE (2)', 'b']]) {
+    expect(await read(page, `fs/home/user/w/${name}`), name).toBe(text);
+  }
+});
+
 test('zip keeps empty folders, and refuses two files that would get one name', async ({ page }) => {
   const { term, input } = await terminal(page);
   const out = term.locator('#term');
