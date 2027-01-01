@@ -49,3 +49,15 @@ test('Notepad asks before a new note replaces a file that is there', async ({ pa
   await expect.poll(() => get(page, '/home/user/untitled.txt')).toBe('the second note, longer');
   expect(asked).toHaveLength(2);
 });
+
+test('uploading a document keeps the one that has the same name', async ({ page }) => {
+  await desktop(page);
+  await put(page, '/home/user/Documents/report.txt', 'the first report');
+  await spawn(page, 'writer');
+  const writer = page.frameLocator('.wors-window[data-app="writer"] iframe');
+  await writer.locator('#open').click({ timeout: 30000 });
+  await writer.locator('.od-file').setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('the second report') });
+  await expect(writer.locator('#page')).toContainText('the second report', { timeout: 30000 });
+  expect(await get(page, '/home/user/Documents/report.txt')).toBe('the first report');
+  expect(await get(page, '/home/user/Documents/report (2).txt')).toBe('the second report');
+});

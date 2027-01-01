@@ -60,6 +60,15 @@ export const MIME = {
 const PLACES = [['🏠', 'Home', '/home/user'], ['📄', 'Documents', '/home/user/Documents'], ['🖥️', 'Desktop', '/home/user/Desktop'], ['⬇️', 'Downloads', '/home/user/Downloads']];
 const ICON = { dir: '📁', docx: '📘', odt: '📘', doc: '📘', rtf: '📘', xlsx: '📗', xls: '📗', ods: '📗', csv: '📗', tsv: '📗', pptx: '📙', wslides: '📙', html: '🌐', htm: '🌐', md: '📄', txt: '📄', png: '🖼️', jpg: '🖼️', jpeg: '🖼️', gif: '🖼️', webp: '🖼️', svg: '🖼️', bmp: '🖼️' };
 
+/** A name in dir that nothing has yet: report.docx, then report (2).docx... */
+async function freePath(dir, name) {
+  const dot = name.lastIndexOf('.') > 0 ? name.lastIndexOf('.') : name.length;
+  for (let n = 1; ; n++) {
+    const p = norm(`${dir}/${n === 1 ? name : `${name.slice(0, dot)} (${n})${name.slice(dot)}`}`);
+    if (!(await fs.exists(p))) return p;
+  }
+}
+
 /**
  * The Open / Save as dialog: a small file browser over the WOrS filesystem.
  *   mode 'open': resolves to a path, or null.
@@ -146,7 +155,7 @@ export function fileDialog({ mode = 'open', title, dir = '/home/user/Documents',
     q('.od-file').onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const p = norm(cwd + '/' + file.name);
+      const p = await freePath(cwd, file.name);
       try {
         msg.textContent = `PUT ${p}…`;
         await fs.write(p, file);
