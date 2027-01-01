@@ -3098,7 +3098,7 @@ function editText(cell) {
   if (typeof v === "number") {
     if (cell.z && /[yd]|mmm/i.test(cell.z.replace(/"[^"]*"/g, ""))) return formatValue(v, Number.isInteger(v) ? "yyyy-mm-dd" : "yyyy-mm-dd h:mm");
     if (cell.z && /%/.test(cell.z)) return formatGeneral(+(v * 100).toPrecision(12)) + "%";
-    return formatGeneral(v);
+    return String(Number.isInteger(v) ? v : +v.toPrecision(15));
   }
   return (cell.z === "@" && /^[=+\-0-9.]/.test(v) ? "'" : "") + v;
 }
@@ -3490,7 +3490,7 @@ function commit(text) {
   const { r, c } = editing;
   editing = null;
   editor.hidden = true;
-  setCells([{ r, c, text }]);
+  setCells(text === editText(S().cells[addr(c, r)]) ? [] : [{ r, c, text }]);
 }
 function cancel() {
   editing = null;
