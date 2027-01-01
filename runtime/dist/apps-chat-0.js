@@ -1753,6 +1753,7 @@ var WOrS = {
   TRASH,
   walk,
   download,
+  shellPath,
   hotkeyName,
   IMAGE_EXT,
   MEDIA_EXT,

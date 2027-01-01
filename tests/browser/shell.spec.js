@@ -236,3 +236,25 @@ test('zip keeps empty folders, and refuses two files that would get one name', a
   await input.fill('unzip -o o.zip && echo AGAIN'); await input.press('Enter');
   await expect(term.locator('.term-line').filter({ hasText: /^AGAIN$/ })).toHaveCount(1);
 });
+
+test('Tab completes a name so that it stays one word', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const W = 'fs/home/user/w';
+  for (const n of ['My File.txt', 'File.txt', "R&D; it's.txt", '-draft', 'two words/in side']) await put(page, `${W}/${n.split('/').map(encodeURIComponent).join('/')}`, n);
+  await input.fill('cd w'); await input.press('Enter');
+  await expect(term.locator('.term-prompt').last()).toContainText('~/w');
+  const tab = async (typed, completed) => { await input.fill(typed); await input.press('Tab'); await expect(input).toHaveValue(completed); };
+  await tab('cat My\\ F', 'cat My\\ File.txt ');
+  await tab('cat "My F', 'cat My\\ File.txt ');
+  await tab('cat R', "cat R\\&D\\;\\ it\\'s.txt ");
+  await tab('cat tw', 'cat two\\ words/');
+  await tab('cat two\\ words/i', 'cat two\\ words/in\\ side ');
+  await tab('cat ~/w/Fi', 'cat ~/w/File.txt ');
+  await tab('rm -d', 'rm ./-draft ');
+  await tab('hostn', 'hostname ');
+  // This used to become `rm My File.txt`, which deletes File.txt.
+  await tab('rm M', 'rm My\\ File.txt ');
+  await input.press('Enter');
+  await expect.poll(() => read(page, `${W}/My%20File.txt`)).toBe('HTTP 404');
+  expect(await read(page, `${W}/File.txt`)).toBe('File.txt');
+});

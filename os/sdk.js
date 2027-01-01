@@ -329,7 +329,8 @@ export const themes = {
 };
 
 /** Open a path or URL with whatever makes sense. */
-const shellPath = path => path.replace(/([\s\\'"|<>;&])/g, '\\$1');
+/** A name with the characters wsh gives a meaning escaped, so it stays one word. */
+export const shellPath = path => path.replace(/([\s\\'"|<>;&])/g, '\\$1');
 export async function open(target) {
   if (/^https?:\/\//i.test(target)) return run('browser', { url: target });
   const p = norm(target);
@@ -1012,7 +1013,7 @@ import {
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
   applyTheme, fmtBytes, esc, someOf, unzip, unzipTo, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
-  walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, DOC_EXT, SHEET_EXT, SLIDE_EXT, update, ask, npm,
+  walk, download, shellPath, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, DOC_EXT, SHEET_EXT, SLIDE_EXT, update, ask, npm,
   defaults, handlersForPreferred, toast, properties, pick, pickDialog, canIsolate, kindOf, confirm: confirmDialog, themes, loadSnippets, lookChange, keyAction,
 };
 globalThis.WOrS = WOrS;

@@ -95,6 +95,8 @@ export declare function exit(): Promise<void>;
 export declare function launch(wappPath: string, extra?: Partial<SpawnSpec>): Promise<Process>;
 export declare function run(app: SystemApp, args?: Record<string, unknown>): Promise<Process>;
 export declare function handlersFor(path: string): Array<[string, () => Promise<Process>]>;
+/** A name with the characters Terminal's shell gives a meaning escaped, so it stays one word. */
+export declare function shellPath(path: string): string;
 export declare function open(target: string): Promise<Process>;
 export declare function notify(title: string, body?: string, icon?: string): Promise<SysResponse>;
 export declare function trash(path: string): Promise<string | SysResponse>;
@@ -154,7 +156,7 @@ declare const WOrS: {
   applyTheme: typeof applyTheme; fmtBytes: typeof fmtBytes; esc: typeof esc; someOf: typeof someOf; unzip: typeof unzip; unzipTo: typeof unzipTo; zip: typeof zip;
   installFiles: typeof installFiles; installUrl: typeof installUrl; SysError: typeof SysError; enc: typeof enc; notify: typeof notify;
   trash: typeof trash; restoreFromTrash: typeof restoreFromTrash; emptyTrash: typeof emptyTrash; TRASH: typeof TRASH;
-  walk: typeof walk; download: typeof download; hotkeyName: typeof hotkeyName;
+  walk: typeof walk; download: typeof download; shellPath: typeof shellPath; hotkeyName: typeof hotkeyName;
   IMAGE_EXT: RegExp; MEDIA_EXT: RegExp; CODE_EXT: RegExp; DOC_EXT: RegExp; SHEET_EXT: RegExp; SLIDE_EXT: RegExp; update: typeof update; ask: typeof ask;
   confirm: typeof confirmDialog; toast: typeof toast; properties: typeof properties; kindOf: typeof kindOf; defaults: typeof defaults; handlersForPreferred: typeof handlersForPreferred;
 };

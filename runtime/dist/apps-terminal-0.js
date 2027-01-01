@@ -1715,6 +1715,7 @@ var WOrS = {
   TRASH,
   walk,
   download,
+  shellPath,
   hotkeyName,
   IMAGE_EXT,
   MEDIA_EXT,
@@ -7124,11 +7125,27 @@ input.addEventListener("keydown", async (e) => {
     input.value = "";
   }
 });
+function lastWord(s) {
+  let start = 0, word = "", q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === q) q = null;
+      else word += c;
+    } else if (c === '"' || c === "'") q = c;
+    else if (c === "\\") word += s[++i] || "";
+    else if (/[\s;|>]/.test(c) || c === "&" && s[i + 1] === "&") {
+      start = i + (c === "&" ? 2 : 1);
+      i = start - 1;
+      word = "";
+    } else word += c;
+  }
+  return { start, word };
+}
 async function complete() {
   const v = input.value;
-  const words = v.split(" ");
-  const last = words[words.length - 1];
-  if (words.length === 1) {
+  const { start, word: last } = lastWord(v);
+  if (!start) {
     const hits = Object.keys(COMMANDS).filter((c) => c.startsWith(last));
     if (hits.length === 1) input.value = hits[0] + " ";
     else if (hits.length > 1) print(hits.join("  "), "term-dim");
@@ -7138,11 +7155,11 @@ async function complete() {
   const dirPart = slash >= 0 ? last.slice(0, slash + 1) : "";
   const stem = slash >= 0 ? last.slice(slash + 1) : last;
   try {
-    const list = await fs.list(norm(dirPart || ".", cwd));
+    const list = await fs.list(norm(dirPart.replace(/^~(?=\/)/, "/home/user") || ".", cwd));
     const hits = list.filter((x) => x.name.startsWith(stem));
     if (hits.length === 1) {
-      words[words.length - 1] = dirPart + hits[0].name + (hits[0].type === "dir" ? "/" : " ");
-      input.value = words.join(" ");
+      const name = dirPart + hits[0].name;
+      input.value = v.slice(0, start) + sdk_default.shellPath(name.startsWith("-") ? "./" + name : name) + (hits[0].type === "dir" ? "/" : " ");
     } else if (hits.length > 1) print(hits.map((x) => x.name + (x.type === "dir" ? "/" : "")).join("  "), "term-dim");
   } catch {
   }
