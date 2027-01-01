@@ -18,12 +18,14 @@ const DEFAULT = '/home/user/Calendar/calendar.ics';
 const CONTACTS = '/home/user/Contacts';
 const file = W.args.path ? norm(W.args.path) : DEFAULT;
 let events = [];
+let rest = []; // the lines of the file that aren't events, kept as they are
 let birthdays = [];
 let cursor = new Date(); cursor.setDate(1);
 let selected = ymd(new Date());
 let view = 'month';
 let editing = null; // an event being edited in the side panel, or null
 let lastSaved = '';
+let unread = ''; // why the file couldn't be read; until it can, nothing is written over it
 
 W.onTrace((r) => { if (r.path && r.path.startsWith('/fs')) $('status').textContent = `${r.method} ${r.path} -> ${r.status} ${r.statusText}`; });
 $('file').textContent = file;
@@ -35,13 +37,15 @@ let loads = 0;
 async function load() {
   const mine = ++loads; // fs-change events can start several loads at once; only the newest one wins
   let found = [];
+  let problem = '';
   const bdays = [];
   try {
     const text = await fs.read(file);
+    if (text.trim() && !/^BEGIN:V/im.test(text)) throw Object.assign(new Error("it isn't an iCalendar file"), { status: 415 });
     lastSaved = text;
     found = parseICS(text);
   } catch (e) {
-    if (e.status !== 404) { $('status').textContent = `${e.status || ''} ${e.message}`; }
+    if (e.status !== 404) problem = `${e.status || ''} ${e.message}`.trim();
   }
   try {
     for (const entry of await fs.list(CONTACTS)) {
@@ -55,13 +59,15 @@ async function load() {
     }
   } catch { /* no contacts yet */ }
   if (mine !== loads) return;
-  events = found;
+  unread = problem;
+  if (!unread) { events = found; rest = found.rest || []; }
   birthdays = bdays;
   render();
 }
 
 async function save() {
-  const text = toICS(events);
+  if (unread) { alert(`${unread}\n\n${file} couldn't be read, so nothing was saved over it.`); return; }
+  const text = toICS(events, rest);
   try {
     await fs.write(file, text, { parents: true });
     lastSaved = text;
@@ -150,6 +156,11 @@ function renderAgenda() {
 
 function renderSide() {
   const side = $('side');
+  if (unread) {
+    side.replaceChildren(h('h2', {}, "Can't read this calendar"), h('p', {}, `${file}: ${unread}`), h('p', { class: 'muted' }, 'Nothing in it has been changed.'),
+      h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: load }, 'Try again')));
+    return;
+  }
   if (editing) return renderForm(side);
   const day = parseLocal(selected);
   const occ = occurrences(all(), day, addDays(day, 1));
@@ -163,6 +174,7 @@ function renderSide() {
 /* --------------------------------------------------------------- editor */
 
 function startNew() {
+  if (unread) return;
   const now = new Date();
   const hour = Math.min(22, now.getHours() + 1);
   editing = { uid: newUid(), title: '', start: `${selected}T${String(hour).padStart(2, '0')}:00`, end: `${selected}T${String(hour + 1).padStart(2, '0')}:00`, allDay: false, location: '', notes: '', repeat: '', extra: [], isNew: true };
@@ -218,7 +230,7 @@ function renderForm(side) {
     const updated = { ...e, title: f.title.value.trim() || '(untitled)', allDay, start, end, repeat: f.repeat.value, location: f.location.value.trim(), notes: f.notes.value };
     if (updated.repeat !== e.repeat) delete updated.rrule;
     delete updated.isNew;
-    const i = events.findIndex((x) => x.uid === e.uid);
+    const i = events.findIndex((x) => same(x, e));
     if (i >= 0) events[i] = updated; else events.push(updated);
     selected = start.slice(0, 10);
     const d = parseLocal(selected);
@@ -230,10 +242,18 @@ function renderForm(side) {
   side.replaceChildren(h('h2', {}, e.isNew ? 'New event' : 'Edit event'), form);
 }
 
+// A moved occurrence shares its series' uid; what tells them apart is the time it was moved from.
+const same = (a, b) => a.uid === b.uid && a.movedFrom === b.movedFrom;
+
 async function remove() {
   const e = editing;
   if (!confirm(`Delete "${e.title}"${e.repeat ? ' and every repeat of it' : ''}?`)) return;
-  events = events.filter((x) => x.uid !== e.uid);
+  events = events.filter((x) => (e.movedFrom ? !same(x, e) : x.uid !== e.uid));
+  const series = e.movedFrom && events.find((x) => x.uid === e.uid && !x.movedFrom);
+  if (series) { // cancel it there too, or it would come back at its old time
+    series.extra = [...series.extra, e.extra.find((l) => /^RECURRENCE-ID/i.test(l)).replace(/^RECURRENCE-ID(;RANGE=[^;:]*)?/i, 'EXDATE')];
+    series.cancelled = [...(series.cancelled || []), e.movedFrom];
+  }
   editing = null;
   render();
   await save();

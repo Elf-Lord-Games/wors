@@ -2085,7 +2085,8 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
   });
 }
 function documentWindow(app) {
-  const state = { path: "", dirty: false };
+  const state = { path: "", dirty: false, edits: 0, seen: "" };
+  const stamp = (st) => st ? `${st.mtime} ${st.size}` : "";
   const status = (text) => {
     const s = $("status");
     if (s) s.textContent = text;
@@ -2126,15 +2127,30 @@ function documentWindow(app) {
       state.path = p || "";
       title();
     },
+    /** How many edits there have been: take it before a save, and give it to markClean after, so an edit made meanwhile stays unsaved. */
+    get edits() {
+      return state.edits;
+    },
     markDirty() {
+      state.edits++;
       if (!state.dirty) {
         state.dirty = true;
         title();
       }
     },
-    markClean() {
-      state.dirty = false;
+    markClean(edits = state.edits) {
+      state.dirty = edits !== state.edits;
       title();
+    },
+    /** Remember the file as it is now (after opening or saving it)... */
+    async saw(p, st) {
+      state.seen = stamp(st === void 0 ? await fs.stat(p) : st);
+    },
+    /** ...and ask before saving over it if something else has changed it since. */
+    async mayReplace(p) {
+      if (p !== state.path) return true;
+      const now = stamp(await fs.stat(p));
+      return !now || now === state.seen || confirm(`${baseName(p)} was changed somewhere else since you opened it. Replace it with yours?`);
     },
     status,
     title
@@ -3554,6 +3570,7 @@ async function load(p) {
     const st = await fs.stat(p);
     if (!st || !st.size) {
       setDeck(newDeck());
+      doc.saw(p, st);
       doc.setPath(ext === "wslides" ? p : "");
       doc.markClean();
       doc.status(st ? `${p} is empty: a new presentation.` : `${p} doesn't exist yet.`);
@@ -3569,6 +3586,7 @@ async function load(p) {
       doc.status(`Imported ${p}: ${deck.slides.length} slides (text, pictures, shapes and notes). Save keeps it as .wslides; Export .pptx makes a PowerPoint file.`);
     } else {
       setDeck(normalizeDeck(JSON.parse(await fs.read(p))));
+      doc.saw(p, st);
       doc.setPath(p);
       doc.markClean();
       doc.status(`Opened ${p}: ${deck.slides.length} slide${deck.slides.length === 1 ? "" : "s"}.`);
@@ -3582,8 +3600,11 @@ async function save() {
   finishEditing();
   if (!doc.path) return saveAs();
   try {
+    if (!await doc.mayReplace(doc.path)) return;
+    const edits = doc.edits;
     await fs.write(doc.path, JSON.stringify(deck));
-    doc.markClean();
+    await doc.saw(doc.path);
+    doc.markClean(edits);
     doc.status(`Saved ${doc.path}.`);
   } catch (e) {
     fail2(doc, e, "Save failed");
@@ -3595,6 +3616,7 @@ async function saveAs() {
   const dir = doc.path ? dirName(doc.path) : saveSuggestion ? dirName(saveSuggestion) : "/home/user/Documents";
   const r = await fileDialog({ mode: "save", title: "Save presentation as", dir, name, formats: [{ ext: "wslides", label: "WOrS Slides (.wslides)" }] });
   if (!r) return;
+  await doc.saw(r.path);
   doc.setPath(r.path);
   await save();
 }

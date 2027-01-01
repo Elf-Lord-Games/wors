@@ -147,7 +147,7 @@ async function load(p) {
   doc.status(`Opening ${p}…`);
   try {
     const st = await fs.stat(p);
-    if (!st) { setContent(''); doc.setPath(p); doc.markClean(); doc.status(`${p} doesn't exist yet. Saving will PUT it into existence.`); return; }
+    if (!st) { setContent(''); doc.saw(p, st); doc.setPath(p); doc.markClean(); doc.status(`${p} doesn't exist yet. Saving will PUT it into existence.`); return; }
     let html;
     if (!st.size) html = '';
     else if (ext === 'docx') {
@@ -178,6 +178,7 @@ async function load(p) {
       else html = textToHtml(text);
     }
     setContent(html);
+    doc.saw(p, st);
     doc.setPath(WRITES.includes(ext) ? p : '');
     doc.markClean();
     if (!WRITES.includes(ext)) {
@@ -216,12 +217,15 @@ async function render(ext, name) {
 
 async function writeTo(p) {
   const ext = extOf(p);
+  if (!(await doc.mayReplace(p))) return;
   doc.status(`Saving ${p}…`);
+  const edits = doc.edits;
   const out = await render(ext, p);
   if (out.b64 !== undefined) await writeBase64(p, out.b64, MIME[ext]);
   else await fs.write(p, out.text);
+  await doc.saw(p);
   doc.setPath(p);
-  doc.markClean();
+  doc.markClean(edits);
   doc.status(`Saved ${p}${ext === 'docx' ? ' (Word document)' : ''}.`);
 }
 
