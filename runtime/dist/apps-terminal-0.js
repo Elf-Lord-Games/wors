@@ -7365,6 +7365,20 @@ async function readInputs(files2, stdin) {
   for (const f of files2) out += await fs.read(P(f));
   return out;
 }
+async function place2(op, from, to) {
+  const there = to === from || to.startsWith(from + "/") ? null : await fs.stat(to);
+  const here = there && await fs.stat(from);
+  const conflict = (message) => Object.assign(new Error(message), { status: 409, statusText: "Conflict" });
+  if (here && here.type !== there.type) throw conflict(`${to} is already there, and is a ${there.type === "dir" ? "folder" : "file"}`);
+  if (here?.type === "dir") {
+    if (op === "copy") {
+      for (const e of await fs.list(from)) await place2(op, `${from}/${e.name}`, `${to}/${e.name}`);
+      return;
+    }
+    if ((await fs.list(to)).length) throw conflict(`${to} is already there, and is not empty`);
+  }
+  await fs[op](from, to);
+}
 async function transfer(name, op, args2) {
   const [, paths] = flags(args2);
   if (paths.length < 2) throw new Error(`usage: ${name} <source..> <dest>`);
@@ -7379,7 +7393,7 @@ async function transfer(name, op, args2) {
     const to = dir ? norm(P(target) + "/" + from.split("/").pop()) : P(target);
     if (made.has(to)) throw Object.assign(new Error(`${a}: ${to} was just made from another file`), { status: 409, statusText: "Conflict" });
     made.add(to);
-    await fs[op](from, to);
+    await place2(op, from, to);
   }
 }
 async function findApp(name) {

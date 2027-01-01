@@ -92,3 +92,32 @@ test('mv and cp take several files, and never put one over another', async ({ pa
   for (const n of ['a', 'b', 'c', 'y/same']) expect(await read(page, `${W}/${n}`)).toBe(n);
   expect(await read(page, `${W}/d/same`)).toBe('x/same');
 });
+
+test('mv and cp keep what is in a folder of the same name', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  await put(page, `${W}/p/one`, 'new one');
+  await put(page, `${W}/p/sub/three`, 'three');
+  await put(page, `${W}/bk/p/one`, 'old one');
+  await put(page, `${W}/bk/p/two`, 'two');
+  await put(page, `${W}/in/in/deep`, 'deep');
+  await put(page, `${W}/in/beside`, 'beside');
+  await put(page, `${W}/file`, 'file');
+  await put(page, `${W}/bk/file/inside`, 'inside');
+
+  // These used to delete everything in bk/p, in and bk/file first.
+  await input.fill('cd w; mv p bk; mv in/in .; mv file bk; mv p file'); await input.press('Enter');
+  await expect(out).toContainText('mv: 409 Conflict: /home/user/w/bk/p is already there, and is not empty');
+  await expect(out).toContainText('mv: 409 Conflict: /home/user/w/in is already there, and is not empty');
+  await expect(out).toContainText('mv: 409 Conflict: /home/user/w/bk/file is already there, and is a folder');
+  await expect(out).toContainText('mv: 409 Conflict: /home/user/w/file is already there, and is a file');
+  for (const [p, text] of [['p/one', 'new one'], ['bk/p/two', 'two'], ['in/in/deep', 'deep'], ['in/beside', 'beside'], ['file', 'file'], ['bk/file/inside', 'inside']]) expect(await read(page, `${W}/${p}`)).toBe(text);
+
+  // cp merges, as in sh.
+  await input.fill('cp -r p bk; echo COPIED'); await input.press('Enter');
+  await expect(term.locator('.term-line').filter({ hasText: /^COPIED$/ })).toHaveCount(1);
+  expect(await read(page, `${W}/bk/p/one`)).toBe('new one');
+  expect(await read(page, `${W}/bk/p/two`)).toBe('two');
+  expect(await read(page, `${W}/bk/p/sub/three`)).toBe('three');
+});

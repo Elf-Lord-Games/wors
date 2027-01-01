@@ -376,6 +376,25 @@ async function readInputs(files, stdin) {
   return out;
 }
 
+/**
+ * MOVE and COPY replace a whole folder with whatever lands on it. In sh, cp
+ * merges two folders, and mv only replaces an empty one.
+ */
+async function place(op, from, to) {
+  const there = to === from || to.startsWith(from + '/') ? null : await fs.stat(to);
+  const here = there && await fs.stat(from);
+  const conflict = (message) => Object.assign(new Error(message), { status: 409, statusText: 'Conflict' });
+  if (here && here.type !== there.type) throw conflict(`${to} is already there, and is a ${there.type === 'dir' ? 'folder' : 'file'}`);
+  if (here?.type === 'dir') {
+    if (op === 'copy') {
+      for (const e of await fs.list(from)) await place(op, `${from}/${e.name}`, `${to}/${e.name}`);
+      return;
+    }
+    if ((await fs.list(to)).length) throw conflict(`${to} is already there, and is not empty`);
+  }
+  await fs[op](from, to);
+}
+
 /** mv and cp: the last path is where the others go, and with several it has to be a folder. */
 async function transfer(name, op, args) {
   const [, paths] = flags(args);
@@ -391,7 +410,7 @@ async function transfer(name, op, args) {
     const to = dir ? norm(P(target) + '/' + from.split('/').pop()) : P(target);
     if (made.has(to)) throw Object.assign(new Error(`${a}: ${to} was just made from another file`), { status: 409, statusText: 'Conflict' });
     made.add(to);
-    await fs[op](from, to);
+    await place(op, from, to);
   }
 }
 
