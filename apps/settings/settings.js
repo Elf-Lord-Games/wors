@@ -478,13 +478,16 @@ $('backup').onclick = async () => {
   $('backupInfo').textContent = 'Walking the filesystem with GET requests…';
   try {
     const withSecrets = $('backupSecrets').checked;
-    const all = await W.walk('/');
+    const found = await W.walk('/', { includeDirs: true });
+    const all = found.filter((f) => f.type !== 'dir');
     const files = all.filter((f) => withSecrets || !f.secret);
     const entries = [];
     for (const f of files) entries.push({ name: f.path.slice(1), blob: await fs.readBlob(f.path) });
+    const parents = new Set(found.map((f) => f.path.slice(0, f.path.lastIndexOf('/'))));
+    for (const f of found) if (f.type === 'dir' && !parents.has(f.path)) entries.push({ name: f.path.slice(1) + '/', blob: new Blob([]) }); // an empty folder
     const secrets = files.filter((f) => f.secret).map((f) => f.path);
     if (secrets.length) entries.push({ name: SECRETS_LIST, blob: new Blob([JSON.stringify(secrets, null, 2)]) }); // so a restore keeps them secret
-    $('backupInfo').textContent = `Compressing ${entries.length} files…`;
+    $('backupInfo').textContent = `Compressing ${files.length} files…`;
     const blob = await W.zip(entries);
     W.download(blob, `wors-backup-${new Date().toISOString().slice(0, 10)}.zip`);
     const left = all.length - files.length;
@@ -498,7 +501,9 @@ $('restoreInput').onchange = async (e) => {
   if (!f) return;
   if (!confirm('Restore this backup? Files in it overwrite files with the same path. Other files are left alone.')) return;
   try {
-    let entries = await W.unzip(f);
+    const damaged = [];
+    let entries = await W.unzip(f, { dirs: true, damaged });
+    if (damaged.includes(SECRETS_LIST)) throw new Error('its list of keys and tokens is damaged, and without it they would come back readable by any app. Nothing was restored.');
     const list = entries.find((x) => x.name === SECRETS_LIST);
     const secrets = new Set(list ? JSON.parse(await list.blob.text()) : []);
     entries = entries.filter((x) => x !== list);
@@ -507,11 +512,12 @@ $('restoreInput').onchange = async (e) => {
     try {
       for (const x of entries) {
         const path = '/' + x.name.replace(/^\/+/, '');
+        if (x.dir) { if (!(await fs.exists(path))) await fs.mkdir(path, { parents: true }); continue; }
         await fs.write(path, x.blob, { parents: true, secret: secrets.has(path) });
         if (++n % 10 === 0) $('backupInfo').textContent = `Restored ${n}/${entries.length}…`;
       }
     } finally { W.sudo(false); }
-    $('backupInfo').textContent = `Restored ${n} files. Reboot to see everything.`;
+    $('backupInfo').textContent = `Restored ${n} files.${damaged.length ? ` Damaged in this backup, and not restored: ${W.someOf(damaged)}.` : ''} Reboot to see everything.`;
   } catch (err) { $('backupInfo').textContent = `Restore failed: ${err.message}`; }
 };
 

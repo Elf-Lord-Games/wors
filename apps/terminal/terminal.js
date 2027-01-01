@@ -169,11 +169,22 @@ input.addEventListener('keydown', async (e) => {
   }
 });
 
+/** The word being typed, as tokenize() will read it, and where it starts. */
+function lastWord(s) {
+  let start = 0, word = '', q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === q) q = null; else word += c; } else if (c === '"' || c === "'") q = c;
+    else if (c === '\\') word += s[++i] || '';
+    else if (/[\s;|>]/.test(c) || (c === '&' && s[i + 1] === '&')) { start = i + (c === '&' ? 2 : 1); i = start - 1; word = ''; } else word += c;
+  }
+  return { start, word };
+}
+
 async function complete() {
   const v = input.value;
-  const words = v.split(' ');
-  const last = words[words.length - 1];
-  if (words.length === 1) {
+  const { start, word: last } = lastWord(v);
+  if (!start) {
     const hits = Object.keys(COMMANDS).filter((c) => c.startsWith(last));
     if (hits.length === 1) input.value = hits[0] + ' ';
     else if (hits.length > 1) print(hits.join('  '), 'term-dim');
@@ -183,11 +194,11 @@ async function complete() {
   const dirPart = slash >= 0 ? last.slice(0, slash + 1) : '';
   const stem = slash >= 0 ? last.slice(slash + 1) : last;
   try {
-    const list = await fs.list(norm(dirPart || '.', cwd));
+    const list = await fs.list(norm(dirPart.replace(/^~(?=\/)/, '/home/user') || '.', cwd));
     const hits = list.filter((x) => x.name.startsWith(stem));
     if (hits.length === 1) {
-      words[words.length - 1] = dirPart + hits[0].name + (hits[0].type === 'dir' ? '/' : ' ');
-      input.value = words.join(' ');
+      const name = dirPart + hits[0].name;
+      input.value = v.slice(0, start) + W.shellPath(name.startsWith('-') ? './' + name : name) + (hits[0].type === 'dir' ? '/' : ' ');
     } else if (hits.length > 1) print(hits.map((x) => x.name + (x.type === 'dir' ? '/' : '')).join('  '), 'term-dim');
   } catch { /* nothing to complete */ }
 }
@@ -212,7 +223,14 @@ function tokenize(s) {
     if (c === '&' && s[i + 1] === '&') { push(); toks.push({ op: '&&' }); i++; continue; }
     if (c === '|' && s[i + 1] === '|') { push(); toks.push({ op: '||' }); i++; continue; }
     if (c === '|') { push(); toks.push({ op: '|' }); continue; }
-    if (c === '>') { push(); if (s[i + 1] === '>') { toks.push({ op: '>>' }); i++; } else toks.push({ op: '>' }); continue; }
+    if (c === '>') {
+      const fd = !has && /^[12]$/.test(cur) ? cur : ''; // 2> is the errors, 1> the same as >
+      if (fd) cur = '';
+      push();
+      if (s[i + 1] === '>') i++;
+      toks.push({ op: (fd === '2' ? '2' : '') + (s[i - 1] === '>' ? '>>' : '>') });
+      continue;
+    }
     cur += c;
   }
   push();
@@ -245,13 +263,29 @@ async function execLine(line) {
 /** One pipeline, with its redirect. Resolves false if it failed: an error, or a program's non-zero exit status. */
 async function execPipeline(toks) {
   globalThis.lastExitCode = 0;
-  let redirect = null;
-  const ri = toks.findIndex((t) => t.op === '>' || t.op === '>>');
-  if (ri >= 0) {
-    if (typeof toks[ri + 1] !== 'string') { print('wsh: syntax error near redirect', 'term-err'); return false; }
-    redirect = { append: toks[ri].op === '>>', path: norm(toks[ri + 1], cwd) };
-    toks.splice(ri, 2);
+  const redirects = [];
+  for (let i; (i = toks.findIndex((t) => /^2?>>?$/.test(t.op))) >= 0;) {
+    const [{ op }, target] = toks.splice(i, 2);
+    if (typeof target !== 'string') { print('wsh: syntax error near redirect', 'term-err'); return false; }
+    if (/^&\d$/.test(target)) { print(`wsh: ${op}${target} is not supported. Errors go to a file with 2> file.`, 'term-err'); return false; }
+    redirects.push({ err: op[0] === '2', append: op.endsWith('>>'), path: norm(target, cwd) });
   }
+  // As in sh: each file named is made, and the last one gets the text.
+  const redirect = redirects.findLast((r) => !r.err), errorsTo = redirects.findLast((r) => r.err);
+  let errors = '';
+  const fail = (text) => { if (errorsTo) errors += text + '\n'; else print(text, 'term-err'); };
+  const save = async (wanted) => {
+    for (const r of redirects) {
+      if (r.err !== wanted || r.path === '/dev/null') continue;
+      let body = r === redirect ? data : r === errorsTo ? errors : '';
+      if (typeof body === 'string' && body && !body.endsWith('\n')) body += '\n';
+      try {
+        const old = r.append && (await fs.exists(r.path)) ? await fs.readBlob(r.path) : null;
+        await fs.write(r.path, old ? new Blob([old, body], { type: old.type }) : body);
+      } catch (e) { print(`wsh: ${r.path}: ${e.status || ''} ${e.message}`, 'term-err'); return false; }
+    }
+    return true;
+  };
   const stages = [[]];
   for (const t of toks) { if (t.op === '|') stages.push([]); else stages[stages.length - 1].push(t); }
   let data = null;
@@ -260,21 +294,17 @@ async function execPipeline(toks) {
     if (!cmd) { print('wsh: syntax error near |', 'term-err'); return false; }
     const fn = COMMANDS[cmd] || ((args, stdin, ctx) => execProgram(cmd, args, stdin, ctx));
     try {
-      const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect });
-      data = out === undefined || out === null ? '' : String(out);
+      const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect, toFile: i === stages.length - 1 && !!redirect, ...(errorsTo ? { stderr: (text) => { errors += text; } } : {}) });
+      data = out === undefined || out === null ? '' : out instanceof Blob ? out : String(out);
     } catch (e) {
       const code = e && e.status ? `${e.status} ${e.statusText}: ` : '';
-      print(`${cmd}: ${code}${e && e.message ? e.message : e}`, 'term-err');
+      fail(`${cmd}: ${code}${e && e.message ? e.message : e}`);
+      await save(true);
       return false;
     }
   }
-  if (redirect) {
-    let body = data;
-    if (redirect.append) { try { body = (await fs.read(redirect.path)) + data; } catch { /* new file */ } }
-    if (body && !body.endsWith('\n')) body += '\n';
-    try { await fs.write(redirect.path, body); } catch (e) { print(`wsh: ${redirect.path}: ${e.status || ''} ${e.message}`, 'term-err'); return false; }
-    return !globalThis.lastExitCode;
-  }
+  if (!(await save(true))) return false;
+  if (redirect) return (await save(false)) && !globalThis.lastExitCode;
   if (data) {
     const t = data.endsWith('\n') ? data.slice(0, -1) : data;
     for (const l of t.split('\n')) print(l);
@@ -320,7 +350,7 @@ async function job(command, path, spec, ctx, run) {
     }
   };
   const io = { signal: controller.signal, pid: process.pid,
-    stdout: text => { if (ctx.piped) output += text; else if (text) stream(text); }, stderr: text => { if (text) stream(text, true); } };
+    stdout: text => { if (ctx.piped) output += text; else if (text) stream(text); }, stderr: text => { if (ctx.stderr) ctx.stderr(text); else if (text) stream(text, true); } };
   try {
     const { exitCode, note } = await run(io);
     globalThis.lastExitCode = exitCode;
@@ -359,13 +389,18 @@ function execWASM(command, path, args, stdin, ctx) {
 
 const flags = (args) => {
   const f = new Set(); const rest = [];
-  for (const a of args) {
+  for (const [i, a] of args.entries()) {
+    if (a === '--') { rest.push(...args.slice(i + 1)); break; }
     if (/^-[a-zA-Z]+$/.test(a)) for (const c of a.slice(1)) f.add(c);
     else rest.push(a);
   }
   return [f, rest];
 };
-const P = (p) => norm(p, cwd);
+const P = (p) => {
+  // "" would be the current folder, which is never what `rm -r ""` meant.
+  if (p === '') throw Object.assign(new Error("'': No such file or directory"), { status: 404, statusText: 'Not Found' });
+  return norm(p, cwd);
+};
 const pad = (s, n) => String(s).padEnd(n);
 const lpad = (s, n) => String(s).padStart(n);
 
@@ -431,7 +466,7 @@ const HELP = `WOrS web shell (wsh). Every command below is implemented as HTTP r
 Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [file]
            touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a..> <b>   cp <a..> <b>
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
-           find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
+           find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip [-o] <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   notify <title> [body]
 Apps       store   store ls   store install <app>   uninstall <app>   (store install downloads it to /apps/<app>/)
 Programs   ./program [args...]   /bin/<program> [args...]   (ARM ELF or WASI .wasm, by its first bytes)
@@ -450,7 +485,7 @@ Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b re
            gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
            code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
 
-Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
+Pipes (|) and redirects (>, >>, 2>) work. The kernel's source is /boot/kernel.js.`;
 
 /** The nearest folder at or above the current one with a package.json, as npm finds it. */
 async function projectDir() {
@@ -540,7 +575,13 @@ const COMMANDS = {
   },
   pwd: () => cwd,
   echo: (args) => args.join(' '),
-  cat: async (args, stdin) => readInputs(args, stdin),
+  async cat(args, stdin, ctx) {
+    if (!args.length || !ctx.toFile) return readInputs(args, stdin);
+    // Bytes, not text: cat photo.png > copy.png has to be a copy.
+    const parts = [];
+    for (const a of args) parts.push(await fs.readBlob(P(a)));
+    return new Blob(parts, { type: parts[0].type });
+  },
 
   async head(args, stdin) {
     let n = 10; const files = [];
@@ -591,9 +632,15 @@ const COMMANDS = {
   async rm(args) {
     const [f, paths] = flags(args);
     if (!paths.length) throw new Error('missing operand');
+    const failed = [];
     for (const p of paths) {
-      try { await fs.rm(P(p), { recursive: f.has('r') || f.has('R') }); } catch (e) { if (!f.has('f')) throw e; }
+      try {
+        if (/(^|\/)\.\.?\/*$/.test(p)) throw Object.assign(new Error(`refusing to delete '${p}'`), { status: 403, statusText: 'Forbidden' });
+        await fs.rm(P(p), { recursive: f.has('r') || f.has('R') });
+      } catch (e) { if (!f.has('f') || e.status !== 404) failed.push(e); }
     }
+    if (failed.length === 1) throw failed[0];
+    if (failed.length) throw new Error(failed.map((e) => `${e.status} ${e.statusText}: ${e.message}`).join('\nrm: '));
   },
   rmdir: async (args) => { for (const d of args) await fs.rm(P(d)); },
   mv: (args) => transfer('mv', 'move', args),
@@ -837,7 +884,7 @@ const COMMANDS = {
     return info.map((l, i) => `${pad(logo[i] || '', 13)}${l}`).join('\n');
   },
 
-  async sudo(args) {
+  async sudo(args, stdin, ctx) {
     if (!args.length) throw new Error('usage: sudo <command>');
     print('[sudo] password for user: (skipped: you already signed in with OAuth)', 'term-dim');
     W.sudo(true);
@@ -845,7 +892,7 @@ const COMMANDS = {
       const [cmd, ...rest] = args;
       const fn = COMMANDS[cmd];
       if (!fn) throw Object.assign(new Error(`${cmd}: command not found`), { status: 404, statusText: 'Not Found' });
-      return await fn(rest, null, { piped: false });
+      return await fn(rest, stdin, ctx);
     } finally { W.sudo(false); }
   },
   http([mode]) {
@@ -900,27 +947,44 @@ const COMMANDS = {
     if (!args.length) throw new Error('usage: trash <path..>');
     for (const a of args) await W.trash(P(a));
   },
-  async zip([out, ...paths]) {
+  async zip(args) {
+    const [, [out, ...paths]] = flags(args);
     if (!out || !paths.length) throw new Error('usage: zip <out.zip> <path..>');
-    const files = [];
+    if ((await fs.stat(P(out)))?.type === 'file' && !/^PK(\x03\x04|\x05\x06)/.test(await (await fs.readBlob(P(out))).slice(0, 4).text())) {
+      throw Object.assign(new Error(`${P(out)} is already there, and is not a zip`), { status: 409, statusText: 'Conflict' });
+    }
+    const files = new Map(); // the name in the zip, and the path
     for (const p of paths) {
       const abs = P(p);
       const st = await fs.stat(abs);
       if (!st) throw Object.assign(new Error(`${p}: No such file or directory`), { status: 404, statusText: 'Not Found' });
       const root = abs.slice(0, abs.lastIndexOf('/'));
-      const list = st.type === 'dir' ? await W.walk(abs) : [{ path: abs }];
-      for (const f of list) files.push({ name: f.path.slice(root.length + 1), blob: await fs.readBlob(f.path) });
+      const list = st.type === 'dir' ? [{ path: abs, type: 'dir' }, ...await W.walk(abs, { includeDirs: true })] : [{ path: abs }];
+      const parents = new Set(list.map((f) => f.path.slice(0, f.path.lastIndexOf('/'))));
+      for (const f of list) {
+        if (f.type === 'dir' && parents.has(f.path)) continue; // only an empty folder needs an entry of its own
+        const name = f.path.slice(root.length + 1) + (f.type === 'dir' ? '/' : '');
+        const other = files.get(name) ?? f.path;
+        if (other !== f.path) throw Object.assign(new Error(`${other} and ${f.path} would both be ${name} in the zip`), { status: 409, statusText: 'Conflict' });
+        files.set(name, f.path);
+      }
     }
-    const blob = await W.zip(files);
+    const entries = [];
+    for (const [name, path] of files) entries.push({ name, blob: name.endsWith('/') ? new Blob([]) : await fs.readBlob(path) });
+    const blob = await W.zip(entries);
     await fs.write(P(out), blob);
-    return `${P(out)}: ${files.length} files, ${W.fmtBytes(blob.size)}`;
+    const empty = entries.filter((e) => e.name.endsWith('/')).length;
+    return `${P(out)}: ${entries.length - empty} files${empty ? ` and ${empty} empty folder${empty > 1 ? 's' : ''}` : ''}, ${W.fmtBytes(blob.size)}`;
   },
-  async unzip([file, dest]) {
-    if (!file) throw new Error('usage: unzip <file.zip> [dest]');
+  async unzip(args) {
+    const [f, [file, dest]] = flags(args);
+    if (!file) throw new Error('usage: unzip [-o] <file.zip> [dest]');
     const target = P(dest || '.');
-    const entries = await W.unzip(await fs.readBlob(P(file)));
-    for (const e of entries) await fs.write(`${target}/${e.name}`, e.blob, { parents: true });
-    return `Extracted ${entries.length} files to ${target}`;
+    const n = await W.unzipTo(await fs.readBlob(P(file)), target, (names) => {
+      if (f.has('o')) return true;
+      throw Object.assign(new Error(`already there: ${W.someOf(names)}. unzip -o replaces what is there.`), { status: 409, statusText: 'Conflict' });
+    });
+    return `Extracted ${n} files to ${target}`;
   },
   async find([dir = '.', ...rest]) {
     const nameIdx = rest.indexOf('-name');
@@ -1087,7 +1151,6 @@ const COMMANDS = {
       .catch((e) => print(`wsh: could not report back to ${W.args.report}: ${e.status || ''} ${e.message}`, 'term-err'));
     input.focus();
   } else if (W.args.run) {
-    input.value = W.args.run;
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await runTyped(W.args.run);
   }
 })();

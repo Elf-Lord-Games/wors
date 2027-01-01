@@ -95,6 +95,8 @@ export declare function exit(): Promise<void>;
 export declare function launch(wappPath: string, extra?: Partial<SpawnSpec>): Promise<Process>;
 export declare function run(app: SystemApp, args?: Record<string, unknown>): Promise<Process>;
 export declare function handlersFor(path: string): Array<[string, () => Promise<Process>]>;
+/** A name with the characters Terminal's shell gives a meaning escaped, so it stays one word. */
+export declare function shellPath(path: string): string;
 export declare function open(target: string): Promise<Process>;
 export declare function notify(title: string, body?: string, icon?: string): Promise<SysResponse>;
 export declare function trash(path: string): Promise<string | SysResponse>;
@@ -109,7 +111,12 @@ export declare function on(fn: (message: KernelMessage) => void): () => boolean;
 export declare function applyTheme(appName?: string): void;
 export declare function fmtBytes(n: number): string;
 export declare function esc(s: unknown): string;
-export declare function unzip(zip: Blob): Promise<Array<{ name: string; blob: Blob }>>;
+/** A damaged file is an error, or with a `damaged` list, a name added to it. `dirs` includes folders, as { name, dir: true }. */
+export declare function unzip(zip: Blob, options?: { dirs?: boolean; damaged?: string[] }): Promise<Array<{ name: string; blob: Blob; dir?: true }>>;
+/** "a, b, c and 4 more" */
+export declare function someOf(names: string[]): string;
+/** Unzip into a folder. `mayReplace` is asked when files are already there; false leaves those alone. Resolves to how many files were written. */
+export declare function unzipTo(zip: Blob, dir: string, mayReplace: (names: string[]) => boolean | Promise<boolean>): Promise<number>;
 export declare function zip(files: Array<{ name: string; blob: Blob }>): Promise<Blob>;
 export declare function hotkeyName(e: KeyboardEvent): string | null;
 /** Install a static web app (files including an index.html) to /apps. Resolves to the .wapp path. */
@@ -150,10 +157,10 @@ declare const WOrS: {
   VERSION: typeof VERSION; base: typeof base; machine: typeof machine; pid: typeof pid; args: typeof args; prefix: typeof prefix;
   req: typeof req; fs: typeof fs; proc: typeof proc; norm: typeof norm; run: typeof run; open: typeof open; launch: typeof launch;
   handlersFor: typeof handlersFor; on: typeof on; onTrace: typeof onTrace; sudo: typeof sudo; setTitle: typeof setTitle; exit: typeof exit;
-  applyTheme: typeof applyTheme; fmtBytes: typeof fmtBytes; esc: typeof esc; unzip: typeof unzip; zip: typeof zip;
+  applyTheme: typeof applyTheme; fmtBytes: typeof fmtBytes; esc: typeof esc; someOf: typeof someOf; unzip: typeof unzip; unzipTo: typeof unzipTo; zip: typeof zip;
   installFiles: typeof installFiles; installUrl: typeof installUrl; uninstall: typeof uninstall; confirmUninstall: typeof confirmUninstall; SysError: typeof SysError; enc: typeof enc; notify: typeof notify;
   trash: typeof trash; restoreFromTrash: typeof restoreFromTrash; emptyTrash: typeof emptyTrash; TRASH: typeof TRASH;
-  walk: typeof walk; download: typeof download; hotkeyName: typeof hotkeyName;
+  walk: typeof walk; download: typeof download; shellPath: typeof shellPath; hotkeyName: typeof hotkeyName;
   IMAGE_EXT: RegExp; MEDIA_EXT: RegExp; CODE_EXT: RegExp; DOC_EXT: RegExp; SHEET_EXT: RegExp; SLIDE_EXT: RegExp; update: typeof update; ask: typeof ask;
   confirm: typeof confirmDialog; toast: typeof toast; properties: typeof properties; kindOf: typeof kindOf; defaults: typeof defaults; handlersForPreferred: typeof handlersForPreferred;
 };

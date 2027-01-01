@@ -16,6 +16,9 @@ const get = (page, path) => page.evaluate(async (p) => {
   return r.ok ? r.text() : null;
 }, path);
 
+// The button is in the page before the app's script has run: a file picked then goes nowhere.
+const canPick = (app) => expect.poll(() => app.locator('#pick').evaluate((i) => !!i.onchange), { timeout: 30000 }).toBe(true);
+
 async function desktop(page) {
   await page.goto('/');
   await page.keyboard.press('Space');
@@ -67,6 +70,7 @@ test('importing into Photos keeps a picture that has the same name', async ({ pa
   await spawn(page, 'photos');
   const photos = page.frameLocator('.wors-window[data-app="photos"] iframe');
   await expect(photos.getByRole('button', { name: 'Import…' })).toBeVisible({ timeout: 30000 });
+  await canPick(photos);
   await photos.locator('#pick').setInputFiles({ name: 'cat.png', mimeType: 'image/png', buffer: Buffer.from('the second cat') });
   await expect(photos.locator('#name')).toHaveText('/home/user/Pictures/cat (2).png');
   expect(await get(page, '/home/user/Pictures/cat.png')).toBe('the first cat');
@@ -79,6 +83,7 @@ test('adding to Media Player keeps a song that has the same name', async ({ page
   await spawn(page, 'media');
   const media = page.frameLocator('.wors-window[data-app="media"] iframe');
   await expect(media.locator('#list')).toContainText('song.mp3', { timeout: 30000 });
+  await canPick(media);
   await media.locator('#pick').setInputFiles({ name: 'song.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('the second song') });
   await expect.poll(() => get(page, '/home/user/Music/song (2).mp3')).toBe('the second song');
   expect(await get(page, '/home/user/Music/song.mp3')).toBe('the first song');

@@ -78,6 +78,7 @@ test('a backup leaves secrets out unless asked, and a restore keeps them secret'
     await fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Settings', entry: 'apps/settings/index.html', args: { tab: 'storage' } }) });
   });
   const settings = page.frameLocator('iframe[src*="apps/settings/index.html"]');
+  await expect.poll(() => settings.locator('#backup').evaluate((b) => !!b.onclick), { timeout: 30000 }).toBe(true); // a click before that is lost
   await settings.getByRole('button', { name: /Storage/ }).dispatchEvent('click');
   const names = async () => {
     const [download] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), settings.locator('#backup').dispatchEvent('click')]);
@@ -111,4 +112,37 @@ test('a zip with more than 65,535 files comes back whole, and says so the standa
   });
   // The ZIP64 end record, with the real count; its locator; and an old end record that says "see ZIP64".
   expect(r).toEqual({ files: 65600, last: ['f65599', '9'], zip64: [0x06064b50, 65600, 0x07064b50, 0xffff] });
+});
+
+test('a damaged backup gives back what is good, names what is not, and never restores a secret unmarked', async ({ page }) => {
+  await bootToDesktop(page);
+  page.on('dialog', (d) => d.accept());
+  await page.evaluate(() => fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Settings', entry: 'apps/settings/index.html', args: { tab: 'storage' } }) }));
+  const settings = page.frameLocator('iframe[src*="apps/settings/index.html"]');
+  await expect.poll(() => settings.locator('#restoreInput').evaluate((i) => !!i.onchange), { timeout: 30000 }).toBe(true);
+  // A backup in which one byte of the text `hurt` has changed.
+  const restore = async (hurt) => {
+    const bytes = await page.evaluate(async (hurt) => {
+      const { zip } = await import('/os/sdk.js');
+      const b = new Uint8Array(await (await zip([
+        { name: 'home/user/good.txt', blob: new Blob(['GOOD']) }, { name: 'home/user/bad.txt', blob: new Blob(['BAD!']) },
+        { name: 'home/user/key.txt', blob: new Blob(['KEY!']) }, { name: 'home/user/Empty/', blob: new Blob([]) },
+        { name: '.wors-secrets.json', blob: new Blob(['["/home/user/key.txt"]']) },
+      ])).arrayBuffer());
+      const at = new TextDecoder('latin1').decode(b).indexOf(hurt);
+      b[at] ^= 1;
+      return [...b];
+    }, hurt);
+    await settings.locator('#restoreInput').setInputFiles({ name: 'b.zip', mimeType: 'application/zip', buffer: Buffer.from(bytes) });
+  };
+  const status = (p) => page.evaluate((x) => fetch(x).then((r) => r.status), `/fs/home/user/${p}`);
+
+  await restore('["/home');
+  await expect(settings.locator('#backupInfo')).toContainText('Nothing was restored');
+  expect(await status('key.txt')).toBe(404);
+
+  await restore('BAD!');
+  await expect(settings.locator('#backupInfo')).toContainText('Restored 2 files. Damaged in this backup, and not restored: home/user/bad.txt.');
+  expect([await status('good.txt'), await status('key.txt'), await status('Empty/'), await status('bad.txt')]).toEqual([200, 200, 200, 404]);
+  expect(await page.evaluate(async () => (await (await import('/os/sdk.js')).fs.list('/home/user')).find((e) => e.name === 'key.txt').secret)).toBe(true);
 });

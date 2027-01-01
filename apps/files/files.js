@@ -161,7 +161,7 @@ async function rename() {
   const name = await W.ask('New name:', selected.name);
   if (!name || name === selected.name) return;
   // MOVE replaces what is there, so look first: renaming must never delete another file.
-  if (await fs.exists(full(name)) && name.toLowerCase() !== selected.name.toLowerCase()) return fail({ status: 412, message: `${name} already exists here. Pick another name.` });
+  if (await fs.exists(full(name))) return fail({ status: 412, message: `${name} already exists here. Pick another name.` });
   await fs.move(full(selected.name), full(name)).catch(fail);
   nav(cwd, false);
 }
@@ -214,9 +214,8 @@ async function extract(p) {
   const dir = p.replace(/\.zip$/i, '');
   if (!(await W.confirm(`Extract ${p.split('/').pop()} into ${dir}/ ?`, { ok: 'Extract' }))) return;
   try {
-    const entries = await W.unzip(await fs.readBlob(p));
-    for (const x of entries) await fs.write(`${dir}/${x.name}`, x.blob, { parents: true });
-    $('status').textContent = `Extracted ${entries.length} files into ${dir}`;
+    const n = await W.unzipTo(await fs.readBlob(p), dir, (names) => W.confirm(`${names.length === 1 ? '1 file is' : `${names.length} files are`} already in ${dir}: ${W.someOf(names)}.`, { ok: 'Replace', cancel: 'Keep mine', danger: true }));
+    $('status').textContent = `Extracted ${n} files into ${dir}`;
     nav(cwd, false);
   } catch (err) { fail(err); }
 }

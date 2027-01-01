@@ -152,3 +152,43 @@ test('uploading a file asks before it replaces one that is there', async ({ page
   await ask.getByRole('button', { name: 'Replace' }).click();
   await expect.poll(() => read(page, `${D}/up.txt`)).toBe('uploaded up.txt');
 });
+
+test('Extract here asks before it replaces files', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'k/n.txt': 'mine' });
+  const D = 'fs/home/user/Documents';
+  await page.evaluate(async () => {
+    const W = await import('./os/sdk.js');
+    await W.fs.write('/home/user/Documents/k.zip', await W.zip(['n.txt', 'new.txt'].map((name) => ({ name, blob: new Blob([`zipped ${name}`]) }))));
+  });
+  const extract = async (choice) => {
+    await item('k.zip').click({ button: 'right' });
+    await files.getByRole('button', { name: /Extract here/ }).click();
+    await files.locator('dialog').getByRole('button', { name: 'Extract' }).click();
+    await files.locator('dialog', { hasText: 'already in /home/user/Documents/k: n.txt' }).getByRole('button', { name: choice }).click();
+  };
+  await extract('Keep mine');
+  await expect.poll(() => read(page, `${D}/k/new.txt`)).toBe('zipped new.txt');
+  expect(await read(page, `${D}/k/n.txt`)).toBe('mine');
+  await page.evaluate(() => fetch('fs/home/user/Documents/k/new.txt', { method: 'DELETE' }));
+  await extract('Replace');
+  await expect.poll(() => read(page, `${D}/k/n.txt`)).toBe('zipped n.txt');
+});
+
+test('renaming by case only works, and never replaces a separate file', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'notes.txt': 'lower', 'Notes.txt': 'upper' });
+  const D = 'fs/home/user/Documents';
+  const rename = async (from, to) => {
+    await item(from).click();
+    await item(from).press('F2');
+    await files.locator('.wors-ask-input').fill(to);
+    await files.locator('.wors-ask-input').press('Enter');
+  };
+  // Names are case-sensitive here: these are two files, and Notes.txt used to be lost.
+  await rename('notes.txt', 'Notes.txt');
+  await expect(page.locator('.wors-toast', { hasText: 'Notes.txt already exists here' })).toBeVisible();
+  expect(await read(page, `${D}/notes.txt`)).toBe('lower');
+  expect(await read(page, `${D}/Notes.txt`)).toBe('upper');
+  await rename('notes.txt', 'NOTES.txt');
+  await expect(item('NOTES.txt')).toBeVisible();
+  expect(await read(page, `${D}/NOTES.txt`)).toBe('lower');
+});
