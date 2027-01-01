@@ -1,5 +1,5 @@
 import W, { fs, norm } from '../../os/sdk.js';
-import { parseVCF, toVCF, MONTHS } from '../calendar/ics.js';
+import { parseVCF, splitVCF, toVCF, MONTHS } from '../calendar/ics.js';
 
 W.applyTheme('contacts');
 const $ = (id) => document.getElementById(id);
@@ -16,8 +16,8 @@ const h = (tag, attrs = {}, ...kids) => {
 
 // One contact per .vcf file, so Files, Notepad and every other address book can read them.
 const DIR = '/home/user/Contacts';
-let people = []; // { path, card }
-let current = null; // path of the selected contact
+let people = []; // { id, path, card, text }: a file from elsewhere can hold several people
+let current = null; // id of the selected contact: its path, and its number in the file after the first
 let editing = null; // a card being edited (or created)
 let importing = null; // { path, cards } when a .vcf from somewhere else was opened
 
@@ -49,7 +49,10 @@ async function load() {
     for (const e of await fs.list(DIR)) {
       if (e.type !== 'file' || !/\.vcf$/i.test(e.name)) continue;
       const p = `${DIR}/${e.name}`;
-      try { const [card] = parseVCF(await fs.read(p)); if (card) found.push({ path: p, card }); } catch { /* unreadable, skip */ }
+      try {
+        const file = await fs.read(p), texts = splitVCF(file);
+        parseVCF(file).forEach((card, i) => found.push({ id: i ? `${p}\n${i}` : p, path: p, card, text: texts[i] }));
+      } catch { /* unreadable, skip */ }
     }
   } catch (e) { if (e.status !== 404) $('status').textContent = `${e.status} ${e.message}`; }
   if (mine !== loads) return;
@@ -64,12 +67,12 @@ function renderList() {
   const shown = people.filter(({ card: c }) => !q || [c.name, c.org, c.notes, ...c.phones.map((p) => p.value), ...c.emails.map((e) => e.value)].join(' ').toLowerCase().includes(q));
   const out = [];
   let letter = '';
-  for (const { path, card } of shown) {
+  for (const { id, card } of shown) {
     const L = (sortKey(card).trim()[0] || '#').toUpperCase();
     if (L !== letter && !q) { out.push(h('div', { class: 'letter' }, L)); letter = L; }
     out.push(h('button', {
-      type: 'button', role: 'listitem', class: `person${path === current ? ' sel' : ''}`,
-      onclick: () => { current = path; editing = null; importing = null; renderList(); renderDetail(); },
+      type: 'button', role: 'listitem', class: `person${id === current ? ' sel' : ''}`,
+      onclick: () => { current = id; editing = null; importing = null; renderList(); renderDetail(); },
     }, avatar(card.name), h('span', { class: 'who' }, h('div', { class: 'nm' }, card.name), h('div', { class: 'sub' }, card.org || card.emails[0]?.value || card.phones[0]?.value || ''))));
   }
   if (!people.length) out.push(h('p', { class: 'empty' }, 'Nobody here yet.'));
@@ -84,7 +87,7 @@ function renderDetail() {
   $('back').hidden = !(current || editing || importing);
   if (importing) return renderImport(d);
   if (editing) return renderForm(d);
-  const person = people.find((p) => p.path === current);
+  const person = people.find((p) => p.id === current);
   if (!person) {
     d.replaceChildren(h('div', { class: 'empty' }, h('div', { style: 'font-size:48px' }, '📇'),
       h('p', {}, people.length ? 'Pick someone from the list.' : 'Your address book is empty, which is either peaceful or concerning.'),
@@ -105,7 +108,7 @@ function renderDetail() {
     h('div', { class: 'head' }, avatar(c.name, true), h('div', {}, h('h1', {}, c.name), h('div', { class: 'sub' }, [c.title, c.org].filter(Boolean).join(', ')))),
     rows.length ? h('dl', {}, ...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])) : h('p', { class: 'muted' }, 'No details. Just a name, floating in the void.'),
     h('div', { class: 'buttons' },
-      h('button', { type: 'button', class: 'primary', onclick: () => { editing = JSON.parse(JSON.stringify(c)); editing.path = person.path; renderDetail(); } }, 'Edit'),
+      h('button', { type: 'button', class: 'primary', onclick: () => { editing = JSON.parse(JSON.stringify(c)); editing.person = person; renderDetail(); } }, 'Edit'),
       chat ? h('button', { type: 'button', onclick: () => W.run('chat', { address: chat, name: c.name }) }, 'Chat') : null,
       c.birthday ? h('button', { type: 'button', onclick: () => W.run('calendar') }, 'Calendar') : null,
       h('button', { type: 'button', onclick: () => W.run('notepad', { path: person.path }) }, 'Show .vcf'),
@@ -159,17 +162,16 @@ function renderForm(d) {
     const ownName = c.name && c.name !== '(no name)' && c.name !== nameFrom(c);
     card.name = ownName && first === c.first && last === c.last ? c.name : nameFrom(card);
     if (!card.name) { alert('400 Bad Request: a contact needs at least a name, a company, an email or a phone number.'); return; }
-    delete card.path;
-    let path = c.path;
-    if (!path) path = await freePath(card.name);
+    delete card.person;
+    const path = c.person ? c.person.path : await freePath(card.name);
     try {
-      await fs.write(path, toVCF(card), { parents: true });
+      if (c.person) await replaceIn(c.person, toVCF(card)); else await fs.write(path, toVCF(card), { parents: true });
     } catch (e) { alert(`${e.status} ${e.statusText}: ${e.message}`); return; }
     editing = null;
-    current = path;
+    current = c.person ? c.person.id : path;
     await load();
   });
-  d.replaceChildren(h('div', { class: 'head' }, avatar([c.first, c.last].filter(Boolean).join(' ') || c.name || '+', true), h('h1', {}, c.path ? 'Edit contact' : 'New contact')), form);
+  d.replaceChildren(h('div', { class: 'head' }, avatar([c.first, c.last].filter(Boolean).join(' ') || c.name || '+', true), h('h1', {}, c.person ? 'Edit contact' : 'New contact')), form);
   setTimeout(() => form.elements.first.focus(), 0);
 }
 
@@ -182,9 +184,26 @@ async function freePath(name) {
   return p;
 }
 
+/** Put new text (or none) where a person's card is in its file, leaving everyone else in it alone. */
+async function replaceIn(person, text) {
+  const file = await fs.read(person.path).catch((e) => { if (e.status === 404) return ''; throw e; });
+  const at = person.text ? file.indexOf(person.text) : -1;
+  if (at >= 0) return fs.write(person.path, file.slice(0, at) + text + file.slice(at + person.text.length));
+  if (splitVCF(file).length > 1) throw Object.assign(new Error(`${person.path} has changed since you opened it. Nothing was saved.`), { status: 409, statusText: 'Conflict' });
+  return fs.write(person.path, text, { parents: true });
+}
+
 async function remove(person) {
   if (!confirm(`Move ${person.card.name} to the Trash?`)) return;
-  try { await W.trash(person.path); } catch (e) { alert(`${e.status} ${e.message}`); return; }
+  try {
+    if (people.some((p) => p !== person && p.path === person.path)) {
+      // Others live in this file: this one goes to the Trash as a file of their own.
+      const own = await freePath(person.card.name);
+      await fs.write(own, person.text);
+      await W.trash(own);
+      await replaceIn(person, '');
+    } else await W.trash(person.path);
+  } catch (e) { alert(`${e.status} ${e.message}`); return; }
   current = null;
   await load();
 }

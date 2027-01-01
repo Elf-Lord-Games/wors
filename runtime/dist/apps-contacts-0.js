@@ -1810,6 +1810,7 @@ function parseVCF(text) {
   for (const card of cards) if (!card.name) card.name = [card.first, card.last].filter(Boolean).join(" ") || card.org || card.emails[0]?.value || "(no name)";
   return cards;
 }
+var splitVCF = (text) => String(text).match(/^BEGIN:VCARD\r?$[\s\S]*?^END:VCARD[ \t]*(?:\r?\n|$)/gim) || [];
 function normBday(v) {
   const s = String(v).trim();
   let m = s.match(/^(\d{4})-?(\d{2})-?(\d{2})/);
@@ -1885,8 +1886,9 @@ async function load() {
       if (e.type !== "file" || !/\.vcf$/i.test(e.name)) continue;
       const p = `${DIR}/${e.name}`;
       try {
-        const [card] = parseVCF(await fs.read(p));
-        if (card) found.push({ path: p, card });
+        const file = await fs.read(p), texts = splitVCF(file);
+        parseVCF(file).forEach((card, i) => found.push({ id: i ? `${p}
+${i}` : p, path: p, card, text: texts[i] }));
       } catch {
       }
     }
@@ -1904,7 +1906,7 @@ function renderList() {
   const shown = people.filter(({ card: c }) => !q || [c.name, c.org, c.notes, ...c.phones.map((p) => p.value), ...c.emails.map((e) => e.value)].join(" ").toLowerCase().includes(q));
   const out = [];
   let letter = "";
-  for (const { path, card } of shown) {
+  for (const { id, card } of shown) {
     const L = (sortKey(card).trim()[0] || "#").toUpperCase();
     if (L !== letter && !q) {
       out.push(h("div", { class: "letter" }, L));
@@ -1913,9 +1915,9 @@ function renderList() {
     out.push(h("button", {
       type: "button",
       role: "listitem",
-      class: `person${path === current ? " sel" : ""}`,
+      class: `person${id === current ? " sel" : ""}`,
       onclick: () => {
-        current = path;
+        current = id;
         editing = null;
         importing = null;
         renderList();
@@ -1933,7 +1935,7 @@ function renderDetail() {
   $("back").hidden = !(current || editing || importing);
   if (importing) return renderImport(d);
   if (editing) return renderForm(d);
-  const person = people.find((p) => p.path === current);
+  const person = people.find((p) => p.id === current);
   if (!person) {
     d.replaceChildren(h(
       "div",
@@ -1965,7 +1967,7 @@ function renderDetail() {
       { class: "buttons" },
       h("button", { type: "button", class: "primary", onclick: () => {
         editing = JSON.parse(JSON.stringify(c));
-        editing.path = person.path;
+        editing.person = person;
         renderDetail();
       } }, "Edit"),
       chat ? h("button", { type: "button", onclick: () => sdk_default.run("chat", { address: chat, name: c.name }) }, "Chat") : null,
@@ -2042,20 +2044,20 @@ function renderForm(d) {
       alert("400 Bad Request: a contact needs at least a name, a company, an email or a phone number.");
       return;
     }
-    delete card.path;
-    let path = c.path;
-    if (!path) path = await freePath(card.name);
+    delete card.person;
+    const path = c.person ? c.person.path : await freePath(card.name);
     try {
-      await fs.write(path, toVCF(card), { parents: true });
+      if (c.person) await replaceIn(c.person, toVCF(card));
+      else await fs.write(path, toVCF(card), { parents: true });
     } catch (e) {
       alert(`${e.status} ${e.statusText}: ${e.message}`);
       return;
     }
     editing = null;
-    current = path;
+    current = c.person ? c.person.id : path;
     await load();
   });
-  d.replaceChildren(h("div", { class: "head" }, avatar([c.first, c.last].filter(Boolean).join(" ") || c.name || "+", true), h("h1", {}, c.path ? "Edit contact" : "New contact")), form);
+  d.replaceChildren(h("div", { class: "head" }, avatar([c.first, c.last].filter(Boolean).join(" ") || c.name || "+", true), h("h1", {}, c.person ? "Edit contact" : "New contact")), form);
   setTimeout(() => form.elements.first.focus(), 0);
 }
 var nameFrom = (c) => [c.first, c.last].filter(Boolean).join(" ") || c.org || c.emails[0]?.value || c.phones[0]?.value || "";
@@ -2065,10 +2067,25 @@ async function freePath(name) {
   for (let i = 2; await fs.exists(p); i++) p = `${DIR}/${base2}-${i}.vcf`;
   return p;
 }
+async function replaceIn(person, text) {
+  const file = await fs.read(person.path).catch((e) => {
+    if (e.status === 404) return "";
+    throw e;
+  });
+  const at = person.text ? file.indexOf(person.text) : -1;
+  if (at >= 0) return fs.write(person.path, file.slice(0, at) + text + file.slice(at + person.text.length));
+  if (splitVCF(file).length > 1) throw Object.assign(new Error(`${person.path} has changed since you opened it. Nothing was saved.`), { status: 409, statusText: "Conflict" });
+  return fs.write(person.path, text, { parents: true });
+}
 async function remove(person) {
   if (!confirm(`Move ${person.card.name} to the Trash?`)) return;
   try {
-    await sdk_default.trash(person.path);
+    if (people.some((p) => p !== person && p.path === person.path)) {
+      const own = await freePath(person.card.name);
+      await fs.write(own, person.text);
+      await sdk_default.trash(own);
+      await replaceIn(person, "");
+    } else await sdk_default.trash(person.path);
   } catch (e) {
     alert(`${e.status} ${e.message}`);
     return;

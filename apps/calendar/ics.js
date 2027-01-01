@@ -191,6 +191,9 @@ export function parseVCF(text) {
   return cards;
 }
 
+/** The text of each card in a .vcf, in the order parseVCF reads them, so one can be replaced without touching the others. */
+export const splitVCF = (text) => String(text).match(/^BEGIN:VCARD\r?$[\s\S]*?^END:VCARD[ \t]*(?:\r?\n|$)/gim) || [];
+
 /** "19900513", "1990-05-13", "--0513" -> "1990-05-13" or "--05-13". */
 export function normBday(v) {
   const s = String(v).trim();
