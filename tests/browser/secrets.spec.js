@@ -74,6 +74,7 @@ test('a backup leaves secrets out unless asked, and a restore keeps them secret'
   await page.evaluate(async () => {
     const { fs } = await import('/os/sdk.js');
     await fs.write('/home/user/.config/demo/token', 'ghp_not-a-real-token', { parents: true, secret: true });
+    await fs.write(`/home/user/${'down/'.repeat(20)}deep.txt`, 'still here', { parents: true });
     await fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'Settings', entry: 'apps/settings/index.html', args: { tab: 'storage' } }) });
   });
   const settings = page.frameLocator('iframe[src*="apps/settings/index.html"]');
@@ -84,14 +85,30 @@ test('a backup leaves secrets out unless asked, and a restore keeps them secret'
     return page.evaluate(async (b64) => {
       const { unzip } = await import('/os/sdk.js');
       const entries = await unzip(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
-      return Object.fromEntries(await Promise.all(entries.filter((e) => /token|secrets|hostname/.test(e.name)).map(async (e) => [e.name, await e.blob.text()])));
+      return Object.fromEntries(await Promise.all(entries.filter((e) => /token|secrets|hostname|deep\.txt/.test(e.name)).map(async (e) => [e.name, await e.blob.text()])));
     }, b64);
   };
   const without = await names();
-  expect(Object.keys(without)).toEqual(['etc/hostname']);
+  // However deep a file is, it's in there.
+  expect(Object.keys(without).sort()).toEqual(['etc/hostname', `home/user/${'down/'.repeat(20)}deep.txt`]);
   await expect(settings.locator('#backupInfo')).toContainText(/leaving out [1-9]\d* keys and tokens/);
   await settings.locator('#backupSecrets').evaluate((box) => { box.checked = true; }); // another window may cover it
   const withSecrets = await names();
   expect(withSecrets['home/user/.config/demo/token']).toBe('ghp_not-a-real-token');
   expect(JSON.parse(withSecrets['.wors-secrets.json'])).toContain('/home/user/.config/demo/token');
+});
+
+test('a zip with more than 65,535 files comes back whole, and says so the standard way', async ({ page }) => {
+  test.setTimeout(120000);
+  await bootToDesktop(page);
+  const r = await page.evaluate(async () => {
+    const { zip, unzip } = await import('/os/sdk.js');
+    const N = 65600;
+    const blob = await zip(Array.from({ length: N }, (_, i) => ({ name: `f${i}`, blob: new Blob([String(i % 10)]) })));
+    const back = await unzip(blob);
+    const tail = new DataView(await blob.slice(-98).arrayBuffer());
+    return { files: back.length, last: [back.at(-1).name, await back.at(-1).blob.text()], zip64: [tail.getUint32(0, true), tail.getUint32(32, true), tail.getUint32(56, true), tail.getUint16(86, true)] };
+  });
+  // The ZIP64 end record, with the real count; its locator; and an old end record that says "see ZIP64".
+  expect(r).toEqual({ files: 65600, last: ['f65599', '9'], zip64: [0x06064b50, 65600, 0x07064b50, 0xffff] });
 });
