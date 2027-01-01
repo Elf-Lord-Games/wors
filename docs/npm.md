@@ -179,8 +179,11 @@ Settings > Kernel says shared.
 If the app has `dependencies`, npm installs them, and adds an import map to the
 entry page so its bare imports (`import confetti from 'canvas-confetti'`) resolve
 through the kernel route. The page itself is an ordinary web page: it runs as-is,
-with every browser API, and can `import` WOrS's SDK from `../../../os/sdk.js`
-relative to the WOrS root if it wants syscalls. To pick up the user's
+with every browser API, and can `import` WOrS's SDK from `/os/sdk.js` if it wants
+syscalls. Where WOrS can, it runs the app on [its own origin](app-isolation.md), where
+it reads and writes only its own folder (`~/.local/share/<app>`) and the files you
+open with it or pick in its dialogs. Its package, `/node_modules` and `/etc/user.css`
+are read-only to it. To pick up the user's
 `/etc/user.css`, link `../../etc/user.css` from the entry page (it lives at
 `fs/node_modules/<pkg>/`).
 

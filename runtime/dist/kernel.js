@@ -699,7 +699,7 @@ Things to try:
             };
             await idbPut("proc", pkey(m, p2.pid), p2);
             const opened = p2.isolated && p2.args && typeof p2.args.path === "string" ? norm(p2.args.path) : null;
-            if (opened && appNameOf(p2.entry) && opened !== "/" && !within(opened, "/etc/grants")) await grant(m, appNameOf(p2.entry), opened, "rw");
+            if (opened && appId(p2.entry) && opened !== "/" && !within(opened, "/etc/grants")) await grant(m, appId(p2.entry), opened, "rw");
             klog(`machine ${m}: spawned pid ${p2.pid} (${p2.name})`);
             broadcast({ type: "spawn", machine: m, proc: p2 });
             return json(201, p2, m);
@@ -1375,9 +1375,19 @@ Things to try:
   }
   var APP_SYSCALLS = /* @__PURE__ */ new Set(["", "whoami", "time", "uname", "notify"]);
   var within = (p, root) => p === root || p.startsWith(root + "/");
-  function appNameOf(entry) {
-    const dir = (String(entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-    return dir ? dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "") || null : null;
+  var label = (s, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+  function hash(s) {
+    let h = 0xcbf29ce484222325n;
+    for (const c of new TextEncoder().encode(s)) h = BigInt.asUintN(64, (h ^ BigInt(c)) * 0x100000001b3n);
+    return h.toString(36);
+  }
+  function appId(entry) {
+    const s = String(entry);
+    const dir = (s.match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+    if (dir) return label(dir) || null;
+    const pkg = (s.match(/^fs:\/node_modules\/((?:@[^/]+\/)?[^/@][^/]*)\//) || [])[1];
+    if (!pkg) return null;
+    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pkg) && pkg.length <= 58 ? `npm--${pkg}` : `npm--${label(pkg, 40) || "x"}--${hash(pkg)}`;
   }
   async function grantsOf(m, app) {
     const n = await idbGet("files", fkey(m, `/etc/grants/${app}.json`));
@@ -1399,6 +1409,7 @@ Things to try:
     if (within(path, "/etc/grants")) return false;
     if (within(path, `/home/user/.local/share/${app}`)) return true;
     if (within(path, `/apps/${app}`)) return !write;
+    if (within(path, "/node_modules") || path === "/etc/user.css") return !write;
     let best = "", mode = null;
     for (const [p, md] of Object.entries(await grantsOf(m, app))) {
       const root = norm(p);
@@ -1435,7 +1446,7 @@ Things to try:
       if (APP_SYSCALLS.has(call || "")) return null;
       if (call === "proc" && id && ["GET", "PATCH", "DELETE"].includes(method)) {
         const p = await idbGet("proc", pkey(m, parseInt(id, 10)));
-        if (p && p.isolated && appNameOf(p.entry) === app) return null;
+        if (p && p.isolated && appId(p.entry) === app) return null;
       }
       return no(`use /sys/${call || ""}`);
     }

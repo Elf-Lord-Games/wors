@@ -17,7 +17,7 @@
  * 422 when a tarball fails its integrity check, 501 for things only Node does.
  */
 
-import { fs, prefix, fmtBytes } from './sdk.js';
+import { fs, prefix, fmtBytes, uninstall as uninstallApp } from './sdk.js';
 
 export const WORLD = '/var/lib/npm/world.json';
 export const ROOT = '/node_modules';
@@ -357,6 +357,16 @@ export function appEntryIn(paths) {
 /** Source, not a build: a page that only works after a bundler has been at it. */
 const UNBUILT = /%PUBLIC_URL%|<script[^>]+src=["'][^"']*\.(tsx?|jsx|vue|svelte)["']|<script[^>]+src=["']\/?src\/main\.[jt]s["']/i;
 
+/** An import map with addresses relative to the page at `file`, so it holds on the app's own origin too. */
+function relativeMap(map, file) {
+  const up = '../'.repeat(file.split('/').length - 1);
+  const rel = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) => f(k, v)));
+  const at = (u) => (u.startsWith(prefix) ? up + u.slice(prefix.length) : u);
+  const out = { imports: rel(map.imports, (k, v) => [k, at(v)]) };
+  if (map.scopes) out.scopes = rel(map.scopes, (k, v) => [at(k), rel(v, (n, u) => [n, at(u)])]);
+  return out;
+}
+
 /** If a package is a web app, put it on the desktop. Returns the .wapp path, or null for a library. */
 async function makeApp(pkg, dir) {
   let w = pkg.wors;
@@ -387,13 +397,13 @@ async function makeApp(pkg, dir) {
     const file = `${dir}/${entry}`;
     const html = await fs.read(file);
     if (!/type=["']?importmap/i.test(html)) {
-      const tag = `<script type="importmap">${JSON.stringify(await importMap())}</script>`;
+      const tag = `<script type="importmap">${JSON.stringify(relativeMap(await importMap(), file))}</script>`;
       await fs.write(file, /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}\n${tag}`) : tag + '\n' + html);
     }
   }
   const bundled = !/--wapp-mode:\s*shared/.test(await fs.read('/etc/kernel.css').catch(() => ''));
   const wapp = {
-    name: appName, icon: String(w.icon || '📦'), entry: `fs:${dir}/${entry}`, bundled,
+    name: appName, icon: String(w.icon || '📦'), entry: `fs:${dir}/${entry}`, bundled, isolated: true,
     size: bundled ? '2.4 GB (node_modules not included)' : 'see node_modules',
     npm: `${pkg.name}@${pkg.version}`, description: pkg.description || '', installed: new Date().toISOString(),
   };
@@ -483,7 +493,7 @@ export async function uninstall(names, { log = () => {} } = {}) {
     const { name: n } = parseSpec(name);
     if (!(await fs.exists(`${ROOT}/${n}`))) throw fail(404, `${n} is not installed`);
     const app = world.explicit[n]?.app || (await appFor(n));
-    if (app) await fs.rm(app).catch(() => {});
+    if (app) await uninstallApp(app).catch(() => {});
     await fs.rm(`${ROOT}/${n}`, { recursive: true });
     delete world.explicit[n]; delete world.added[n];
     removed.push(n);

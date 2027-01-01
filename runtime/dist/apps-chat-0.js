@@ -337,6 +337,14 @@ function appEntryIn(paths) {
   return null;
 }
 var UNBUILT = /%PUBLIC_URL%|<script[^>]+src=["'][^"']*\.(tsx?|jsx|vue|svelte)["']|<script[^>]+src=["']\/?src\/main\.[jt]s["']/i;
+function relativeMap(map, file) {
+  const up = "../".repeat(file.split("/").length - 1);
+  const rel = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) => f(k, v)));
+  const at = (u) => u.startsWith(prefix) ? up + u.slice(prefix.length) : u;
+  const out = { imports: rel(map.imports, (k, v) => [k, at(v)]) };
+  if (map.scopes) out.scopes = rel(map.scopes, (k, v) => [at(k), rel(v, (n, u) => [n, at(u)])]);
+  return out;
+}
 async function makeApp(pkg, dir) {
   let w = pkg.wors;
   if (w === true) w = {};
@@ -365,7 +373,7 @@ async function makeApp(pkg, dir) {
     const file = `${dir}/${entry}`;
     const html = await fs.read(file);
     if (!/type=["']?importmap/i.test(html)) {
-      const tag = `<script type="importmap">${JSON.stringify(await importMap())}<\/script>`;
+      const tag = `<script type="importmap">${JSON.stringify(relativeMap(await importMap(), file))}<\/script>`;
       await fs.write(file, /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}
 ${tag}`) : tag + "\n" + html);
     }
@@ -376,6 +384,7 @@ ${tag}`) : tag + "\n" + html);
     icon: String(w.icon || "\u{1F4E6}"),
     entry: `fs:${dir}/${entry}`,
     bundled,
+    isolated: true,
     size: bundled ? "2.4 GB (node_modules not included)" : "see node_modules",
     npm: `${pkg.name}@${pkg.version}`,
     description: pkg.description || "",
@@ -438,7 +447,7 @@ async function ls() {
   }
   return out;
 }
-async function uninstall(names, { log = () => {
+async function uninstall2(names, { log = () => {
 } } = {}) {
   if (typeof names === "string") names = [names];
   if (!names.length) throw fail(400, "usage: npm uninstall <package> ...");
@@ -448,7 +457,7 @@ async function uninstall(names, { log = () => {
     const { name: n } = parseSpec(name);
     if (!await fs.exists(`${ROOT}/${n}`)) throw fail(404, `${n} is not installed`);
     const app = world.explicit[n]?.app || await appFor(n);
-    if (app) await fs.rm(app).catch(() => {
+    if (app) await uninstall(app).catch(() => {
     });
     await fs.rm(`${ROOT}/${n}`, { recursive: true });
     delete world.explicit[n];
@@ -562,7 +571,23 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall: uninstall2, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
+
+// os/appid.js
+var label = (s, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+function hash(s) {
+  let h2 = 0xcbf29ce484222325n;
+  for (const c of new TextEncoder().encode(s)) h2 = BigInt.asUintN(64, (h2 ^ BigInt(c)) * 0x100000001b3n);
+  return h2.toString(36);
+}
+function appId(entry) {
+  const s = String(entry);
+  const dir = (s.match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+  if (dir) return label(dir) || null;
+  const pkg = (s.match(/^fs:\/node_modules\/((?:@[^/]+\/)?[^/@][^/]*)\//) || [])[1];
+  if (!pkg) return null;
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pkg) && pkg.length <= 58 ? `npm--${pkg}` : `npm--${label(pkg, 40) || "x"}--${hash(pkg)}`;
+}
 
 // os/prefs.js
 var blockRe = (tag) => new RegExp(`/\\* wors:${tag} \\*/[\\s\\S]*?/\\* /wors:${tag} \\*/\\n?`);
@@ -1365,21 +1390,20 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
   await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug2}.wapp`;
 }
-async function uninstall2(wappPath) {
+async function uninstall(wappPath) {
   const w = await fs.readJson(wappPath).catch(() => null);
+  const app = w && appId(w.entry);
   const dir = (String(w && w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-  if (dir) {
-    for (const p of await proc.list()) if (String(p.entry).startsWith(`fs:/apps/${dir}/`)) await proc.kill(p.pid).catch(() => {
+  if (app) {
+    for (const p of await proc.list()) if (appId(p.entry) === app) await proc.kill(p.pid).catch(() => {
     });
   }
   const gone = (e) => {
     if (e.status !== 404) throw e;
   };
   await fs.rm(wappPath).catch(gone);
-  if (!dir) return true;
-  await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
-  if (!w.isolated) return true;
-  const app = dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "");
+  if (dir) await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
+  if (!app || !w.isolated) return true;
   await fs.rm(`/etc/grants/${app}.json`).catch(gone);
   if (!await canIsolate()) return true;
   try {
@@ -1626,9 +1650,9 @@ async function properties(target) {
   dialog.querySelector(".wors-dialog-icon").textContent = icon;
   dialog.querySelector(".wors-dialog-title").textContent = name;
   const dl = dialog.querySelector(".wors-props");
-  const row2 = (label, value) => {
+  const row2 = (label2, value) => {
     const dt = document.createElement("dt");
-    dt.textContent = label;
+    dt.textContent = label2;
     const dd = document.createElement("dd");
     if (typeof value === "string") dd.textContent = value;
     else dd.append(value);
@@ -1742,7 +1766,7 @@ var WOrS = {
   zip,
   installFiles,
   installUrl,
-  uninstall: uninstall2,
+  uninstall,
   confirmUninstall,
   SysError,
   enc,
@@ -2216,7 +2240,7 @@ var h = (tag, attrs = {}, ...kids) => {
   for (const k of kids.flat()) if (k != null && k !== false) el.append(k);
   return el;
 };
-var button = (label, onclick, attrs = {}) => h("button", { type: "button", onclick, ...attrs }, label);
+var button = (label2, onclick, attrs = {}) => h("button", { type: "button", onclick, ...attrs }, label2);
 var NAME2 = "nostr";
 var store = chatStore(fs);
 var backends = chatBackends({ fs, npm });
@@ -2471,7 +2495,7 @@ function meta(m) {
   if (m.from === "them") return h("div", { class: "chat-meta" }, clock(m.at), m.encrypted ? null : " \xB7 not encrypted");
   if (!m.waiting) return h("div", { class: "chat-meta chat-mine-meta", title: m.detail }, clock(m.at), " \xB7 ", code(m), m.state === "delivered" || m.state === "read" ? `, ${m.state}` : null);
   const undo = button("Delete", doing(() => store.unqueue(m.id)));
-  const again = (label) => button(label, doing(() => store.retry(m.id)));
+  const again = (label2) => button(label2, doing(() => store.retry(m.id)));
   return h(
     "div",
     { class: "chat-meta chat-mine-meta", title: m.detail },

@@ -299,6 +299,14 @@ function appEntryIn(paths) {
   return null;
 }
 var UNBUILT = /%PUBLIC_URL%|<script[^>]+src=["'][^"']*\.(tsx?|jsx|vue|svelte)["']|<script[^>]+src=["']\/?src\/main\.[jt]s["']/i;
+function relativeMap(map, file) {
+  const up = "../".repeat(file.split("/").length - 1);
+  const rel = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) => f(k, v)));
+  const at = (u) => u.startsWith(prefix) ? up + u.slice(prefix.length) : u;
+  const out = { imports: rel(map.imports, (k, v) => [k, at(v)]) };
+  if (map.scopes) out.scopes = rel(map.scopes, (k, v) => [at(k), rel(v, (n, u) => [n, at(u)])]);
+  return out;
+}
 async function makeApp(pkg, dir) {
   let w = pkg.wors;
   if (w === true) w = {};
@@ -327,7 +335,7 @@ async function makeApp(pkg, dir) {
     const file = `${dir}/${entry}`;
     const html = await fs.read(file);
     if (!/type=["']?importmap/i.test(html)) {
-      const tag = `<script type="importmap">${JSON.stringify(await importMap())}<\/script>`;
+      const tag = `<script type="importmap">${JSON.stringify(relativeMap(await importMap(), file))}<\/script>`;
       await fs.write(file, /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}
 ${tag}`) : tag + "\n" + html);
     }
@@ -338,6 +346,7 @@ ${tag}`) : tag + "\n" + html);
     icon: String(w.icon || "\u{1F4E6}"),
     entry: `fs:${dir}/${entry}`,
     bundled,
+    isolated: true,
     size: bundled ? "2.4 GB (node_modules not included)" : "see node_modules",
     npm: `${pkg.name}@${pkg.version}`,
     description: pkg.description || "",
@@ -400,7 +409,7 @@ async function ls() {
   }
   return out;
 }
-async function uninstall(names, { log = () => {
+async function uninstall2(names, { log = () => {
 } } = {}) {
   if (typeof names === "string") names = [names];
   if (!names.length) throw fail(400, "usage: npm uninstall <package> ...");
@@ -410,7 +419,7 @@ async function uninstall(names, { log = () => {
     const { name: n } = parseSpec(name);
     if (!await fs.exists(`${ROOT}/${n}`)) throw fail(404, `${n} is not installed`);
     const app = world.explicit[n]?.app || await appFor(n);
-    if (app) await fs.rm(app).catch(() => {
+    if (app) await uninstall(app).catch(() => {
     });
     await fs.rm(`${ROOT}/${n}`, { recursive: true });
     delete world.explicit[n];
@@ -524,7 +533,23 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall: uninstall2, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
+
+// os/appid.js
+var label = (s, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+function hash(s) {
+  let h = 0xcbf29ce484222325n;
+  for (const c of new TextEncoder().encode(s)) h = BigInt.asUintN(64, (h ^ BigInt(c)) * 0x100000001b3n);
+  return h.toString(36);
+}
+function appId(entry) {
+  const s = String(entry);
+  const dir = (s.match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+  if (dir) return label(dir) || null;
+  const pkg = (s.match(/^fs:\/node_modules\/((?:@[^/]+\/)?[^/@][^/]*)\//) || [])[1];
+  if (!pkg) return null;
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pkg) && pkg.length <= 58 ? `npm--${pkg}` : `npm--${label(pkg, 40) || "x"}--${hash(pkg)}`;
+}
 
 // os/prefs.js
 var varRe = (name) => new RegExp(`(--${name}\\s*:\\s*)([^;]*)(;)`);
@@ -1437,21 +1462,20 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
 }
-async function uninstall2(wappPath) {
+async function uninstall(wappPath) {
   const w = await fs.readJson(wappPath).catch(() => null);
+  const app = w && appId(w.entry);
   const dir = (String(w && w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-  if (dir) {
-    for (const p of await proc.list()) if (String(p.entry).startsWith(`fs:/apps/${dir}/`)) await proc.kill(p.pid).catch(() => {
+  if (app) {
+    for (const p of await proc.list()) if (appId(p.entry) === app) await proc.kill(p.pid).catch(() => {
     });
   }
   const gone = (e) => {
     if (e.status !== 404) throw e;
   };
   await fs.rm(wappPath).catch(gone);
-  if (!dir) return true;
-  await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
-  if (!w.isolated) return true;
-  const app = dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "");
+  if (dir) await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
+  if (!app || !w.isolated) return true;
   await fs.rm(`/etc/grants/${app}.json`).catch(gone);
   if (!await canIsolate()) return true;
   try {
@@ -1698,9 +1722,9 @@ async function properties(target) {
   dialog.querySelector(".wors-dialog-icon").textContent = icon;
   dialog.querySelector(".wors-dialog-title").textContent = name;
   const dl = dialog.querySelector(".wors-props");
-  const row = (label, value) => {
+  const row = (label2, value) => {
     const dt = document.createElement("dt");
-    dt.textContent = label;
+    dt.textContent = label2;
     const dd = document.createElement("dd");
     if (typeof value === "string") dd.textContent = value;
     else dd.append(value);
@@ -1814,7 +1838,7 @@ var WOrS = {
   zip,
   installFiles,
   installUrl,
-  uninstall: uninstall2,
+  uninstall,
   confirmUninstall,
   SysError,
   enc,
@@ -2279,15 +2303,15 @@ function themeRow({ slug, name, path, active, author }) {
   row.setAttribute("role", "listitem");
   row.dataset.theme = slug;
   row.setAttribute("aria-current", String(!!active));
-  const label = document.createElement("span");
-  label.className = "theme-name";
-  label.textContent = name;
+  const label2 = document.createElement("span");
+  label2.className = "theme-name";
+  label2.textContent = name;
   if (active || author) {
     const sm = document.createElement("small");
     sm.textContent = [active && "in use", author && `by ${author}`].filter(Boolean).join(" \xB7 ");
-    label.append(sm);
+    label2.append(sm);
   }
-  row.append(label);
+  row.append(label2);
   const btn = (text, fn) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -2459,15 +2483,15 @@ var SHELL_LABELS = {
   show: "Show",
   hide: "Hide"
 };
-for (const [key, { values, label }] of Object.entries(SHELL_VARS)) {
+for (const [key, { values, label: label2 }] of Object.entries(SHELL_VARS)) {
   const row = document.createElement("div");
   row.className = "setting";
   row.innerHTML = "<span><b></b><small></small></span><select></select>";
-  row.querySelector("b").textContent = label;
+  row.querySelector("b").textContent = label2;
   row.querySelector("small").textContent = `--wors-${key}`;
   const sel = row.querySelector("select");
   sel.id = `shell-${key}`;
-  sel.setAttribute("aria-label", label);
+  sel.setAttribute("aria-label", label2);
   for (const v of ["", ...values]) {
     const o = document.createElement("option");
     o.value = v;
@@ -2477,7 +2501,7 @@ for (const [key, { values, label }] of Object.entries(SHELL_VARS)) {
   sel.onchange = async () => {
     const value = sel.value;
     await editUserCss((css) => setShell(css, { ...readShell(css), [key]: value }));
-    $2("shellSaved").textContent = `${label}: ${sel.value ? sel.selectedOptions[0].textContent : "the theme's choice"}. Saved in /etc/user.css.`;
+    $2("shellSaved").textContent = `${label2}: ${sel.value ? sel.selectedOptions[0].textContent : "the theme's choice"}. Saved in /etc/user.css.`;
   };
   $2("shellCard").append(row);
 }
@@ -2529,10 +2553,10 @@ async function loadSnippetList() {
     const row = document.createElement("div");
     row.className = "snippet";
     row.setAttribute("role", "listitem");
-    const label = document.createElement("span");
-    label.className = "theme-name";
-    label.textContent = title;
-    row.append(label);
+    const label2 = document.createElement("span");
+    label2.className = "theme-name";
+    label2.textContent = title;
+    row.append(label2);
     let on2 = sn.on;
     if (sn.kind === "js") {
       const tag = document.createElement("span");
@@ -2542,7 +2566,7 @@ async function loadSnippetList() {
       on2 = !!approved[sn.file];
       if (on2 && approved[sn.file] !== await sha256(await fs.read(path).catch(() => ""))) {
         on2 = false;
-        label.textContent += " (changed since you turned it on, so it is off)";
+        label2.textContent += " (changed since you turned it on, so it is off)";
       }
     }
     const edit = document.createElement("button");
@@ -2765,10 +2789,10 @@ $2("modeSeg").querySelectorAll("button").forEach((b) => b.addEventListener("clic
   await editLook((css) => setTheme(css, { ...readTheme(css), mode: b.dataset.mode }));
   loadLook();
 }));
-for (const [v, label] of TEXT_SIZES) {
+for (const [v, label2] of TEXT_SIZES) {
   const o = document.createElement("option");
   o.value = String(v);
-  o.textContent = `${label} (${Math.round(v * 100)}%)`;
+  o.textContent = `${label2} (${Math.round(v * 100)}%)`;
   $2("textSize").append(o);
 }
 var saveA11y = (key, value) => editUserCss((css) => setA11y(css, { ...readA11y(css), [key]: value }));
@@ -2856,8 +2880,8 @@ async function loadAppPerms() {
   for (const e of await fs.list("/apps").catch(() => [])) {
     if (!e.name.endsWith(".wapp")) continue;
     const w = await fs.readJson("/apps/" + e.name).catch(() => null);
-    const dir = w && w.isolated && (String(w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-    if (dir) apps.push({ name: w.name, icon: w.icon || "\u{1F4E6}", id: dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63) });
+    const id = w && w.isolated && appId(w.entry);
+    if (id) apps.push({ name: w.name, icon: w.icon || "\u{1F4E6}", id });
   }
   const row = (cells, button) => {
     const tr = document.createElement("tr");

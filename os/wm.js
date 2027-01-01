@@ -7,6 +7,7 @@
  */
 
 import W, { fs, proc, req, machine, base, prefix, enc, VERSION, hotkeyName } from './sdk.js';
+import { appId } from './appid.js';
 import { watchNetwork, storageNotice, describeNetwork, networkGlyph } from './host.js';
 import {
   getCssVar, setCssVar, readTheme, setTheme, readA11y, setA11y, TEXT_SIZES, ACCENTS, formatTime, formatDate, ago,
@@ -1701,8 +1702,7 @@ function hotkey(name, fromPid) {
 // windows. That module runs as plain page JavaScript, because this one runs in QuickJS.
 function isolation(p) {
   if (!p.isolated || !APP_SUFFIX || !p.entry.startsWith('fs:')) return null;
-  const dir = (p.entry.match(/^fs:\/apps\/([^/]+)\//) || [])[1] || p.name;
-  const app = String(dir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '') || 'app';
+  const app = appId(p.entry) || appId(`fs:/apps/${p.name}/`) || 'app';
   return { app, origin: `${location.protocol}//${app}.${APP_SUFFIX}${location.port ? ':' + location.port : ''}` };
 }
 
