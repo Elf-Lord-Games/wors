@@ -634,6 +634,31 @@ export async function installFiles(appName, files, { icon = '📦', bundled = tr
   return `/apps/${slug}.wapp`;
 }
 
+/**
+ * Uninstall an app: its windows, its .wapp, its files, what you let it open and, if it has its own
+ * origin, everything it kept there. Resolves to false if that last part couldn't be cleared.
+ */
+export async function uninstall(wappPath) {
+  const w = await fs.readJson(wappPath).catch(() => null);
+  const dir = (String(w && w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+  if (dir) for (const p of await proc.list()) if (String(p.entry).startsWith(`fs:/apps/${dir}/`)) await proc.kill(p.pid).catch(() => {});
+  const gone = (e) => { if (e.status !== 404) throw e; };
+  await fs.rm(wappPath).catch(gone);
+  if (!dir) return true;
+  await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
+  if (!w.isolated) return true;
+  const app = dir.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '');
+  await fs.rm(`/etc/grants/${app}.json`).catch(gone);
+  if (!(await canIsolate())) return true;
+  try { return await window.top.document.worsForget(app); } catch (e) { console.error(`WOrS: could not clear what ${app} saved`, e); return false; }
+}
+
+/** Ask before uninstalling an app, saying what goes with it. */
+export async function confirmUninstall(name, isolated) {
+  const own = isolated && (await canIsolate()) ? ' and everything it saved inside itself' : '';
+  return confirmDialog(`Uninstall ${name}? Its files in /apps${own} go too. Your documents stay.`, { title: 'Uninstall', ok: 'Uninstall', danger: true });
+}
+
 let isolating = null;
 /** Whether this WOrS can run apps on their own origins (not WOrS Lite). See docs/app-isolation.md. */
 export function canIsolate() {
@@ -982,7 +1007,7 @@ import {
 
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
-  applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
+  applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, uninstall, confirmUninstall, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
   walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, DOC_EXT, SHEET_EXT, SLIDE_EXT, update, ask, npm,
   defaults, handlersForPreferred, toast, properties, pick, pickDialog, canIsolate, kindOf, confirm: confirmDialog, themes, loadSnippets, lookChange, keyAction,
 };

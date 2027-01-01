@@ -1327,6 +1327,34 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
   await fs.write(`/apps/${slug3}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug3}.wapp`;
 }
+async function uninstall2(wappPath) {
+  const w = await fs.readJson(wappPath).catch(() => null);
+  const dir = (String(w && w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+  if (dir) {
+    for (const p of await proc.list()) if (String(p.entry).startsWith(`fs:/apps/${dir}/`)) await proc.kill(p.pid).catch(() => {
+    });
+  }
+  const gone = (e) => {
+    if (e.status !== 404) throw e;
+  };
+  await fs.rm(wappPath).catch(gone);
+  if (!dir) return true;
+  await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
+  if (!w.isolated) return true;
+  const app = dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "");
+  await fs.rm(`/etc/grants/${app}.json`).catch(gone);
+  if (!await canIsolate()) return true;
+  try {
+    return await window.top.document.worsForget(app);
+  } catch (e) {
+    console.error(`WOrS: could not clear what ${app} saved`, e);
+    return false;
+  }
+}
+async function confirmUninstall(name, isolated) {
+  const own = isolated && await canIsolate() ? " and everything it saved inside itself" : "";
+  return confirmDialog(`Uninstall ${name}? Its files in /apps${own} go too. Your documents stay.`, { title: "Uninstall", ok: "Uninstall", danger: true });
+}
 var isolating = null;
 function canIsolate() {
   isolating ??= fetch(base + ".wors/isolation", { cache: "no-store" }).then((r) => r.ok && r.json()).then((j) => !!(j && j.suffix), () => false);
@@ -1676,6 +1704,8 @@ var WOrS = {
   zip,
   installFiles,
   installUrl,
+  uninstall: uninstall2,
+  confirmUninstall,
   SysError,
   enc,
   notify,
@@ -7586,8 +7616,8 @@ var COMMANDS = {
   },
   async ps() {
     const list = await proc.list();
-    const rows = [`${lpad("PID", 5)} ${lpad("PPID", 5)} STAT ${lpad("PRI", 4)} ${lpad("MEM", 8)}  NAME`];
-    for (const p of list) rows.push(`${lpad(p.pid, 5)} ${lpad(p.ppid, 5)} ${pad2(p.state, 4)} ${lpad(p.priority || 0, 4)} ${lpad((p.mem || 0) + " MB", 8)}  ${p.title || p.name}${p.bundled ? "  [bundled WOrS]" : ""}`);
+    const rows = [`${lpad("PID", 5)} ${lpad("PPID", 5)} STAT ${lpad("PRI", 4)}  NAME`];
+    for (const p of list) rows.push(`${lpad(p.pid, 5)} ${lpad(p.ppid, 5)} ${pad2(p.state, 4)} ${lpad(p.priority || 0, 4)}  ${p.title || p.name}${p.bundled ? "  [bundled WOrS]" : ""}`);
     return rows.join("\n");
   },
   async kill(args2) {
@@ -7714,13 +7744,7 @@ var COMMANDS = {
     if (!app) throw Object.assign(new Error(`${name}: no such app`), { status: 404, statusText: "Not Found" });
     const w = await fs.readJson(app);
     if (w.system) throw Object.assign(new Error(`${w.name} is a system app. It's load-bearing.`), { status: 403, statusText: "Forbidden" });
-    await fs.rm(app);
-    if (w.entry && w.entry.startsWith("fs:/apps/")) {
-      const dir = "/apps/" + w.entry.slice(9).split("/")[0];
-      await fs.rm(dir, { recursive: true }).catch(() => {
-      });
-    }
-    return `Uninstalled ${w.name}.`;
+    return `Uninstalled ${w.name}.${await sdk_default.uninstall(app) ? "" : " What it saved in the browser couldn't be cleared."}`;
   },
   async npm([sub, ...rest]) {
     const log = (line) => print(line, line.startsWith("GET ") ? "term-http" : "");
@@ -7831,7 +7855,7 @@ var COMMANDS = {
     const j = await (await req("GET", "sys/meminfo")).json();
     return [
       `${pad2("", 8)}${lpad("total", 22)}${lpad("used", 12)}`,
-      `${pad2("Mem:", 8)}${lpad("whatever the tab gets", 22)}${lpad(j.ram.reportedMB + " MB", 12)}`,
+      `${pad2("Mem:", 8)}${lpad("whatever the tab gets", 22)}${lpad("unknown", 12)}`,
       `${pad2("Swap:", 8)}${lpad("4 KB (cookies)", 22)}${lpad("0 B", 12)}`,
       `${pad2("Disk:", 8)}${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 22)}${lpad(sdk_default.fmtBytes(j.storage.usedBytes), 12)}`,
       `Kernels running: ${j.kernels.running} (${j.kernels.bundled} of them bundled inside apps)`
@@ -7878,7 +7902,7 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
       `Resolution: ${screen.width}x${screen.height}`,
       "Theme: /etc/user.css",
       `CPU: ${navigator.hardwareConcurrency || "?"} cores (borrowed from the browser)`,
-      `Memory: ${meminfo.ram.reportedMB} MB (reported) / whatever the tab gets`,
+      `Memory: whatever the tab gets`,
       `Disk: ${sdk_default.fmtBytes(meminfo.storage.usedBytes)} / ${sdk_default.fmtBytes(meminfo.storage.quotaBytes)} (IndexedDB)`
     ];
     return info.map((l, i) => `${pad2(logo[i] || "", 13)}${l}`).join("\n");

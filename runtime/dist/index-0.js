@@ -1557,6 +1557,34 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
   await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug2}.wapp`;
 }
+async function uninstall2(wappPath) {
+  const w = await fs.readJson(wappPath).catch(() => null);
+  const dir = (String(w && w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+  if (dir) {
+    for (const p of await proc.list()) if (String(p.entry).startsWith(`fs:/apps/${dir}/`)) await proc.kill(p.pid).catch(() => {
+    });
+  }
+  const gone = (e) => {
+    if (e.status !== 404) throw e;
+  };
+  await fs.rm(wappPath).catch(gone);
+  if (!dir) return true;
+  await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
+  if (!w.isolated) return true;
+  const app = dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "");
+  await fs.rm(`/etc/grants/${app}.json`).catch(gone);
+  if (!await canIsolate()) return true;
+  try {
+    return await window.top.document.worsForget(app);
+  } catch (e) {
+    console.error(`WOrS: could not clear what ${app} saved`, e);
+    return false;
+  }
+}
+async function confirmUninstall(name, isolated) {
+  const own = isolated && await canIsolate() ? " and everything it saved inside itself" : "";
+  return confirmDialog(`Uninstall ${name}? Its files in /apps${own} go too. Your documents stay.`, { title: "Uninstall", ok: "Uninstall", danger: true });
+}
 var isolating = null;
 function canIsolate() {
   isolating ??= fetch(base + ".wors/isolation", { cache: "no-store" }).then((r) => r.ok && r.json()).then((j) => !!(j && j.suffix), () => false);
@@ -1906,6 +1934,8 @@ var WOrS = {
   zip,
   installFiles,
   installUrl,
+  uninstall: uninstall2,
+  confirmUninstall,
   SysError,
   enc,
   notify,
@@ -2862,7 +2892,7 @@ function renderIcons() {
       { label: a.bundled ? "Open with the shared kernel" : "Open", icon: "\u{1F9E0}", action: () => sdk_default.launch(a.path, { bundled: false }), hidden: !a.bundled },
       "-",
       { label: "Show .wapp file", icon: "\u{1F9FE}", action: () => sdk_default.run("notepad", { path: a.path }) },
-      { label: a.system ? "Uninstall (system app)" : "Uninstall", icon: "\u{1F5D1}\uFE0F", disabled: !!a.system, action: () => uninstall2(a) }
+      { label: a.system ? "Uninstall (system app)" : "Uninstall", icon: "\u{1F5D1}\uFE0F", disabled: !!a.system, action: () => uninstall3(a) }
     ]
   }));
   const fileIcons = deskFiles.map((e) => {
@@ -2930,14 +2960,12 @@ async function trashWithUndo(p) {
     await sdk_default.restoreFromTrash(inTrash);
   } }] });
 }
-async function uninstall2(a) {
+async function uninstall3(a) {
   if (a.system) return;
-  if (!await sdk_default.confirm(`Uninstall ${a.name}? Its files in /apps go too. Your documents stay.`, { title: "Uninstall", ok: "Uninstall", danger: true })) return;
+  if (!await sdk_default.confirmUninstall(a.name, a.isolated)) return;
   try {
-    await fs.rm(a.path);
-    if (a.entry && a.entry.startsWith("fs:/apps/")) await fs.rm("/apps/" + a.entry.slice(9).split("/")[0], { recursive: true }).catch(() => {
-    });
-    toast2(`${a.name} uninstalled. ${a.bundled ? "2.4 GB freed. (Not really.)" : ""}`);
+    const clear = await sdk_default.uninstall(a.path);
+    toast2(`${a.name} uninstalled. ${!clear ? "What it saved in the browser couldn't be cleared." : a.bundled ? "2.4 GB freed. (Not really.)" : ""}`);
   } catch (e) {
     toast2(e.message, "wors-toast-error");
   }

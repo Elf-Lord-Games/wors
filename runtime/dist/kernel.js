@@ -588,9 +588,6 @@ Things to try:
     });
     return next;
   }
-  function fakeMem(bundled) {
-    return bundled ? 1800 + Math.floor(Math.random() * 900) : 40 + Math.floor(Math.random() * 260);
-  }
   async function killTree(m, pid, signal) {
     const all = await procList(m);
     const victims = [];
@@ -667,7 +664,6 @@ Things to try:
           state: "R",
           priority: 0,
           started: Date.now(),
-          mem: 312,
           machine: m
         });
         await idbPut("meta", `${m}:booted`, Date.now());
@@ -699,7 +695,6 @@ Things to try:
               started: Date.now(),
               headless: !!b.headless,
               architecture: b.architecture || "javascript",
-              mem: fakeMem(!!b.bundled),
               machine: m
             };
             await idbPut("proc", pkey(m, p2.pid), p2);
@@ -745,11 +740,10 @@ Things to try:
       }
       case "meminfo": {
         const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : {};
-        const procs = await procList(m);
         const machines = await knownMachines();
         return json(200, {
           storage: { usedBytes: est.usage || 0, quotaBytes: est.quota || 0, backend: "IndexedDB" },
-          ram: { backend: "whatever the browser tab is willing to give us", reportedMB: procs.reduce((a, p) => a + (p.mem || 0), 0) },
+          ram: { backend: "whatever the browser tab is willing to give us" },
           swap: { backend: "cookies", totalBytes: 4096, note: "Accept cookies to enable swap." },
           kernels: { running: machines.length, bundled: machines.filter((x) => x.startsWith("bundle-")).length }
         }, m);

@@ -184,3 +184,85 @@ document.getElementById('out').textContent = JSON.stringify(out);
   expect(await page.evaluate(() => fetch('/fs/etc/motd').then((r) => r.text()))).toBe('changed by Iso demo');
   expect(await page.evaluate(() => fetch('/fs/etc/grants/iso-demo.json').then((r) => r.status))).toBe(404);
 });
+
+// Keeps something in every kind of storage an app has, and can show what's there.
+const KEEPER = `<!DOCTYPE html><title>Keeper</title><h1>Keeper</h1><pre id="out"></pre>
+<script type="module">
+const db = (v) => new Promise((ok, no) => { const r = indexedDB.open('keep', v); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => ok(r.result); r.onerror = no; });
+const look = async () => ({
+  local: localStorage.getItem('k'),
+  db: (await indexedDB.databases()).map((d) => d.name),
+  caches: await caches.keys(),
+  files: await Array.fromAsync((await navigator.storage.getDirectory()).keys()),
+});
+const before = await look();
+localStorage.setItem('k', 'v');
+await db(1);
+await caches.open('c');
+await (await navigator.storage.getDirectory()).getFileHandle('f', { create: true });
+document.getElementById('out').textContent = JSON.stringify({ before, after: await look() });
+</script>`;
+const NOTHING = { local: null, db: [], caches: [], files: [] };
+const SOMETHING = { local: 'v', db: ['keep'], caches: ['c'], files: ['f'] };
+
+async function openKeeper(page, name) {
+  await page.evaluate(async ({ name, html }) => {
+    const W = await import('/os/sdk.js');
+    await W.fs.write(`/apps/${name}/index.html`, html, { parents: true });
+    await W.fs.write(`/apps/${name}.wapp`, JSON.stringify({ name, icon: '🧪', entry: `fs:/apps/${name}/index.html`, isolated: true }));
+    await W.launch(`/apps/${name}.wapp`);
+  }, { name, html: KEEPER });
+  const out = page.frameLocator(`iframe.wors-frame[data-app="${name}"]`).locator('#out');
+  await expect(out).toContainText('after', { timeout: 20000 });
+  return JSON.parse(await out.textContent());
+}
+
+test('uninstalling an isolated app takes its windows, permissions and saved data, and nobody else\'s', async ({ page }) => {
+  test.setTimeout(120000);
+  await bootToDesktop(page, `http://127.0.0.1:${PORT}/`);
+  expect(await openKeeper(page, 'keeper')).toEqual({ before: NOTHING, after: SOMETHING });
+  await openKeeper(page, 'other');
+  const status = (p) => page.evaluate((x) => fetch(x).then((r) => r.status), p);
+  await page.evaluate(() => fetch('/fs/etc/grants/keeper.json', { method: 'PUT', body: '{"paths":{"/home/user/Documents":"rw"}}', headers: { 'X-WOrS-Parents': '1' } }));
+
+  await page.locator('.wors-icon[data-app="keeper"]').dispatchEvent('contextmenu', { button: 2, clientX: 300, clientY: 300 });
+  await page.locator('.wors-menu, [role="menu"]').getByText('Uninstall', { exact: true }).click();
+  const ask = page.locator('dialog.wors-confirm');
+  await expect(ask).toContainText('everything it saved inside itself');
+  await ask.getByRole('button', { name: 'Uninstall' }).click();
+  const toast = page.locator('.wors-toast', { hasText: 'keeper uninstalled.' });
+  await expect(toast).toBeVisible({ timeout: 15000 });
+  await expect(toast).not.toContainText('cleared');
+  await expect(page.locator('iframe[data-app="keeper"]')).toHaveCount(0);
+  for (const p of ['/fs/apps/keeper.wapp', '/fs/apps/keeper/index.html', '/fs/etc/grants/keeper.json']) expect(await status(p), p).toBe(404);
+
+  // Installed again, it starts from nothing. The other app still has its things.
+  expect((await openKeeper(page, 'keeper')).before).toEqual(NOTHING);
+  await page.evaluate(() => import('/os/sdk.js').then(async (W) => { for (const p of await W.proc.list()) if (/apps\/other\//.test(p.entry)) await W.proc.kill(p.pid); }));
+  await expect(page.locator('iframe[data-app="other"]')).toHaveCount(0);
+  expect((await openKeeper(page, 'other')).before).toEqual(SOMETHING);
+});
+
+test('an app cannot clear another app by opening its clearing page', async ({ page }) => {
+  test.setTimeout(120000);
+  await bootToDesktop(page, `http://127.0.0.1:${PORT}/`);
+  await openKeeper(page, 'keeper');
+  await openKeeper(page, 'attacker');
+  const attacker = page.frames().find((f) => f.url().startsWith(`http://attacker.app.localhost:${PORT}/`));
+  // Inside a frame of its own, where it can answer "yes" itself.
+  await attacker.evaluate((url) => {
+    addEventListener('message', (e) => { if (e.data && e.data.wors === 'forget?') e.source.postMessage({ wors: 'forget' }, '*'); });
+    const f = document.createElement('iframe');
+    f.src = url;
+    document.body.append(f);
+  }, `http://keeper.app.localhost:${PORT}/.wors/boot.html?forget`);
+  await expect.poll(() => page.frames().filter((f) => f.url().endsWith('?forget')).length).toBe(1);
+  await expect(page.frames().find((f) => f.url().endsWith('?forget')).locator('body')).toContainText('403 Forbidden');
+  // And by sending its whole window there, where only the desktop could answer.
+  await attacker.evaluate((url) => { location.href = url; }, `http://keeper.app.localhost:${PORT}/.wors/boot.html?forget`);
+  await page.waitForTimeout(1500);
+
+  await page.evaluate(() => import('/os/sdk.js').then(async (W) => { for (const p of await W.proc.list()) if (/apps\/keeper\//.test(p.entry)) await W.proc.kill(p.pid); }));
+  await expect(page.locator('iframe[data-app="keeper"]')).toHaveCount(0);
+  expect((await openKeeper(page, 'keeper')).before).toEqual(SOMETHING);
+});

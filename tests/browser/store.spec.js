@@ -121,6 +121,7 @@ test('installs apps into the filesystem, runs them from fs/, and uninstalls them
 
   // Uninstall 2048: the .wapp and its files go.
   await card2048.getByRole('button', { name: 'Uninstall' }).click();
+  await store.locator('dialog.wors-confirm').getByRole('button', { name: 'Uninstall' }).click();
   await expect(card2048.getByRole('button', { name: 'Install 2048' })).toBeVisible();
   expect(await status(page, 'fs/apps/2048.wapp')).toBe(404);
   expect(await status(page, 'fs/apps/2048/index.html')).toBe(404);
