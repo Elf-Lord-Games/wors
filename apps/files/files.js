@@ -140,9 +140,14 @@ async function del() {
       const name = selected.name;
       const inTrashAs = await W.trash(p);
       $('status').textContent = `Moved ${name} to the Trash (a MOVE request, not a DELETE).`;
-      W.toast(`Moved "${name}" to the Trash.`, { actions: [{ label: 'Undo', action: () => W.restoreFromTrash(inTrashAs) }] });
+      W.toast(`Moved "${name}" to the Trash.`, { actions: [{ label: 'Undo', action: () => restore(inTrashAs) }] });
     } catch (e) { fail(e); }
   }
+  nav(cwd, false);
+}
+
+async function restore(name) {
+  try { W.toast(`Restored to ${await W.restoreFromTrash(name)}`, { title: 'Files' }); } catch (e) { fail(e); }
   nav(cwd, false);
 }
 
@@ -252,7 +257,7 @@ function itemMenu(x, y, e) {
   const p = full(e.name);
   if (inTrash()) {
     return menu(x, y, [
-      { label: 'Restore', icon: '↩️', action: async () => { const to = await W.restoreFromTrash(e.name); $('status').textContent = `Restored to ${to}`; nav(cwd, false); } },
+      { label: 'Restore', icon: '↩️', action: () => restore(e.name) },
       { label: 'Delete permanently', icon: '🔥', action: del },
       '-',
       { label: 'Properties', icon: 'ℹ️', action: () => W.properties(p) },
@@ -311,7 +316,7 @@ $('delete').onclick = del;
 $('rename').onclick = rename;
 $('download').onclick = () => downloadSel();
 $('empty').onclick = emptyTrash;
-$('restore').onclick = async () => { if (selected) { const to = await W.restoreFromTrash(selected.name).catch(fail); if (to) $('status').textContent = `Restored to ${to}`; nav(cwd, false); } };
+$('restore').onclick = () => { if (selected) restore(selected.name); };
 $('newfolder').onclick = async () => {
   const name = await W.ask('Folder name:', 'New folder');
   if (!name) return;

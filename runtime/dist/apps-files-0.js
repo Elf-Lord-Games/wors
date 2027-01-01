@@ -1050,7 +1050,9 @@ async function trash(p) {
 }
 async function restoreFromTrash(name) {
   const info = await trashInfo();
-  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const from = info[name] && info[name].from || `/home/user/${name}`;
+  let to = from;
+  for (let i = 2; await fs.exists(to); i++) to = from.replace(/([^/])(\.[^./]*)?$/, `$1 (${i})$2`);
   const parent = to.slice(0, to.lastIndexOf("/")) || "/";
   if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
   await fs.move(`${TRASH}/${name}`, to);
@@ -1931,10 +1933,18 @@ async function del() {
       const name = selected.name;
       const inTrashAs = await sdk_default.trash(p);
       $("status").textContent = `Moved ${name} to the Trash (a MOVE request, not a DELETE).`;
-      sdk_default.toast(`Moved "${name}" to the Trash.`, { actions: [{ label: "Undo", action: () => sdk_default.restoreFromTrash(inTrashAs) }] });
+      sdk_default.toast(`Moved "${name}" to the Trash.`, { actions: [{ label: "Undo", action: () => restore(inTrashAs) }] });
     } catch (e) {
       fail2(e);
     }
+  }
+  nav(cwd, false);
+}
+async function restore(name) {
+  try {
+    sdk_default.toast(`Restored to ${await sdk_default.restoreFromTrash(name)}`, { title: "Files" });
+  } catch (e) {
+    fail2(e);
   }
   nav(cwd, false);
 }
@@ -2072,11 +2082,7 @@ function itemMenu(x, y, e) {
   const p = full(e.name);
   if (inTrash()) {
     return menu(x, y, [
-      { label: "Restore", icon: "\u21A9\uFE0F", action: async () => {
-        const to = await sdk_default.restoreFromTrash(e.name);
-        $("status").textContent = `Restored to ${to}`;
-        nav(cwd, false);
-      } },
+      { label: "Restore", icon: "\u21A9\uFE0F", action: () => restore(e.name) },
       { label: "Delete permanently", icon: "\u{1F525}", action: del },
       "-",
       { label: "Properties", icon: "\u2139\uFE0F", action: () => sdk_default.properties(p) }
@@ -2134,12 +2140,8 @@ $("delete").onclick = del;
 $("rename").onclick = rename;
 $("download").onclick = () => downloadSel();
 $("empty").onclick = emptyTrash2;
-$("restore").onclick = async () => {
-  if (selected) {
-    const to = await sdk_default.restoreFromTrash(selected.name).catch(fail2);
-    if (to) $("status").textContent = `Restored to ${to}`;
-    nav(cwd, false);
-  }
+$("restore").onclick = () => {
+  if (selected) restore(selected.name);
 };
 $("newfolder").onclick = async () => {
   const name = await sdk_default.ask("Folder name:", "New folder");

@@ -1160,7 +1160,9 @@ async function trash(p) {
 }
 async function restoreFromTrash(name) {
   const info = await trashInfo();
-  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const from = info[name] && info[name].from || `/home/user/${name}`;
+  let to = from;
+  for (let i = 2; await fs.exists(to); i++) to = from.replace(/([^/])(\.[^./]*)?$/, `$1 (${i})$2`);
   const parent = to.slice(0, to.lastIndexOf("/")) || "/";
   if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
   await fs.move(`${TRASH}/${name}`, to);

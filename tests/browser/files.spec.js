@@ -71,3 +71,43 @@ test('Files cuts, copies and pastes, and never renames or creates over another f
   expect(await read(page, 'fs/home/user/b.txt')).toBe('B');
   expect(await read(page, 'fs/home/user/Documents/b.txt')).toBe('B');
 });
+
+/** Sign in, and open Files on ~/Documents with these files in it. */
+async function openFiles(page, contents) {
+  await page.goto('/');
+  await page.keyboard.press('Space');
+  await page.getByRole('button', { name: /sign in/i }).click();
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(page.locator('#wors-desktop')).toBeVisible({ timeout: 30000 });
+  await expect(page.locator('.wors-window[data-app="notepad"]')).toBeVisible({ timeout: 60000 });
+  for (const [name, body] of Object.entries(contents)) await put(page, `fs/home/user/Documents/${name}`, body);
+  await page.evaluate(async () => { await fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'files', title: 'Files', entry: 'apps/files/index.html', args: { path: '/home/user/Documents' } }) }); });
+  const files = page.frameLocator('.wors-window[data-app="files"] iframe');
+  const item = (name) => files.locator('.item', { has: files.getByText(name, { exact: true }) });
+  await expect(item(Object.keys(contents)[0].split('/')[0])).toBeVisible({ timeout: 30000 });
+  return { files, item };
+}
+
+test('restoring from the Trash never replaces a newer file of the same name', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'r.txt': 'old' });
+  const D = 'fs/home/user/Documents';
+  const trashIt = async () => { await item('r.txt').click(); await item('r.txt').press('Delete'); await expect(item('r.txt')).toHaveCount(0); };
+
+  // Undo, after a new r.txt was written: it used to MOVE the old one over it.
+  await trashIt();
+  await put(page, `${D}/r.txt`, 'newer');
+  await page.locator('.wors-toast', { hasText: 'Moved "r.txt" to the Trash' }).getByRole('button', { name: 'Undo' }).click();
+  await expect(item('r (2).txt')).toBeVisible();
+  expect(await read(page, `${D}/r.txt`)).toBe('newer');
+  expect(await read(page, `${D}/r (2).txt`)).toBe('old');
+
+  // The Restore button, which says where the file went.
+  await trashIt();
+  await put(page, `${D}/r.txt`, 'newest');
+  await files.locator('#places').getByRole('button', { name: /Trash/ }).click();
+  await item('r.txt').click();
+  await files.getByRole('button', { name: /Restore/ }).click();
+  await expect(page.locator('.wors-toast', { hasText: 'Restored to /home/user/Documents/r (3).txt' })).toBeVisible();
+  expect(await read(page, `${D}/r.txt`)).toBe('newest');
+  expect(await read(page, `${D}/r (3).txt`)).toBe('newer');
+});
