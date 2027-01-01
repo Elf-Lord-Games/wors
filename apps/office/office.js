@@ -173,10 +173,11 @@ export function fileDialog({ mode = 'open', title, dir = '/home/user/Documents',
 /**
  * The parts of a document window every office app has. `app` is
  * { name, icon?, onSave(), onOpen(), onPrint(), onNew() }.
- * Returns { path, dirty, edits, setPath, markDirty, markClean, status }.
+ * Returns { path, dirty, edits, saw(), mayReplace(), setPath, markDirty, markClean, status }.
  */
 export function documentWindow(app) {
-  const state = { path: '', dirty: false, edits: 0 };
+  const state = { path: '', dirty: false, edits: 0, seen: '' };
+  const stamp = (st) => (st ? `${st.mtime} ${st.size}` : '');
   const status = (text) => { const s = $('status'); if (s) s.textContent = text; };
   const title = () => {
     const n = state.path ? baseName(state.path) : 'Untitled';
@@ -201,6 +202,14 @@ export function documentWindow(app) {
     get edits() { return state.edits; },
     markDirty() { state.edits++; if (!state.dirty) { state.dirty = true; title(); } },
     markClean(edits = state.edits) { state.dirty = edits !== state.edits; title(); },
+    /** Remember the file as it is now (after opening or saving it)... */
+    async saw(p, st) { state.seen = stamp(st === undefined ? await fs.stat(p) : st); },
+    /** ...and ask before saving over it if something else has changed it since. */
+    async mayReplace(p) {
+      if (p !== state.path) return true;
+      const now = stamp(await fs.stat(p));
+      return !now || now === state.seen || confirm(`${baseName(p)} was changed somewhere else since you opened it. Replace it with yours?`);
+    },
     status,
     title,
   };

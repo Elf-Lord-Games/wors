@@ -569,6 +569,7 @@ async function load(p) {
       b = fromSheetJS(wb, XLSX, { ods: ext === 'ods' });
     }
     setBook(b);
+    doc.saw(p, st);
     doc.setPath(WRITES.includes(ext) ? p : '');
     doc.markClean();
     saveSuggestion = WRITES.includes(ext) ? '' : dirName(p) + '/' + stem(p) + '.xlsx';
@@ -581,6 +582,7 @@ async function load(p) {
 async function writeTo(p) {
   if (editing) commit(editing.via === 'bar' ? formula.value : editor.value);
   const ext = extOf(p);
+  if (!(await doc.mayReplace(p))) return;
   doc.status(`Saving ${p}…`);
   const edits = doc.edits;
   if (ext === 'csv' || ext === 'tsv') {
@@ -590,6 +592,7 @@ async function writeTo(p) {
     const b64 = XLSX.write(toSheetJS(book, XLSX, { ods: ext === 'ods' }), { type: 'base64', bookType: ext, compression: true });
     await writeBase64(p, b64, MIME[ext]);
   }
+  await doc.saw(p);
   doc.setPath(p);
   doc.markClean(edits);
   doc.status(`Saved ${p}${(ext === 'csv' || ext === 'tsv') && book.sheets.length > 1 ? ` (only "${S().name}": .${ext} holds one sheet)` : ''}.`);

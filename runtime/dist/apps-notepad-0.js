@@ -1752,6 +1752,8 @@ async function load(p) {
 async function save() {
   const p = norm($("path").value || path || "/home/user/untitled.txt");
   const text = $("text").value;
+  const now = p === path ? await fs.read(p).catch(() => null) : null;
+  if (now !== null && now !== saved && now !== text && !confirm(`${p.split("/").pop()} was changed somewhere else since you opened it. Replace it with yours?`)) return;
   if (p !== path && await fs.exists(p) && !confirm(`${p.split("/").pop()} already exists. Replace it?`)) return;
   try {
     await fs.write(p, text);

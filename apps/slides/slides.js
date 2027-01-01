@@ -327,7 +327,7 @@ async function load(p) {
   doc.status(`Opening ${p}…`);
   try {
     const st = await fs.stat(p);
-    if (!st || !st.size) { setDeck(newDeck()); doc.setPath(ext === 'wslides' ? p : ''); doc.markClean(); doc.status(st ? `${p} is empty: a new presentation.` : `${p} doesn't exist yet.`); return; }
+    if (!st || !st.size) { setDeck(newDeck()); doc.saw(p, st); doc.setPath(ext === 'wslides' ? p : ''); doc.markClean(); doc.status(st ? `${p} is empty: a new presentation.` : `${p} doesn't exist yet.`); return; }
     if (ext === 'pptx') {
       const JSZip = await lib('JSZip');
       const zip = await JSZip.loadAsync(await readBase64(p), { base64: true });
@@ -338,6 +338,7 @@ async function load(p) {
       doc.status(`Imported ${p}: ${deck.slides.length} slides (text, pictures, shapes and notes). Save keeps it as .wslides; Export .pptx makes a PowerPoint file.`);
     } else {
       setDeck(normalizeDeck(JSON.parse(await fs.read(p))));
+      doc.saw(p, st);
       doc.setPath(p);
       doc.markClean();
       doc.status(`Opened ${p}: ${deck.slides.length} slide${deck.slides.length === 1 ? '' : 's'}.`);
@@ -350,8 +351,10 @@ async function save() {
   finishEditing();
   if (!doc.path) return saveAs();
   try {
+    if (!(await doc.mayReplace(doc.path))) return;
     const edits = doc.edits;
     await fs.write(doc.path, JSON.stringify(deck));
+    await doc.saw(doc.path);
     doc.markClean(edits);
     doc.status(`Saved ${doc.path}.`);
   } catch (e) { fail(doc, e, 'Save failed'); }
@@ -362,6 +365,7 @@ async function saveAs() {
   const dir = doc.path ? dirName(doc.path) : saveSuggestion ? dirName(saveSuggestion) : '/home/user/Documents';
   const r = await fileDialog({ mode: 'save', title: 'Save presentation as', dir, name, formats: [{ ext: 'wslides', label: 'WOrS Slides (.wslides)' }] });
   if (!r) return;
+  await doc.saw(r.path);
   doc.setPath(r.path);
   await save();
 }

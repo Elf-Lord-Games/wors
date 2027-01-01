@@ -122,3 +122,34 @@ for (const [app, name, target] of [['notepad', 'Notepad', '#text'], ['writer', '
     expect(await get(page, file)).toContain('after');
   });
 }
+
+for (const [app, name, target] of [['notepad', 'Notepad', '#text'], ['writer', 'Writer', '#page'], ['sheets', 'Sheets', 'td[data-r="4"][data-c="0"]']]) {
+  test(`${name} asks before saving over a change made somewhere else`, async ({ page }) => {
+    await desktop(page);
+    const ext = app === 'sheets' ? 'csv' : 'txt', file = `/home/user/Documents/shared.${ext}`;
+    await put(page, file, 'start');
+    await spawn(page, app, { path: file });
+    const title = page.locator(`.wors-window[data-app="${app}"] .wors-title-text`).last();
+    const frame = page.frameLocator(`.wors-window[data-app="${app}"] iframe`).last();
+    await expect(title).toHaveText(`${name}: shared.${ext}`, { timeout: 30000 });
+    const asked = [];
+    let answer = false;
+    page.on('dialog', (d) => { asked.push(d.message()); return answer ? d.accept() : d.dismiss(); });
+    await frame.locator(target).click();
+    const type = async (text) => { await page.keyboard.type(text); if (app === 'sheets') await page.keyboard.press('Enter'); await expect(title).toContainText('•'); };
+    const save = async () => { await page.keyboard.press('Control+s'); await expect(title).toHaveText(`${name}: shared.${ext}`); };
+    // Its own saves don't count as somebody else's.
+    await type('one'); await save();
+    await type('two'); await save();
+    expect(asked).toEqual([]);
+    await put(page, file, 'written by the Assistant');
+    await type('three');
+    await page.keyboard.press('Control+s');
+    await expect.poll(() => asked).toEqual([`shared.${ext} was changed somewhere else since you opened it. Replace it with yours?`]);
+    expect(await get(page, file)).toBe('written by the Assistant');
+    await expect(title).toContainText('•');
+    answer = true;
+    await save();
+    expect(await get(page, file)).toContain('three');
+  });
+}

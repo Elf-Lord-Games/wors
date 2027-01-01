@@ -2010,7 +2010,8 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
   });
 }
 function documentWindow(app) {
-  const state = { path: "", dirty: false, edits: 0 };
+  const state = { path: "", dirty: false, edits: 0, seen: "" };
+  const stamp = (st) => st ? `${st.mtime} ${st.size}` : "";
   const status = (text) => {
     const s = $("status");
     if (s) s.textContent = text;
@@ -2065,6 +2066,16 @@ function documentWindow(app) {
     markClean(edits = state.edits) {
       state.dirty = edits !== state.edits;
       title();
+    },
+    /** Remember the file as it is now (after opening or saving it)... */
+    async saw(p, st) {
+      state.seen = stamp(st === void 0 ? await fs.stat(p) : st);
+    },
+    /** ...and ask before saving over it if something else has changed it since. */
+    async mayReplace(p) {
+      if (p !== state.path) return true;
+      const now = stamp(await fs.stat(p));
+      return !now || now === state.seen || confirm(`${baseName(p)} was changed somewhere else since you opened it. Replace it with yours?`);
     },
     status,
     title
@@ -4066,6 +4077,7 @@ async function load(p) {
       b = fromSheetJS(wb, XLSX, { ods: ext === "ods" });
     }
     setBook(b);
+    doc.saw(p, st);
     doc.setPath(WRITES.includes(ext) ? p : "");
     doc.markClean();
     saveSuggestion = WRITES.includes(ext) ? "" : dirName(p) + "/" + stem(p) + ".xlsx";
@@ -4078,6 +4090,7 @@ async function load(p) {
 async function writeTo(p) {
   if (editing) commit(editing.via === "bar" ? formula.value : editor.value);
   const ext = extOf2(p);
+  if (!await doc.mayReplace(p)) return;
   doc.status(`Saving ${p}\u2026`);
   const edits = doc.edits;
   if (ext === "csv" || ext === "tsv") {
@@ -4087,6 +4100,7 @@ async function writeTo(p) {
     const b64 = XLSX.write(toSheetJS(book, XLSX, { ods: ext === "ods" }), { type: "base64", bookType: ext, compression: true });
     await writeBase64(p, b64, MIME[ext]);
   }
+  await doc.saw(p);
   doc.setPath(p);
   doc.markClean(edits);
   doc.status(`Saved ${p}${(ext === "csv" || ext === "tsv") && book.sheets.length > 1 ? ` (only "${S().name}": .${ext} holds one sheet)` : ""}.`);
