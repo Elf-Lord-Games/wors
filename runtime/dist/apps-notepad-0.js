@@ -1826,14 +1826,16 @@ async function load(p) {
 }
 async function save() {
   const p = norm($("path").value || path || "/home/user/untitled.txt");
+  const text = $("text").value;
+  const now = p === path ? await fs.read(p).catch(() => null) : null;
+  if (now !== null && now !== saved && now !== text && !confirm(`${p.split("/").pop()} was changed somewhere else since you opened it. Replace it with yours?`)) return;
   if (p !== path && await fs.exists(p) && !confirm(`${p.split("/").pop()} already exists. Replace it?`)) return;
   try {
-    await fs.write(p, $("text").value);
+    await fs.write(p, text);
     path = p;
-    saved = $("text").value;
+    saved = text;
+    wasDirty = null;
     dirty();
-    sdk_default.setTitle(`Notepad: ${p.split("/").pop()}`).catch(() => {
-    });
   } catch (e) {
     alert(`${e.status} ${e.statusText}: ${e.message}${e.status === 403 ? "\n\n(Try editing it from Terminal with sudo.)" : ""}`);
   }
