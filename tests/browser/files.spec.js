@@ -111,3 +111,28 @@ test('restoring from the Trash never replaces a newer file of the same name', as
   expect(await read(page, `${D}/r.txt`)).toBe('newest');
   expect(await read(page, `${D}/r (3).txt`)).toBe('newer');
 });
+
+test('deleting inside a folder in the Trash asks first, because it is for good', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'dir/in.txt': 'in', 'dir/out.txt': 'out' });
+  await item('dir').click();
+  await item('dir').press('Delete');
+  await expect(item('dir')).toHaveCount(0);
+  await files.locator('#places').getByRole('button', { name: /Trash/ }).click();
+  await item('dir').dblclick();
+
+  // This used to delete it at once, and say it had moved to the Trash.
+  await item('in.txt').click();
+  await item('in.txt').press('Delete');
+  const ask = files.locator('dialog');
+  await expect(ask).toContainText('Permanently delete in.txt?');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  expect(await read(page, 'fs/home/user/.Trash/dir/in.txt')).toBe('in');
+
+  await item('in.txt').click({ button: 'right' });
+  await files.getByRole('button', { name: /Delete permanently/ }).click();
+  await ask.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(item('in.txt')).toHaveCount(0);
+  await expect(page.locator('.wors-toast', { hasText: 'Moved "in.txt"' })).toHaveCount(0);
+  // The folder still knows where it came from.
+  expect(await read(page, 'fs/home/user/.Trash/.trashinfo.json')).toContain('/home/user/Documents/dir');
+});

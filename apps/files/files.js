@@ -19,6 +19,8 @@ const ICONS = { dir: '📁', wapp: '🚀', txt: '📄', md: '📄', css: '🎨',
   docx: '📘', odt: '📘', xlsx: '📗', xlsm: '📗', xls: '📗', ods: '📗', csv: '📗', tsv: '📗', pptx: '📙', wslides: '📙' };
 const iconFor = (e) => (e.type === 'dir' ? ICONS.dir : ICONS[(e.name.split('.').pop() || '').toLowerCase()] || '📄');
 const inTrash = () => cwd === TRASH;
+// Or in a folder that is in the Trash: deleting there is for good too.
+const underTrash = () => inTrash() || cwd.startsWith(TRASH + '/');
 const full = (name) => norm(name, cwd);
 const fail = (e) => W.toast(`${e.status || ''} ${e.message}`.trim(), { title: 'Files', error: true });
 
@@ -129,12 +131,15 @@ async function openEntry(e) {
 async function del() {
   if (!selected) return;
   const p = full(selected.name);
-  if (inTrash()) {
-    if (!(await W.confirm(`Permanently delete ${selected.name}? This sends a DELETE and cannot be undone.`, { ok: 'Delete', danger: true }))) return;
+  if (underTrash()) {
+    const { name } = selected, top = inTrash();
+    if (!(await W.confirm(`Permanently delete ${name}? This sends a DELETE and cannot be undone.`, { ok: 'Delete', danger: true }))) return;
     await fs.rm(p, { recursive: true }).catch(fail);
-    const info = await fs.readJson(`${TRASH}/.trashinfo.json`).catch(() => ({}));
-    delete info[selected.name];
-    await fs.write(`${TRASH}/.trashinfo.json`, JSON.stringify(info, null, 2)).catch(() => {});
+    if (top) {
+      const info = await fs.readJson(`${TRASH}/.trashinfo.json`).catch(() => ({}));
+      delete info[name];
+      await fs.write(`${TRASH}/.trashinfo.json`, JSON.stringify(info, null, 2)).catch(() => {});
+    }
   } else {
     try {
       const name = selected.name;
@@ -278,7 +283,7 @@ function itemMenu(x, y, e) {
   items.push({ label: 'Copy', icon: '📋', hint: 'Ctrl+C', action: () => clip(p, false) });
   items.push({ label: 'Duplicate', icon: '🗐', action: () => duplicate(p) });
   items.push({ label: 'Rename', icon: '✏️', action: rename });
-  items.push({ label: 'Move to Trash', icon: '🗑️', action: del });
+  items.push(underTrash() ? { label: 'Delete permanently', icon: '🔥', action: del } : { label: 'Move to Trash', icon: '🗑️', action: del });
   items.push('-');
   items.push({ label: 'Properties', icon: 'ℹ️', action: () => W.properties(p) });
   menu(x, y, items);

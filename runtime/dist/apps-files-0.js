@@ -1776,6 +1776,7 @@ var ICONS = {
 };
 var iconFor = (e) => e.type === "dir" ? ICONS.dir : ICONS[(e.name.split(".").pop() || "").toLowerCase()] || "\u{1F4C4}";
 var inTrash = () => cwd === TRASH;
+var underTrash = () => inTrash() || cwd.startsWith(TRASH + "/");
 var full = (name) => norm(name, cwd);
 var fail2 = (e) => sdk_default.toast(`${e.status || ""} ${e.message}`.trim(), { title: "Files", error: true });
 function renderPlaces() {
@@ -1921,13 +1922,16 @@ async function openEntry(e) {
 async function del() {
   if (!selected) return;
   const p = full(selected.name);
-  if (inTrash()) {
-    if (!await sdk_default.confirm(`Permanently delete ${selected.name}? This sends a DELETE and cannot be undone.`, { ok: "Delete", danger: true })) return;
+  if (underTrash()) {
+    const { name } = selected, top = inTrash();
+    if (!await sdk_default.confirm(`Permanently delete ${name}? This sends a DELETE and cannot be undone.`, { ok: "Delete", danger: true })) return;
     await fs.rm(p, { recursive: true }).catch(fail2);
-    const info = await fs.readJson(`${TRASH}/.trashinfo.json`).catch(() => ({}));
-    delete info[selected.name];
-    await fs.write(`${TRASH}/.trashinfo.json`, JSON.stringify(info, null, 2)).catch(() => {
-    });
+    if (top) {
+      const info = await fs.readJson(`${TRASH}/.trashinfo.json`).catch(() => ({}));
+      delete info[name];
+      await fs.write(`${TRASH}/.trashinfo.json`, JSON.stringify(info, null, 2)).catch(() => {
+      });
+    }
   } else {
     try {
       const name = selected.name;
@@ -2103,7 +2107,7 @@ function itemMenu(x, y, e) {
   items.push({ label: "Copy", icon: "\u{1F4CB}", hint: "Ctrl+C", action: () => clip(p, false) });
   items.push({ label: "Duplicate", icon: "\u{1F5D0}", action: () => duplicate(p) });
   items.push({ label: "Rename", icon: "\u270F\uFE0F", action: rename });
-  items.push({ label: "Move to Trash", icon: "\u{1F5D1}\uFE0F", action: del });
+  items.push(underTrash() ? { label: "Delete permanently", icon: "\u{1F525}", action: del } : { label: "Move to Trash", icon: "\u{1F5D1}\uFE0F", action: del });
   items.push("-");
   items.push({ label: "Properties", icon: "\u2139\uFE0F", action: () => sdk_default.properties(p) });
   menu(x, y, items);
