@@ -31,6 +31,24 @@ test('iCalendar round trip keeps what Calendar edits and what it does not unders
   assert.ok(toICS([b]).split('\r\n').every((l) => l.length <= 75), 'long lines are folded');
 });
 
+test('iCalendar: saving leaves what was not edited as it came', () => {
+  const calendar = ['X-WR-CALNAME:Work', 'METHOD:PUBLISH', 'BEGIN:VTIMEZONE', 'TZID:Asia/Tokyo', 'BEGIN:STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:+0900', 'TZOFFSETTO:+0900', 'END:STANDARD', 'END:VTIMEZONE', 'BEGIN:VTODO', 'UID:t', 'SUMMARY:Buy milk', 'END:VTODO'];
+  const a = ['BEGIN:VEVENT', 'DTSTAMP:20200101T000000Z', 'UID:a', 'SUMMARY;LANGUAGE=en:Call', 'DTSTART;TZID=Asia/Tokyo:20261214T090000', 'DURATION:PT1H', 'END:VEVENT'];
+  const b = ['BEGIN:VEVENT', 'UID:b', 'DTSTART:20261214T120000Z', 'DTEND:20261214T130000Z', 'SUMMARY:' + 'x'.repeat(65) + '🎉'.repeat(40), 'RRULE:FREQ=HOURLY;COUNT=2', 'END:VEVENT'];
+  const events = parseICS(['BEGIN:VCALENDAR', 'VERSION:2.0', ...calendar, ...a, ...b, 'END:VCALENDAR'].join('\r\n'));
+  const save = (list) => new TextDecoder().decode(new TextEncoder().encode(toICS(list, events.rest))).replace(/\r\n /g, '');
+  const same = save(events);
+  for (const part of [calendar, a, b]) assert.ok(same.includes(part.join('\r\n')), part[0] + part[1]);
+  assert.equal(same.match(/X-WR-CALNAME/g).length, 1);
+  // A new title keeps the time as it was written; a new time keeps its zone.
+  const renamed = save([{ ...events[0], title: 'Ring' }]);
+  assert.match(renamed, /DTSTART;TZID=Asia\/Tokyo:20261214T090000\r\nDURATION:PT1H\r\nSUMMARY:Ring/);
+  assert.match(save([{ ...events[0], start: '2026-12-15T09:00', end: '2026-12-15T10:00' }]), /DTSTART;TZID=Asia\/Tokyo:2026121[45]T\d{6}\r\nDTEND;TZID=Asia\/Tokyo:/);
+  const utc = new Date(Date.UTC(2026, 11, 20, 15, 30));
+  const local = `${ymd(utc)}T${String(utc.getHours()).padStart(2, '0')}:${String(utc.getMinutes()).padStart(2, '0')}`;
+  assert.match(save([{ ...events[1], start: local, end: local }]), /DTSTART:20261220T153000Z/);
+});
+
 test('UTC times become local times', () => {
   const [e] = parseICS('BEGIN:VEVENT\nDTSTART:20260601T120000Z\nSUMMARY:x\nEND:VEVENT');
   const d = new Date(Date.UTC(2026, 5, 1, 12, 0));

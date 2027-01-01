@@ -1735,8 +1735,9 @@ var escapeText = (s) => String(s).replace(/\\/g, "\\\\").replace(/\n/g, "\\n").r
 function fold(line) {
   const out = [];
   while (line.length > 74) {
-    out.push(line.slice(0, 74));
-    line = " " + line.slice(74);
+    const n = /[\ud800-\udbff]/.test(line[73]) ? 73 : 74;
+    out.push(line.slice(0, n));
+    line = " " + line.slice(n);
   }
   out.push(line);
   return out.join("\r\n");

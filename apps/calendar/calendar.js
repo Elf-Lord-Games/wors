@@ -18,6 +18,7 @@ const DEFAULT = '/home/user/Calendar/calendar.ics';
 const CONTACTS = '/home/user/Contacts';
 const file = W.args.path ? norm(W.args.path) : DEFAULT;
 let events = [];
+let rest = []; // the lines of the file that aren't events, kept as they are
 let birthdays = [];
 let cursor = new Date(); cursor.setDate(1);
 let selected = ymd(new Date());
@@ -56,12 +57,13 @@ async function load() {
   } catch { /* no contacts yet */ }
   if (mine !== loads) return;
   events = found;
+  rest = found.rest || [];
   birthdays = bdays;
   render();
 }
 
 async function save() {
-  const text = toICS(events);
+  const text = toICS(events, rest);
   try {
     await fs.write(file, text, { parents: true });
     lastSaved = text;

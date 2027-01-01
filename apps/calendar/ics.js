@@ -39,7 +39,10 @@ export const escapeText = (s) => String(s).replace(/\\/g, '\\\\').replace(/\n/g,
 /** Fold to 75 octets-ish (we count characters; close enough for a joke OS, and readers are lenient). */
 function fold(line) {
   const out = [];
-  while (line.length > 74) { out.push(line.slice(0, 74)); line = ' ' + line.slice(74); }
+  while (line.length > 74) {
+    const n = /[\ud800-\udbff]/.test(line[73]) ? 73 : 74; // never through the middle of an emoji
+    out.push(line.slice(0, n)); line = ' ' + line.slice(n);
+  }
   out.push(line);
   return out.join('\r\n');
 }
@@ -53,27 +56,39 @@ function icsDate(v, params) {
   if (m[7]) d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
   return { value: `${ymd(d)}T${hm(d)}`, allDay: false };
 }
-const toIcsDate = (s, allDay) => (allDay ? s.slice(0, 10).replace(/-/g, '') : s.replace(/[-:]/g, '').slice(0, 13) + '00');
+const toIcsDate = (s) => s.replace(/[-:]/g, '').slice(0, 13) + '00';
+/** "DTSTART" and a date -> the whole line, in the event's own time zone if it came with one. */
+function dateLine(name, s, e) {
+  if (e.allDay) return `${name};VALUE=DATE:${s.slice(0, 10).replace(/-/g, '')}`;
+  if (e.zone === 'UTC') return `${name}:${parseLocal(s).toISOString().replace(/[-:]|\.\d+/g, '')}`;
+  return `${name}${e.zone ? `;TZID=${/[:;,]/.test(e.zone) ? `"${e.zone}"` : e.zone}` : ''}:${toIcsDate(s)}`;
+}
+// What an event said when it was read: one that still says it is written back line for line.
+const dates = (e) => JSON.stringify([e.start, e.end, e.allDay]);
+const fields = (e) => JSON.stringify([dates(e), e.title, e.location, e.notes, e.repeat, e.rrule, e.extra]);
 
 const KNOWN = new Set(['UID', 'SUMMARY', 'DTSTART', 'DTEND', 'DURATION', 'LOCATION', 'DESCRIPTION', 'RRULE', 'DTSTAMP', 'BEGIN', 'END']);
 
+/** The events in a calendar. Everything else in it (its name, time zones, to-dos) is in .rest, for toICS. */
 export function parseICS(text) {
   const events = [];
-  let ev = null;
+  const rest = events.rest = [];
+  let ev = null, raw = [];
   let depth = 0;
   for (const l of lines(text)) {
-    if (l.name === 'BEGIN' && l.value.toUpperCase() === 'VEVENT') { ev = { uid: '', title: '', start: '', end: '', allDay: false, location: '', notes: '', repeat: '', extra: [] }; depth = 0; continue; }
-    if (!ev) continue;
+    if (l.name === 'BEGIN' && l.value.toUpperCase() === 'VEVENT') { ev = { uid: '', title: '', start: '', end: '', allDay: false, location: '', notes: '', repeat: '', extra: [] }; depth = 0; raw = []; continue; }
+    if (!ev) { if (!/^(VERSION|PRODID|CALSCALE)$/.test(l.name) && !/^(BEGIN|END):VCALENDAR/i.test(l.raw)) rest.push(l.raw); continue; }
+    if (depth > 0 || !(l.name === 'END' && l.value.toUpperCase() === 'VEVENT')) raw.push(l.raw);
     if (l.name === 'BEGIN') { depth++; ev.extra.push(l.raw); continue; }
     if (l.name === 'END' && l.value.toUpperCase() !== 'VEVENT') { depth--; ev.extra.push(l.raw); continue; }
-    if (l.name === 'END') { if (ev.start) events.push(ev); ev = null; continue; }
+    if (l.name === 'END') { if (ev.start) { ev.was = { raw, dates: raw.filter((r) => /^(DTSTART|DTEND|DURATION)[;:]/i.test(r)) }; events.push(ev); } ev = null; continue; }
     if (depth > 0) { ev.extra.push(l.raw); continue; } // VALARM and friends: keep, don't understand
     switch (l.name) {
       case 'UID': ev.uid = l.value; break;
       case 'SUMMARY': ev.title = unescapeText(l.value); break;
       case 'LOCATION': ev.location = unescapeText(l.value); break;
       case 'DESCRIPTION': ev.notes = unescapeText(l.value); break;
-      case 'DTSTART': { const d = icsDate(l.value, l.params); if (d) { ev.start = d.value; ev.allDay = d.allDay; } break; }
+      case 'DTSTART': { const d = icsDate(l.value, l.params); if (d) { ev.start = d.value; ev.allDay = d.allDay; ev.zone = d.allDay ? '' : /Z$/.test(l.value) ? 'UTC' : l.params.TZID || ''; } break; }
       case 'DTEND': { const d = icsDate(l.value, l.params); if (d) ev.end = d.value; break; }
       case 'DURATION': ev.duration = l.value; break;
       case 'RRULE': { const f = l.value.match(/FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)/i); ev.repeat = f ? f[1].toUpperCase() : ''; ev.rrule = l.value; break; }
@@ -92,23 +107,27 @@ export function parseICS(text) {
     }
     if (!e.end) e.end = e.allDay ? ymd(addDays(parseLocal(e.start), 1)) : e.start;
     delete e.duration;
+    Object.assign(e.was, { on: dates(e), said: fields(e) });
   }
   return events;
 }
 
-export function toICS(events) {
+export function toICS(events, rest = []) {
   const now = new Date();
   const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
-  const out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//WOrS//Calendar 1.0//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:WOrS'];
+  const out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//WOrS//Calendar 1.0//EN', 'CALSCALE:GREGORIAN'];
+  if (!rest.some((l) => /^X-WR-CALNAME[;:]/i.test(l))) out.push('X-WR-CALNAME:WOrS');
+  out.push(...rest.map(fold));
   for (const e of events) {
+    if (e.was && e.was.said === fields(e)) { out.push('BEGIN:VEVENT', ...e.was.raw.map(fold), 'END:VEVENT'); continue; }
     out.push('BEGIN:VEVENT', `UID:${e.uid}`, `DTSTAMP:${stamp}`);
-    out.push(e.allDay ? `DTSTART;VALUE=DATE:${toIcsDate(e.start, true)}` : `DTSTART:${toIcsDate(e.start)}`);
-    if (e.end) out.push(e.allDay ? `DTEND;VALUE=DATE:${toIcsDate(e.end, true)}` : `DTEND:${toIcsDate(e.end)}`);
+    if (e.was && e.was.on === dates(e)) out.push(...e.was.dates);
+    else { out.push(dateLine('DTSTART', e.start, e)); if (e.end) out.push(dateLine('DTEND', e.end, e)); }
     out.push(fold(`SUMMARY:${escapeText(e.title || '(untitled)')}`));
     if (e.location) out.push(fold(`LOCATION:${escapeText(e.location)}`));
     if (e.notes) out.push(fold(`DESCRIPTION:${escapeText(e.notes)}`));
-    if (e.repeat) out.push(e.rrule && e.rrule.toUpperCase().includes(`FREQ=${e.repeat}`) ? `RRULE:${e.rrule}` : `RRULE:FREQ=${e.repeat}`);
-    for (const x of e.extra || []) out.push(x);
+    if (e.rrule || e.repeat) out.push(`RRULE:${e.rrule || `FREQ=${e.repeat}`}`);
+    for (const x of e.extra || []) out.push(fold(x));
     out.push('END:VEVENT');
   }
   out.push('END:VCALENDAR');
