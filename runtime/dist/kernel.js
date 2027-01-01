@@ -301,7 +301,9 @@
       const dest = parseFsUrl(new URL(destHeader, url));
       if (!dest || dest.machine !== m) return err(400, "Destination must be on the same machine. Cross-machine moves are a v2 feature.", m);
       const to = dest.path;
-      if (to === path || to.startsWith(path + "/")) return err(409, "Cannot move a directory into itself", m);
+      if (path === "/" && method === "MOVE") return err(403, "mv / is not supported either. Everything is in there, including where you were moving it.", m);
+      if (to === path || path === "/" || to.startsWith(path + "/")) return err(409, `Cannot ${method.toLowerCase()} a directory into itself`, m);
+      if (to === "/" || path.startsWith(to + "/")) return err(409, `ENOTEMPTY: '${path}' is inside '${to}', which it would replace`, m);
       if (isProtected(path) && method === "MOVE" || isProtected(to)) {
         if (!hasSudo(req)) return err(403, "EACCES: permission denied (try sudo)", m);
       }

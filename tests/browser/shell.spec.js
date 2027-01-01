@@ -136,3 +136,23 @@ test('opening a program never runs part of its name as a command', async ({ page
     await expect(lines.filter({ hasText: /^\/home\/user$/ })).toHaveCount(0);
   }
 });
+
+test('the kernel refuses to move or copy / or a folder into itself, or over one it is in', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const W = 'fs/home/user/w';
+  await put(page, `${W}/in/in/deep`, 'deep');
+  await put(page, `${W}/in/beside`, 'beside');
+  const call = (method, from, to) => page.evaluate(async ([m, f, t]) => (await fetch(f, { method: m, headers: { Destination: new URL(t, location.href).href } })).status, [method, from, to]);
+  for (const method of ['MOVE', 'COPY']) {
+    expect(await call(method, `${W}/in`, `${W}/in/new`)).toBe(409);
+    // This one deleted w/in, and everything beside w/in/in, to make room.
+    expect(await call(method, `${W}/in/in`, `${W}/in`)).toBe(409);
+    expect(await call(method, 'fs/', `${W}/root`)).toBe(method === 'MOVE' ? 403 : 409);
+  }
+  // This used to take the whole filesystem with it.
+  await input.fill('mv / everything'); await input.press('Enter');
+  await expect(term.locator('#term')).toContainText('mv: 403 Forbidden');
+  expect(await read(page, `${W}/in/in/deep`)).toBe('deep');
+  expect(await read(page, `${W}/in/beside`)).toBe('beside');
+  expect(await read(page, 'fs/etc/hostname')).not.toContain('HTTP');
+});
