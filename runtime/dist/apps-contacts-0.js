@@ -1771,13 +1771,15 @@ function fold(line) {
   out.push(line);
   return out.join("\r\n");
 }
+var KEPT = { N: "n", ORG: "org", ADR: "address", URL: "url", NOTE: "notes" };
+var keptValue = (c, field) => field === "n" ? `${c.last || ""};${c.first || ""}` : c[field] || "";
 function parseVCF(text) {
   const cards = [];
   let c = null;
   for (const l of lines(text)) {
     const name = l.name.replace(/^ITEM\d+\./, "");
     if (name === "BEGIN" && l.value.toUpperCase() === "VCARD") {
-      c = { name: "", first: "", last: "", org: "", title: "", phones: [], emails: [], address: "", birthday: "", url: "", notes: "", extra: [] };
+      c = { name: "", first: "", last: "", org: "", title: "", phones: [], emails: [], address: "", birthday: "", url: "", notes: "", extra: [], kept: {} };
       continue;
     }
     if (!c) continue;
@@ -1786,13 +1788,18 @@ function parseVCF(text) {
       c = null;
       continue;
     }
+    const field = KEPT[name];
+    if (field && c.kept[field]) {
+      c.extra.push(l.raw);
+      continue;
+    }
     const type = (l.params.TYPE || "").toLowerCase().split(",").filter((t) => !["internet", "pref", "voice"].includes(t))[0] || "";
     switch (name) {
       case "FN":
         c.name = unescapeText(l.value);
         break;
       case "N": {
-        const [last = "", first = ""] = l.value.split(";").map(unescapeText);
+        const [last = "", first = ""] = l.value.split(/(?<!\\);/).map(unescapeText);
         c.last = last;
         c.first = first;
         break;
@@ -1828,6 +1835,7 @@ function parseVCF(text) {
       default:
         c.extra.push(l.raw);
     }
+    if (field) c.kept[field] = { raw: l.raw, value: keptValue(c, field) };
   }
   for (const card of cards) if (!card.name) card.name = [card.first, card.last].filter(Boolean).join(" ") || card.org || card.emails[0]?.value || "(no name)";
   return cards;
@@ -1842,15 +1850,20 @@ function normBday(v) {
 function toVCF(c) {
   const out = ["BEGIN:VCARD", "VERSION:4.0", "PRODID:-//WOrS//Contacts 1.0//EN"];
   out.push(fold(`FN:${escapeText(c.name || [c.first, c.last].filter(Boolean).join(" ") || "(no name)")}`));
-  out.push(`N:${escapeText(c.last || "")};${escapeText(c.first || "")};;;`);
-  if (c.org) out.push(fold(`ORG:${escapeText(c.org)}`));
+  const line = (field, text) => {
+    const k = c.kept?.[field];
+    out.push(k && k.value === keptValue(c, field) ? k.raw : fold(text));
+  };
+  const others = c.kept?.n ? c.kept.n.raw.slice(c.kept.n.raw.indexOf(":") + 1).split(/(?<!\\);/).slice(2).join(";") : "";
+  line("n", `N:${escapeText(c.last || "")};${escapeText(c.first || "")};${others || ";;"}`);
+  if (c.org) line("org", `ORG:${escapeText(c.org)}`);
   if (c.title) out.push(fold(`TITLE:${escapeText(c.title)}`));
   for (const p of c.phones || []) if (p.value) out.push(`TEL${p.type ? `;TYPE=${p.type}` : ""}:${p.value}`);
   for (const e of c.emails || []) if (e.value) out.push(`EMAIL${e.type ? `;TYPE=${e.type}` : ""}:${e.value}`);
-  if (c.address) out.push(fold(`ADR:;;${escapeText(c.address)};;;;`));
+  if (c.address) line("address", `ADR:;;${escapeText(c.address)};;;;`);
   if (c.birthday) out.push(`BDAY:${c.birthday.replace(/-/g, "").replace(/^(\d{8})$/, "$1").replace(/^(\d{4})$/, "--$1")}`);
-  if (c.url) out.push(fold(`URL:${c.url}`));
-  if (c.notes) out.push(fold(`NOTE:${escapeText(c.notes)}`));
+  if (c.url) line("url", `URL:${c.url}`);
+  if (c.notes) line("notes", `NOTE:${escapeText(c.notes)}`);
   for (const x of c.extra || []) out.push(x);
   out.push("END:VCARD");
   return out.join("\r\n") + "\r\n";
@@ -2000,7 +2013,7 @@ function renderForm(d) {
       const line = h(
         "div",
         { class: "line" },
-        h("select", { "aria-label": `${kind} type` }, ...types.map((t) => h("option", { value: t, selected: t === item.type }, t || "other"))),
+        h("select", { "aria-label": `${kind} type` }, ...(types.includes(item.type) ? types : [item.type, ...types]).map((t) => h("option", { value: t, selected: t === item.type }, t || "other"))),
         h("input", { value: item.value, placeholder, "aria-label": kind, type: kind === "email" ? "email" : "text" }),
         h("button", { type: "button", "aria-label": `Remove ${kind}`, onclick: () => line.remove() }, "\xD7")
       );
@@ -2053,7 +2066,8 @@ function renderForm(d) {
     };
     const chat = f.chat.value.trim();
     card.extra = [...(c.extra || []).filter((l) => !IMPP.test(l)), ...chat ? [`IMPP:${/^nostr:/i.test(chat) ? chat : `nostr:${chat}`}`] : []];
-    card.name = [first, last].filter(Boolean).join(" ") || org || card.emails[0]?.value || card.phones[0]?.value || "";
+    const ownName = c.name && c.name !== "(no name)" && c.name !== nameFrom(c);
+    card.name = ownName && first === c.first && last === c.last ? c.name : nameFrom(card);
     if (!card.name) {
       alert("400 Bad Request: a contact needs at least a name, a company, an email or a phone number.");
       return;
@@ -2074,6 +2088,7 @@ function renderForm(d) {
   d.replaceChildren(h("div", { class: "head" }, avatar([c.first, c.last].filter(Boolean).join(" ") || c.name || "+", true), h("h1", {}, c.path ? "Edit contact" : "New contact")), form);
   setTimeout(() => form.elements.first.focus(), 0);
 }
+var nameFrom = (c) => [c.first, c.last].filter(Boolean).join(" ") || c.org || c.emails[0]?.value || c.phones[0]?.value || "";
 async function freePath(name) {
   const base2 = slugify(name);
   let p = `${DIR}/${base2}.vcf`;

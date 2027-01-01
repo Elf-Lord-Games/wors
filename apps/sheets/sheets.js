@@ -163,7 +163,8 @@ function commit(text) {
   const { r, c } = editing;
   editing = null;
   editor.hidden = true;
-  setCells([{ r, c, text }]);
+  // Looking isn't editing: the text shown for a cell can mean something else when typed (007, =1+1 from a CSV).
+  setCells(text === editText(S().cells[addr(c, r)]) ? [] : [{ r, c, text }]);
 }
 function cancel() {
   editing = null;

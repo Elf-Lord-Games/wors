@@ -154,19 +154,26 @@ export function occurrences(events, from, to) {
 
 /* ------------------------------------------------------------------ vCard */
 
+// Contacts has one plain field for each of these. The line a card came with is kept, so a
+// field nobody changed is written back whole (middle name, department, street and city).
+const KEPT = { N: 'n', ORG: 'org', ADR: 'address', URL: 'url', NOTE: 'notes' };
+const keptValue = (c, field) => (field === 'n' ? `${c.last || ''};${c.first || ''}` : c[field] || '');
+
 /** Parse every VCARD in a .vcf into plain objects. */
 export function parseVCF(text) {
   const cards = [];
   let c = null;
   for (const l of lines(text)) {
     const name = l.name.replace(/^ITEM\d+\./, '');
-    if (name === 'BEGIN' && l.value.toUpperCase() === 'VCARD') { c = { name: '', first: '', last: '', org: '', title: '', phones: [], emails: [], address: '', birthday: '', url: '', notes: '', extra: [] }; continue; }
+    if (name === 'BEGIN' && l.value.toUpperCase() === 'VCARD') { c = { name: '', first: '', last: '', org: '', title: '', phones: [], emails: [], address: '', birthday: '', url: '', notes: '', extra: [], kept: {} }; continue; }
     if (!c) continue;
     if (name === 'END') { cards.push(c); c = null; continue; }
+    const field = KEPT[name];
+    if (field && c.kept[field]) { c.extra.push(l.raw); continue; } // a second address, note or website
     const type = (l.params.TYPE || '').toLowerCase().split(',').filter((t) => !['internet', 'pref', 'voice'].includes(t))[0] || '';
     switch (name) {
       case 'FN': c.name = unescapeText(l.value); break;
-      case 'N': { const [last = '', first = ''] = l.value.split(';').map(unescapeText); c.last = last; c.first = first; break; }
+      case 'N': { const [last = '', first = ''] = l.value.split(/(?<!\\);/).map(unescapeText); c.last = last; c.first = first; break; }
       case 'ORG': c.org = unescapeText(l.value.split(';')[0]); break;
       case 'TITLE': c.title = unescapeText(l.value); break;
       case 'TEL': c.phones.push({ type, value: l.value.replace(/^tel:/i, '') }); break;
@@ -178,6 +185,7 @@ export function parseVCF(text) {
       case 'VERSION': case 'PRODID': case 'REV': break;
       default: c.extra.push(l.raw);
     }
+    if (field) c.kept[field] = { raw: l.raw, value: keptValue(c, field) };
   }
   for (const card of cards) if (!card.name) card.name = [card.first, card.last].filter(Boolean).join(' ') || card.org || card.emails[0]?.value || '(no name)';
   return cards;
@@ -195,15 +203,17 @@ export function normBday(v) {
 export function toVCF(c) {
   const out = ['BEGIN:VCARD', 'VERSION:4.0', 'PRODID:-//WOrS//Contacts 1.0//EN'];
   out.push(fold(`FN:${escapeText(c.name || [c.first, c.last].filter(Boolean).join(' ') || '(no name)')}`));
-  out.push(`N:${escapeText(c.last || '')};${escapeText(c.first || '')};;;`);
-  if (c.org) out.push(fold(`ORG:${escapeText(c.org)}`));
+  const line = (field, text) => { const k = c.kept?.[field]; out.push(k && k.value === keptValue(c, field) ? k.raw : fold(text)); };
+  const others = c.kept?.n ? c.kept.n.raw.slice(c.kept.n.raw.indexOf(':') + 1).split(/(?<!\\);/).slice(2).join(';') : '';
+  line('n', `N:${escapeText(c.last || '')};${escapeText(c.first || '')};${others || ';;'}`);
+  if (c.org) line('org', `ORG:${escapeText(c.org)}`);
   if (c.title) out.push(fold(`TITLE:${escapeText(c.title)}`));
   for (const p of c.phones || []) if (p.value) out.push(`TEL${p.type ? `;TYPE=${p.type}` : ''}:${p.value}`);
   for (const e of c.emails || []) if (e.value) out.push(`EMAIL${e.type ? `;TYPE=${e.type}` : ''}:${e.value}`);
-  if (c.address) out.push(fold(`ADR:;;${escapeText(c.address)};;;;`));
+  if (c.address) line('address', `ADR:;;${escapeText(c.address)};;;;`);
   if (c.birthday) out.push(`BDAY:${c.birthday.replace(/-/g, '').replace(/^(\d{8})$/, '$1').replace(/^(\d{4})$/, '--$1')}`);
-  if (c.url) out.push(fold(`URL:${c.url}`));
-  if (c.notes) out.push(fold(`NOTE:${escapeText(c.notes)}`));
+  if (c.url) line('url', `URL:${c.url}`);
+  if (c.notes) line('notes', `NOTE:${escapeText(c.notes)}`);
   for (const x of c.extra || []) out.push(x);
   out.push('END:VCARD');
   return out.join('\r\n') + '\r\n';
