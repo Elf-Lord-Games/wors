@@ -2471,6 +2471,7 @@ function parseDate(s) {
     [mo, d, y] = [+m[1], +m[2], +m[3]];
   } else return null;
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  if (serialToDate(dateToSerial(y, mo, d)).d !== d) return null;
   return dateToSerial(y, mo, d) + (hh * 3600 + mm * 60 + ss) / 86400;
 }
 function flatten(args2, { keepText = false } = {}) {
@@ -3011,7 +3012,7 @@ function parseInput(text) {
     return { v: n, z: `"${m[2]}"#,##0${m[5] ? "." + "0".repeat(Math.max(2, m[5].length - 1)) : ""}` };
   }
   const d = parseDate(t);
-  if (d !== null) return { v: d, z: /:/.test(t) ? "yyyy-mm-dd h:mm" : /\//.test(t) ? "m/d/yyyy" : "yyyy-mm-dd" };
+  if (d !== null) return { v: d, z: /:\d\d:/.test(t) ? "yyyy-mm-dd h:mm:ss" : /:/.test(t) ? "yyyy-mm-dd h:mm" : /\//.test(t) ? "m/d/yyyy" : "yyyy-mm-dd" };
   return { v: s };
 }
 var AST = /* @__PURE__ */ new WeakMap();
@@ -3096,7 +3097,7 @@ function editText(cell) {
   if (v === null || v === void 0) return "";
   if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
   if (typeof v === "number") {
-    if (cell.z && /[yd]|mmm/i.test(cell.z.replace(/"[^"]*"/g, ""))) return formatValue(v, Number.isInteger(v) ? "yyyy-mm-dd" : "yyyy-mm-dd h:mm");
+    if (cell.z && /[yd]|mmm/i.test(cell.z.replace(/"[^"]*"/g, ""))) return formatValue(v, Number.isInteger(v) ? "yyyy-mm-dd" : /s/i.test(cell.z) ? "yyyy-mm-dd h:mm:ss" : "yyyy-mm-dd h:mm");
     if (cell.z && /%/.test(cell.z)) return formatGeneral(+(v * 100).toPrecision(12)) + "%";
     return String(Number.isInteger(v) ? v : +v.toPrecision(15));
   }
@@ -3173,12 +3174,13 @@ function sniffSeparator(text) {
   const count = (c) => head.split(c).length;
   return [",", "	", ";"].sort((a, b) => count(b) - count(a))[0];
 }
+var NOT_A_NUMBER = /^([-+]?0\d[\d.]*|\+\d{7,}|[-+]?\d{16,})$/;
 function fromDelimited(text, { sep, name = "Sheet1" } = {}) {
   const rows = parseDelimited(text, sep || sniffSeparator(text));
   const sheet = { name, cells: {}, cols: {} };
   rows.forEach((row, r) => row.forEach((field, c) => {
     if (field === "") return;
-    const cell = field.startsWith("=") ? { v: field } : parseInput(field);
+    const cell = field.startsWith("=") ? { v: field } : NOT_A_NUMBER.test(field.trim()) ? { v: field, z: "@" } : parseInput(field);
     if (cell.v === null || cell.v === void 0) return;
     sheet.cells[addr(c, r)] = cell;
   }));
@@ -3192,7 +3194,8 @@ function toDelimited(sheet, sep = ",") {
   for (let r = 0; r < rows; r++) {
     const line = [];
     for (let c = 0; c < cols; c++) {
-      const t = display(sheet.cells[addr(c, r)]);
+      const cell = sheet.cells[addr(c, r)];
+      const t = cell && !cell.e && !cell.z && typeof cell.v === "number" ? editText({ v: cell.v }) : display(cell);
       line.push(/[",\r\n]/.test(t) || t.includes(sep) || /^\s|\s$/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t);
     }
     out.push(line.join(sep).replace(new RegExp(`${sep === "	" ? "\\t" : sep}+$`), ""));

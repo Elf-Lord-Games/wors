@@ -105,6 +105,14 @@ test('Sheets: CSV keeps what you see', () => {
   assert.equal(toDelimited(s), 'name,qty\r\n"Smith, J",3\r\n=1+1,4\r\n');
 });
 
+test('Sheets: opening and saving a CSV keeps codes, long numbers and dates', () => {
+  const csv = 'zip,phone,card,pi,amount,not a date,when\r\n02134,+15550100,1234567890123456,3.14159265358979,1234567.891234,2026-02-31,2026-12-13 14:30:45\r\n';
+  const s = fromDelimited(csv).sheets[0];
+  assert.equal(toDelimited(s), csv);
+  assert.equal(typeof s.cells.E2.v, 'number');
+  assert.equal(typeof s.cells.G2.v, 'number');
+});
+
 test('Sheets: inserting rows and renaming sheets rewrite formulas', () => {
   const book = bookOf({ Data: { B2: '1', B3: '2', B4: '=SUM(B2:B3)' }, Sheet2: { A1: '=Data!B4' } });
   insertOrDelete(book, 0, 'row', 0, 1);
