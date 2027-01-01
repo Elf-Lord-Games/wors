@@ -2028,6 +2028,7 @@ var selected = ymd(/* @__PURE__ */ new Date());
 var view = "month";
 var editing = null;
 var lastSaved = "";
+var unread = "";
 sdk_default.onTrace((r) => {
   if (r.path && r.path.startsWith("/fs")) $("status").textContent = `${r.method} ${r.path} -> ${r.status} ${r.statusText}`;
 });
@@ -2038,15 +2039,15 @@ var loads = 0;
 async function load() {
   const mine = ++loads;
   let found = [];
+  let problem = "";
   const bdays = [];
   try {
     const text = await fs.read(file);
+    if (text.trim() && !/^BEGIN:V/im.test(text)) throw Object.assign(new Error("it isn't an iCalendar file"), { status: 415 });
     lastSaved = text;
     found = parseICS(text);
   } catch (e) {
-    if (e.status !== 404) {
-      $("status").textContent = `${e.status || ""} ${e.message}`;
-    }
+    if (e.status !== 404) problem = `${e.status || ""} ${e.message}`.trim();
   }
   try {
     for (const entry of await fs.list(CONTACTS)) {
@@ -2061,12 +2062,21 @@ async function load() {
   } catch {
   }
   if (mine !== loads) return;
-  events = found;
-  rest = found.rest || [];
+  unread = problem;
+  if (!unread) {
+    events = found;
+    rest = found.rest || [];
+  }
   birthdays = bdays;
   render();
 }
 async function save() {
+  if (unread) {
+    alert(`${unread}
+
+${file} couldn't be read, so nothing was saved over it.`);
+    return;
+  }
   const text = toICS(events, rest);
   try {
     await fs.write(file, text, { parents: true });
@@ -2179,6 +2189,15 @@ function renderAgenda() {
 }
 function renderSide() {
   const side = $("side");
+  if (unread) {
+    side.replaceChildren(
+      h("h2", {}, "Can't read this calendar"),
+      h("p", {}, `${file}: ${unread}`),
+      h("p", { class: "muted" }, "Nothing in it has been changed."),
+      h("div", { class: "buttons" }, h("button", { type: "button", class: "primary", onclick: load }, "Try again"))
+    );
+    return;
+  }
   if (editing) return renderForm(side);
   const day = parseLocal(selected);
   const occ = occurrences(all(), day, addDays(day, 1));
@@ -2189,6 +2208,7 @@ function renderSide() {
   );
 }
 function startNew() {
+  if (unread) return;
   const now = /* @__PURE__ */ new Date();
   const hour = Math.min(22, now.getHours() + 1);
   editing = { uid: newUid(), title: "", start: `${selected}T${String(hour).padStart(2, "0")}:00`, end: `${selected}T${String(hour + 1).padStart(2, "0")}:00`, allDay: false, location: "", notes: "", repeat: "", extra: [], isNew: true };

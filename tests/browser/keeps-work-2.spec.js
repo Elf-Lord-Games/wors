@@ -53,3 +53,34 @@ test('a .vcf of several people in ~/Contacts shows them all, and changing one le
   expect(left).toBe(text.slice(vcards('Ann').length));
   expect(await get(page, '/home/user/.Trash/ann-smith.vcf')).toBe(vcards('Ann'));
 });
+
+test('Calendar never saves over a calendar it could not read', async ({ page }) => {
+  // The disk has a bad moment: reads of this file answer 500 while the switch is on.
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = (url, init) => (localStorage.getItem('bad-read') && /Calendar\/calendar\.ics/.test(String(url?.url || url)) && (init?.method || 'GET') === 'GET'
+      ? Promise.resolve(new Response('{"error":"the disk said no"}', { status: 500, statusText: 'Internal Server Error' })) : real(url, init));
+  });
+  await desktop(page);
+  const file = '/home/user/Calendar/calendar.ics';
+  const d = new Date();
+  const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const ics = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:${day}T090000\r\nSUMMARY:Dentist\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+  await put(page, file, ics);
+  await page.evaluate(() => localStorage.setItem('bad-read', '1'));
+  await spawn(page, 'calendar');
+  const cal = page.frameLocator('.wors-window[data-app="calendar"] iframe');
+  await expect(cal.locator('.day.today')).toBeVisible({ timeout: 30000 });
+  await cal.locator('#new').click();
+  const title = cal.locator('input[name="title"]');
+  if (await title.isVisible()) { // the old Calendar offered a form, and its Add emptied the file
+    await title.fill('Lunch');
+    await cal.getByRole('button', { name: 'Add', exact: true }).click();
+    await page.waitForTimeout(1000);
+  }
+  await page.evaluate(() => localStorage.removeItem('bad-read'));
+  expect(await get(page, file)).toBe(ics);
+  await expect(cal.locator('#side')).toContainText('500');
+  await cal.getByRole('button', { name: 'Try again' }).click();
+  await expect(cal.locator('#side .ev .title')).toHaveText('Dentist');
+});
