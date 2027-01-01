@@ -1075,7 +1075,9 @@ async function trash(p) {
 }
 async function restoreFromTrash(name) {
   const info = await trashInfo();
-  const to = info[name] && info[name].from || `/home/user/${name}`;
+  const from = info[name] && info[name].from || `/home/user/${name}`;
+  let to = from;
+  for (let i = 2; await fs.exists(to); i++) to = from.replace(/([^/])(\.[^./]*)?$/, `$1 (${i})$2`);
   const parent = to.slice(0, to.lastIndexOf("/")) || "/";
   if (!await fs.exists(parent)) await fs.mkdir(parent, { parents: true });
   await fs.move(`${TRASH}/${name}`, to);
@@ -1847,6 +1849,7 @@ var ICONS = {
 };
 var iconFor = (e) => e.type === "dir" ? ICONS.dir : ICONS[(e.name.split(".").pop() || "").toLowerCase()] || "\u{1F4C4}";
 var inTrash = () => cwd === TRASH;
+var underTrash = () => inTrash() || cwd.startsWith(TRASH + "/");
 var full = (name) => norm(name, cwd);
 var fail2 = (e) => sdk_default.toast(`${e.status || ""} ${e.message}`.trim(), { title: "Files", error: true });
 function renderPlaces() {
@@ -1992,22 +1995,33 @@ async function openEntry(e) {
 async function del() {
   if (!selected) return;
   const p = full(selected.name);
-  if (inTrash()) {
-    if (!await sdk_default.confirm(`Permanently delete ${selected.name}? This sends a DELETE and cannot be undone.`, { ok: "Delete", danger: true })) return;
+  if (underTrash()) {
+    const { name } = selected, top = inTrash();
+    if (!await sdk_default.confirm(`Permanently delete ${name}? This sends a DELETE and cannot be undone.`, { ok: "Delete", danger: true })) return;
     await fs.rm(p, { recursive: true }).catch(fail2);
-    const info = await fs.readJson(`${TRASH}/.trashinfo.json`).catch(() => ({}));
-    delete info[selected.name];
-    await fs.write(`${TRASH}/.trashinfo.json`, JSON.stringify(info, null, 2)).catch(() => {
-    });
+    if (top) {
+      const info = await fs.readJson(`${TRASH}/.trashinfo.json`).catch(() => ({}));
+      delete info[name];
+      await fs.write(`${TRASH}/.trashinfo.json`, JSON.stringify(info, null, 2)).catch(() => {
+      });
+    }
   } else {
     try {
       const name = selected.name;
       const inTrashAs = await sdk_default.trash(p);
       $("status").textContent = `Moved ${name} to the Trash (a MOVE request, not a DELETE).`;
-      sdk_default.toast(`Moved "${name}" to the Trash.`, { actions: [{ label: "Undo", action: () => sdk_default.restoreFromTrash(inTrashAs) }] });
+      sdk_default.toast(`Moved "${name}" to the Trash.`, { actions: [{ label: "Undo", action: () => restore(inTrashAs) }] });
     } catch (e) {
       fail2(e);
     }
+  }
+  nav(cwd, false);
+}
+async function restore(name) {
+  try {
+    sdk_default.toast(`Restored to ${await sdk_default.restoreFromTrash(name)}`, { title: "Files" });
+  } catch (e) {
+    fail2(e);
   }
   nav(cwd, false);
 }
@@ -2145,11 +2159,7 @@ function itemMenu(x, y, e) {
   const p = full(e.name);
   if (inTrash()) {
     return menu(x, y, [
-      { label: "Restore", icon: "\u21A9\uFE0F", action: async () => {
-        const to = await sdk_default.restoreFromTrash(e.name);
-        $("status").textContent = `Restored to ${to}`;
-        nav(cwd, false);
-      } },
+      { label: "Restore", icon: "\u21A9\uFE0F", action: () => restore(e.name) },
       { label: "Delete permanently", icon: "\u{1F525}", action: del },
       "-",
       { label: "Properties", icon: "\u2139\uFE0F", action: () => sdk_default.properties(p) }
@@ -2170,7 +2180,7 @@ function itemMenu(x, y, e) {
   items.push({ label: "Copy", icon: "\u{1F4CB}", hint: "Ctrl+C", action: () => clip(p, false) });
   items.push({ label: "Duplicate", icon: "\u{1F5D0}", action: () => duplicate(p) });
   items.push({ label: "Rename", icon: "\u270F\uFE0F", action: rename });
-  items.push({ label: "Move to Trash", icon: "\u{1F5D1}\uFE0F", action: del });
+  items.push(underTrash() ? { label: "Delete permanently", icon: "\u{1F525}", action: del } : { label: "Move to Trash", icon: "\u{1F5D1}\uFE0F", action: del });
   items.push("-");
   items.push({ label: "Properties", icon: "\u2139\uFE0F", action: () => sdk_default.properties(p) });
   menu(x, y, items);
@@ -2207,12 +2217,8 @@ $("delete").onclick = del;
 $("rename").onclick = rename;
 $("download").onclick = () => downloadSel();
 $("empty").onclick = emptyTrash2;
-$("restore").onclick = async () => {
-  if (selected) {
-    const to = await sdk_default.restoreFromTrash(selected.name).catch(fail2);
-    if (to) $("status").textContent = `Restored to ${to}`;
-    nav(cwd, false);
-  }
+$("restore").onclick = () => {
+  if (selected) restore(selected.name);
 };
 $("newfolder").onclick = async () => {
   const name = await sdk_default.ask("Folder name:", "New folder");
@@ -2235,7 +2241,9 @@ $("newfile").onclick = async () => {
 async function uploadFiles(files2) {
   for (const f of files2) {
     try {
-      await fs.write(full(f.name), f);
+      const p = full(f.name);
+      if ((await fs.stat(p))?.type === "file" && !await sdk_default.confirm(`${f.name} already exists here. Replace it with the one you are uploading?`, { ok: "Replace", cancel: "Skip", danger: true })) continue;
+      await fs.write(p, f);
     } catch (e) {
       fail2({ message: `${f.name}: ${e.status || ""} ${e.message}` });
     }
