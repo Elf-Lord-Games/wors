@@ -1096,14 +1096,15 @@ async function restoreFromTrash(name) {
 async function emptyTrash() {
   for (const e of await fs.list(TRASH).catch(() => [])) await fs.rm(`${TRASH}/${e.name}`, { recursive: true });
 }
-async function walk(dir, { maxDepth = 12, includeDirs = false, skipHidden = false } = {}) {
+async function walk(dir, { maxDepth = Infinity, includeDirs = false, skipHidden = false } = {}) {
   const out = [];
   async function go(d, depth) {
     let list;
     try {
       list = await fs.list(d);
-    } catch {
-      return;
+    } catch (e) {
+      if (e.status === 404 || e.status === 403) return;
+      throw e;
     }
     for (const e of list) {
       if (skipHidden && e.name.startsWith(".")) continue;
@@ -1195,12 +1196,12 @@ async function unzip(blob) {
     }
   }
   if (eocd < 0) throw new Error("not a zip file");
-  const count = dv.getUint16(eocd + 10, true);
   let off = dv.getUint32(eocd + 16, true);
   const out = [];
   const td2 = new TextDecoder();
-  for (let n = 0; n < count; n++) {
-    if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
+  if (off === 4294967295) throw new Error("zip files over 4 GB are not supported");
+  if (dv.getUint16(eocd + 10, true) && dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
+  while (off < eocd && dv.getUint32(off, true) === 33639248) {
     const method = dv.getUint16(off + 10, true);
     const csize = dv.getUint32(off + 20, true);
     const nameLen = dv.getUint16(off + 28, true);
@@ -1280,10 +1281,28 @@ async function zip(files2) {
     offset += 30 + name.length + comp.length;
   }
   const cdSize = central.reduce((a, b) => a + b.length, 0);
+  if (offset + cdSize >= 4294967295) throw Object.assign(new Error("a zip file made here can hold up to 4 GB"), { status: 413, statusText: "Content Too Large" });
+  const count = Math.min(files2.length, 65535);
+  if (count === 65535) {
+    const z = new DataView(new ArrayBuffer(76));
+    const u64 = (at, n) => z.setBigUint64(at, BigInt(n), true);
+    z.setUint32(0, 101075792, true);
+    u64(4, 44);
+    z.setUint16(12, 45, true);
+    z.setUint16(14, 45, true);
+    u64(24, files2.length);
+    u64(32, files2.length);
+    u64(40, cdSize);
+    u64(48, offset);
+    z.setUint32(56, 117853008, true);
+    u64(64, offset + cdSize);
+    z.setUint32(72, 1, true);
+    central.push(new Uint8Array(z.buffer));
+  }
   const end = new DataView(new ArrayBuffer(22));
   end.setUint32(0, 101010256, true);
-  end.setUint16(8, files2.length, true);
-  end.setUint16(10, files2.length, true);
+  end.setUint16(8, count, true);
+  end.setUint16(10, count, true);
   end.setUint32(12, cdSize, true);
   end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
