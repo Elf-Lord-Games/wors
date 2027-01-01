@@ -258,3 +258,47 @@ test('Tab completes a name so that it stays one word', async ({ page }) => {
   await expect.poll(() => read(page, `${W}/My%20File.txt`)).toBe('HTTP 404');
   expect(await read(page, `${W}/File.txt`)).toBe('File.txt');
 });
+
+test('redirects: bytes stay as they are, the last > gets the output, and 2> gets the errors', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  const bytes = (path) => page.evaluate(async (p) => [...new Uint8Array(await (await fetch(p)).arrayBuffer())], path);
+  await page.evaluate(() => fetch('fs/home/user/w/raw.png', { method: 'PUT', headers: { 'X-WOrS-Parents': '1' }, body: new Uint8Array([137, 80, 255, 0, 254]) }));
+  await put(page, `${W}/2`, 'a file called 2');
+  const run = async (line, n) => { await input.fill(`${line}; echo DONE${n}`); await input.press('Enter'); await expect(term.locator('.term-line').filter({ hasText: new RegExp(`^DONE${n}$`) })).toHaveCount(1); };
+
+  await run('cd w; cat raw.png > copy.png; cat raw.png raw.png > both.png; cat raw.png >> copy.png', 1);
+  const raw = [137, 80, 255, 0, 254];
+  expect(await bytes(`${W}/copy.png`)).toEqual([...raw, ...raw]);
+  expect(await bytes(`${W}/both.png`)).toEqual([...raw, ...raw]);
+
+  await run('echo hi > b > c; echo more >> c', 2);
+  expect(await read(page, `${W}/b`)).toBe('');
+  expect(await read(page, `${W}/c`)).toBe('hi\nmore\n');
+
+  // `2` is not a file to delete here.
+  await run('rm nope 2>/dev/null; rm nope 2> err.txt; rm nope2 2>> err.txt; echo quiet > /dev/null', 3);
+  expect(await read(page, `${W}/2`)).toBe('a file called 2');
+  expect((await read(page, `${W}/err.txt`)).split('\n')).toEqual([
+    "rm: 404 Not Found: ENOENT: no such file or directory, '/home/user/w/nope'",
+    "rm: 404 Not Found: ENOENT: no such file or directory, '/home/user/w/nope2'", '']);
+  await expect(out).not.toContainText('ENOENT');
+  await run('echo x 2>&1', 4);
+  await expect(out).toContainText('wsh: 2>&1 is not supported');
+  expect(await read(page, `${W}/%261`)).toBe('HTTP 404');
+});
+
+test('rm deletes what it can, says what it could not, and takes -- before a name with a dash', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  for (const n of ['a', 'b', '-draft', 'full/inside']) await put(page, `${W}/${n}`, n);
+  await input.fill('cd w; rm a nope full b || echo FAILED; rm -- -draft; rm -f full'); await input.press('Enter');
+  await expect(out).toContainText("rm: 404 Not Found: ENOENT: no such file or directory, '/home/user/w/nope'\nrm: 409 Conflict: ENOTEMPTY");
+  await expect(term.locator('.term-line').filter({ hasText: /^FAILED$/ })).toHaveCount(1);
+  // rm -f hid this one, and the folder stayed.
+  await expect(term.locator('.term-line').filter({ hasText: /^rm: 409 Conflict: ENOTEMPTY/ })).toHaveCount(1);
+  for (const n of ['a', 'b', '-draft']) expect(await read(page, `${W}/${n}`)).toBe('HTTP 404');
+  expect(await read(page, `${W}/full/inside`)).toBe('full/inside');
+});

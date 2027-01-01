@@ -223,7 +223,14 @@ function tokenize(s) {
     if (c === '&' && s[i + 1] === '&') { push(); toks.push({ op: '&&' }); i++; continue; }
     if (c === '|' && s[i + 1] === '|') { push(); toks.push({ op: '||' }); i++; continue; }
     if (c === '|') { push(); toks.push({ op: '|' }); continue; }
-    if (c === '>') { push(); if (s[i + 1] === '>') { toks.push({ op: '>>' }); i++; } else toks.push({ op: '>' }); continue; }
+    if (c === '>') {
+      const fd = !has && /^[12]$/.test(cur) ? cur : ''; // 2> is the errors, 1> the same as >
+      if (fd) cur = '';
+      push();
+      if (s[i + 1] === '>') i++;
+      toks.push({ op: (fd === '2' ? '2' : '') + (s[i - 1] === '>' ? '>>' : '>') });
+      continue;
+    }
     cur += c;
   }
   push();
@@ -256,13 +263,29 @@ async function execLine(line) {
 /** One pipeline, with its redirect. Resolves false if it failed: an error, or a program's non-zero exit status. */
 async function execPipeline(toks) {
   globalThis.lastExitCode = 0;
-  let redirect = null;
-  const ri = toks.findIndex((t) => t.op === '>' || t.op === '>>');
-  if (ri >= 0) {
-    if (typeof toks[ri + 1] !== 'string') { print('wsh: syntax error near redirect', 'term-err'); return false; }
-    redirect = { append: toks[ri].op === '>>', path: norm(toks[ri + 1], cwd) };
-    toks.splice(ri, 2);
+  const redirects = [];
+  for (let i; (i = toks.findIndex((t) => /^2?>>?$/.test(t.op))) >= 0;) {
+    const [{ op }, target] = toks.splice(i, 2);
+    if (typeof target !== 'string') { print('wsh: syntax error near redirect', 'term-err'); return false; }
+    if (/^&\d$/.test(target)) { print(`wsh: ${op}${target} is not supported. Errors go to a file with 2> file.`, 'term-err'); return false; }
+    redirects.push({ err: op[0] === '2', append: op.endsWith('>>'), path: norm(target, cwd) });
   }
+  // As in sh: each file named is made, and the last one gets the text.
+  const redirect = redirects.findLast((r) => !r.err), errorsTo = redirects.findLast((r) => r.err);
+  let errors = '';
+  const fail = (text) => { if (errorsTo) errors += text + '\n'; else print(text, 'term-err'); };
+  const save = async (wanted) => {
+    for (const r of redirects) {
+      if (r.err !== wanted || r.path === '/dev/null') continue;
+      let body = r === redirect ? data : r === errorsTo ? errors : '';
+      if (typeof body === 'string' && body && !body.endsWith('\n')) body += '\n';
+      try {
+        const old = r.append && (await fs.exists(r.path)) ? await fs.readBlob(r.path) : null;
+        await fs.write(r.path, old ? new Blob([old, body], { type: old.type }) : body);
+      } catch (e) { print(`wsh: ${r.path}: ${e.status || ''} ${e.message}`, 'term-err'); return false; }
+    }
+    return true;
+  };
   const stages = [[]];
   for (const t of toks) { if (t.op === '|') stages.push([]); else stages[stages.length - 1].push(t); }
   let data = null;
@@ -271,21 +294,17 @@ async function execPipeline(toks) {
     if (!cmd) { print('wsh: syntax error near |', 'term-err'); return false; }
     const fn = COMMANDS[cmd] || ((args, stdin, ctx) => execProgram(cmd, args, stdin, ctx));
     try {
-      const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect });
-      data = out === undefined || out === null ? '' : String(out);
+      const out = await fn(args, data, { piped: i < stages.length - 1 || !!redirect, toFile: i === stages.length - 1 && !!redirect, ...(errorsTo ? { stderr: (text) => { errors += text; } } : {}) });
+      data = out === undefined || out === null ? '' : out instanceof Blob ? out : String(out);
     } catch (e) {
       const code = e && e.status ? `${e.status} ${e.statusText}: ` : '';
-      print(`${cmd}: ${code}${e && e.message ? e.message : e}`, 'term-err');
+      fail(`${cmd}: ${code}${e && e.message ? e.message : e}`);
+      await save(true);
       return false;
     }
   }
-  if (redirect) {
-    let body = data;
-    if (redirect.append) { try { body = (await fs.read(redirect.path)) + data; } catch { /* new file */ } }
-    if (body && !body.endsWith('\n')) body += '\n';
-    try { await fs.write(redirect.path, body); } catch (e) { print(`wsh: ${redirect.path}: ${e.status || ''} ${e.message}`, 'term-err'); return false; }
-    return !globalThis.lastExitCode;
-  }
+  if (!(await save(true))) return false;
+  if (redirect) return (await save(false)) && !globalThis.lastExitCode;
   if (data) {
     const t = data.endsWith('\n') ? data.slice(0, -1) : data;
     for (const l of t.split('\n')) print(l);
@@ -331,7 +350,7 @@ async function job(command, path, spec, ctx, run) {
     }
   };
   const io = { signal: controller.signal, pid: process.pid,
-    stdout: text => { if (ctx.piped) output += text; else if (text) stream(text); }, stderr: text => { if (text) stream(text, true); } };
+    stdout: text => { if (ctx.piped) output += text; else if (text) stream(text); }, stderr: text => { if (ctx.stderr) ctx.stderr(text); else if (text) stream(text, true); } };
   try {
     const { exitCode, note } = await run(io);
     globalThis.lastExitCode = exitCode;
@@ -370,7 +389,8 @@ function execWASM(command, path, args, stdin, ctx) {
 
 const flags = (args) => {
   const f = new Set(); const rest = [];
-  for (const a of args) {
+  for (const [i, a] of args.entries()) {
+    if (a === '--') { rest.push(...args.slice(i + 1)); break; }
     if (/^-[a-zA-Z]+$/.test(a)) for (const c of a.slice(1)) f.add(c);
     else rest.push(a);
   }
@@ -465,7 +485,7 @@ Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b re
            gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
            code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
 
-Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
+Pipes (|) and redirects (>, >>, 2>) work. The kernel's source is /boot/kernel.js.`;
 
 /** The nearest folder at or above the current one with a package.json, as npm finds it. */
 async function projectDir() {
@@ -555,7 +575,13 @@ const COMMANDS = {
   },
   pwd: () => cwd,
   echo: (args) => args.join(' '),
-  cat: async (args, stdin) => readInputs(args, stdin),
+  async cat(args, stdin, ctx) {
+    if (!args.length || !ctx.toFile) return readInputs(args, stdin);
+    // Bytes, not text: cat photo.png > copy.png has to be a copy.
+    const parts = [];
+    for (const a of args) parts.push(await fs.readBlob(P(a)));
+    return new Blob(parts, { type: parts[0].type });
+  },
 
   async head(args, stdin) {
     let n = 10; const files = [];
@@ -606,10 +632,15 @@ const COMMANDS = {
   async rm(args) {
     const [f, paths] = flags(args);
     if (!paths.length) throw new Error('missing operand');
+    const failed = [];
     for (const p of paths) {
-      if (/(^|\/)\.\.?\/*$/.test(p)) throw Object.assign(new Error(`refusing to delete '${p}'`), { status: 403, statusText: 'Forbidden' });
-      try { await fs.rm(P(p), { recursive: f.has('r') || f.has('R') }); } catch (e) { if (!f.has('f') || e.status !== 404) throw e; }
+      try {
+        if (/(^|\/)\.\.?\/*$/.test(p)) throw Object.assign(new Error(`refusing to delete '${p}'`), { status: 403, statusText: 'Forbidden' });
+        await fs.rm(P(p), { recursive: f.has('r') || f.has('R') });
+      } catch (e) { if (!f.has('f') || e.status !== 404) failed.push(e); }
     }
+    if (failed.length === 1) throw failed[0];
+    if (failed.length) throw new Error(failed.map((e) => `${e.status} ${e.statusText}: ${e.message}`).join('\nrm: '));
   },
   rmdir: async (args) => { for (const d of args) await fs.rm(P(d)); },
   mv: (args) => transfer('mv', 'move', args),
@@ -858,7 +889,7 @@ const COMMANDS = {
     return info.map((l, i) => `${pad(logo[i] || '', 13)}${l}`).join('\n');
   },
 
-  async sudo(args) {
+  async sudo(args, stdin, ctx) {
     if (!args.length) throw new Error('usage: sudo <command>');
     print('[sudo] password for user: (skipped: you already signed in with OAuth)', 'term-dim');
     W.sudo(true);
@@ -866,7 +897,7 @@ const COMMANDS = {
       const [cmd, ...rest] = args;
       const fn = COMMANDS[cmd];
       if (!fn) throw Object.assign(new Error(`${cmd}: command not found`), { status: 404, statusText: 'Not Found' });
-      return await fn(rest, null, { piped: false });
+      return await fn(rest, stdin, ctx);
     } finally { W.sudo(false); }
   },
   http([mode]) {
