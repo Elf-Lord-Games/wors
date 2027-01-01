@@ -2010,7 +2010,7 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
   });
 }
 function documentWindow(app) {
-  const state = { path: "", dirty: false };
+  const state = { path: "", dirty: false, edits: 0 };
   const status = (text) => {
     const s = $("status");
     if (s) s.textContent = text;
@@ -2051,14 +2051,19 @@ function documentWindow(app) {
       state.path = p || "";
       title();
     },
+    /** How many edits there have been: take it before a save, and give it to markClean after, so an edit made meanwhile stays unsaved. */
+    get edits() {
+      return state.edits;
+    },
     markDirty() {
+      state.edits++;
       if (!state.dirty) {
         state.dirty = true;
         title();
       }
     },
-    markClean() {
-      state.dirty = false;
+    markClean(edits = state.edits) {
+      state.dirty = edits !== state.edits;
       title();
     },
     status,
@@ -4074,6 +4079,7 @@ async function writeTo(p) {
   if (editing) commit(editing.via === "bar" ? formula.value : editor.value);
   const ext = extOf2(p);
   doc.status(`Saving ${p}\u2026`);
+  const edits = doc.edits;
   if (ext === "csv" || ext === "tsv") {
     await fs.write(p, toDelimited(S(), ext === "tsv" ? "	" : ","));
   } else {
@@ -4082,7 +4088,7 @@ async function writeTo(p) {
     await writeBase64(p, b64, MIME[ext]);
   }
   doc.setPath(p);
-  doc.markClean();
+  doc.markClean(edits);
   doc.status(`Saved ${p}${(ext === "csv" || ext === "tsv") && book.sheets.length > 1 ? ` (only "${S().name}": .${ext} holds one sheet)` : ""}.`);
 }
 async function save() {

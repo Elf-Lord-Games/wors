@@ -2010,7 +2010,7 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
   });
 }
 function documentWindow(app) {
-  const state = { path: "", dirty: false };
+  const state = { path: "", dirty: false, edits: 0 };
   const status = (text) => {
     const s = $("status");
     if (s) s.textContent = text;
@@ -2051,14 +2051,19 @@ function documentWindow(app) {
       state.path = p || "";
       title();
     },
+    /** How many edits there have been: take it before a save, and give it to markClean after, so an edit made meanwhile stays unsaved. */
+    get edits() {
+      return state.edits;
+    },
     markDirty() {
+      state.edits++;
       if (!state.dirty) {
         state.dirty = true;
         title();
       }
     },
-    markClean() {
-      state.dirty = false;
+    markClean(edits = state.edits) {
+      state.dirty = edits !== state.edits;
       title();
     },
     status,
@@ -3507,8 +3512,9 @@ async function save() {
   finishEditing();
   if (!doc.path) return saveAs();
   try {
+    const edits = doc.edits;
     await fs.write(doc.path, JSON.stringify(deck));
-    doc.markClean();
+    doc.markClean(edits);
     doc.status(`Saved ${doc.path}.`);
   } catch (e) {
     fail2(doc, e, "Save failed");

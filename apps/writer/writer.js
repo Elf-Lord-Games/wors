@@ -217,11 +217,12 @@ async function render(ext, name) {
 async function writeTo(p) {
   const ext = extOf(p);
   doc.status(`Saving ${p}…`);
+  const edits = doc.edits;
   const out = await render(ext, p);
   if (out.b64 !== undefined) await writeBase64(p, out.b64, MIME[ext]);
   else await fs.write(p, out.text);
   doc.setPath(p);
-  doc.markClean();
+  doc.markClean(edits);
   doc.status(`Saved ${p}${ext === 'docx' ? ' (Word document)' : ''}.`);
 }
 

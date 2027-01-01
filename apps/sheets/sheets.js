@@ -582,6 +582,7 @@ async function writeTo(p) {
   if (editing) commit(editing.via === 'bar' ? formula.value : editor.value);
   const ext = extOf(p);
   doc.status(`Saving ${p}…`);
+  const edits = doc.edits;
   if (ext === 'csv' || ext === 'tsv') {
     await fs.write(p, toDelimited(S(), ext === 'tsv' ? '\t' : ','));
   } else {
@@ -590,7 +591,7 @@ async function writeTo(p) {
     await writeBase64(p, b64, MIME[ext]);
   }
   doc.setPath(p);
-  doc.markClean();
+  doc.markClean(edits);
   doc.status(`Saved ${p}${(ext === 'csv' || ext === 'tsv') && book.sheets.length > 1 ? ` (only "${S().name}": .${ext} holds one sheet)` : ''}.`);
 }
 async function save() {

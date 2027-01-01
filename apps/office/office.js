@@ -173,10 +173,10 @@ export function fileDialog({ mode = 'open', title, dir = '/home/user/Documents',
 /**
  * The parts of a document window every office app has. `app` is
  * { name, icon?, onSave(), onOpen(), onPrint(), onNew() }.
- * Returns { path, dirty, setPath, markDirty, markClean, status }.
+ * Returns { path, dirty, edits, setPath, markDirty, markClean, status }.
  */
 export function documentWindow(app) {
-  const state = { path: '', dirty: false };
+  const state = { path: '', dirty: false, edits: 0 };
   const status = (text) => { const s = $('status'); if (s) s.textContent = text; };
   const title = () => {
     const n = state.path ? baseName(state.path) : 'Untitled';
@@ -197,8 +197,10 @@ export function documentWindow(app) {
     get path() { return state.path; },
     get dirty() { return state.dirty; },
     setPath(p) { state.path = p || ''; title(); },
-    markDirty() { if (!state.dirty) { state.dirty = true; title(); } },
-    markClean() { state.dirty = false; title(); },
+    /** How many edits there have been: take it before a save, and give it to markClean after, so an edit made meanwhile stays unsaved. */
+    get edits() { return state.edits; },
+    markDirty() { state.edits++; if (!state.dirty) { state.dirty = true; title(); } },
+    markClean(edits = state.edits) { state.dirty = edits !== state.edits; title(); },
     status,
     title,
   };

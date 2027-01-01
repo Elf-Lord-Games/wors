@@ -350,8 +350,9 @@ async function save() {
   finishEditing();
   if (!doc.path) return saveAs();
   try {
+    const edits = doc.edits;
     await fs.write(doc.path, JSON.stringify(deck));
-    doc.markClean();
+    doc.markClean(edits);
     doc.status(`Saved ${doc.path}.`);
   } catch (e) { fail(doc, e, 'Save failed'); }
 }

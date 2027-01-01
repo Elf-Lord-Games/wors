@@ -2027,7 +2027,7 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
   });
 }
 function documentWindow(app) {
-  const state = { path: "", dirty: false };
+  const state = { path: "", dirty: false, edits: 0 };
   const status = (text) => {
     const s = $("status");
     if (s) s.textContent = text;
@@ -2068,14 +2068,19 @@ function documentWindow(app) {
       state.path = p || "";
       title();
     },
+    /** How many edits there have been: take it before a save, and give it to markClean after, so an edit made meanwhile stays unsaved. */
+    get edits() {
+      return state.edits;
+    },
     markDirty() {
+      state.edits++;
       if (!state.dirty) {
         state.dirty = true;
         title();
       }
     },
-    markClean() {
-      state.dirty = false;
+    markClean(edits = state.edits) {
+      state.dirty = edits !== state.edits;
       title();
     },
     status,
@@ -3273,11 +3278,12 @@ ${html}
 async function writeTo(p) {
   const ext = extOf2(p);
   doc.status(`Saving ${p}\u2026`);
+  const edits = doc.edits;
   const out = await render(ext, p);
   if (out.b64 !== void 0) await writeBase64(p, out.b64, MIME[ext]);
   else await fs.write(p, out.text);
   doc.setPath(p);
-  doc.markClean();
+  doc.markClean(edits);
   doc.status(`Saved ${p}${ext === "docx" ? " (Word document)" : ""}.`);
 }
 async function save() {

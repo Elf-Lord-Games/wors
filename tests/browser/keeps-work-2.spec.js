@@ -84,3 +84,41 @@ test('Calendar never saves over a calendar it could not read', async ({ page }) 
   await cal.getByRole('button', { name: 'Try again' }).click();
   await expect(cal.locator('#side .ev .title')).toHaveText('Dentist');
 });
+
+// The app's PUTs wait while the switch is on, so there is time to type during a save.
+const slowSaves = (page) => page.addInitScript(() => {
+  const real = window.fetch;
+  window.fetch = async (url, init) => {
+    if (init?.method === 'PUT' && /Documents/.test(String(url))) while (localStorage.getItem('slow-save')) await new Promise((r) => setTimeout(r, 50));
+    return real(url, init);
+  };
+});
+for (const [app, name, target] of [['notepad', 'Notepad', '#text'], ['writer', 'Writer', '#page'], ['sheets', 'Sheets', 'td[data-r="4"][data-c="0"]']]) {
+  test(`${name} still says unsaved after typing during a save`, async ({ page }) => {
+    await slowSaves(page);
+    await desktop(page);
+    const ext = app === 'sheets' ? 'csv' : 'txt', file = `/home/user/Documents/slow.${ext}`;
+    await put(page, file, 'start');
+    await spawn(page, app, { path: file });
+    const title = page.locator(`.wors-window[data-app="${app}"] .wors-title-text`).last();
+    const frame = page.frameLocator(`.wors-window[data-app="${app}"] iframe`).last();
+    await expect(title).toHaveText(`${name}: slow.${ext}`, { timeout: 30000 });
+    await frame.locator(target).click();
+    const type = async (text) => { await page.keyboard.type(text); if (app === 'sheets') await page.keyboard.press('Enter'); };
+    await type('before');
+    await expect(title).toContainText('•');
+    await page.evaluate(() => localStorage.setItem('slow-save', '1'));
+    await page.keyboard.press('Control+s');
+    await page.waitForTimeout(700);
+    await type('after');
+    await page.waitForTimeout(300);
+    await page.evaluate(() => localStorage.removeItem('slow-save'));
+    await expect.poll(() => get(page, file)).toContain('before');
+    await page.waitForTimeout(700);
+    expect(await get(page, file)).not.toContain('after');
+    await expect(title).toHaveText(`${name}: slow.${ext} •`);
+    await page.keyboard.press('Control+s');
+    await expect(title).toHaveText(`${name}: slow.${ext}`);
+    expect(await get(page, file)).toContain('after');
+  });
+}
