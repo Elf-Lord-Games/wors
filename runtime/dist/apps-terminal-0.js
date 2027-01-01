@@ -1034,7 +1034,7 @@ var themes = {
     return before;
   }
 };
-var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+var shellPath = (path) => path.replace(/([\s\\'"|<>;&])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
   const p = norm(target);
@@ -1177,7 +1177,8 @@ function fmtBytes(n) {
   return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
 }
 var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-async function unzip(blob) {
+var someOf = (names) => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+async function unzip(blob, { dirs = false } = {}) {
   const buf = new Uint8Array(await blob.arrayBuffer());
   const dv = new DataView(buf.buffer);
   let eocd = -1;
@@ -1196,23 +1197,48 @@ async function unzip(blob) {
   while (off < eocd && dv.getUint32(off, true) === 33639248) {
     const method = dv.getUint16(off + 10, true);
     const csize = dv.getUint32(off + 20, true);
+    const check = new Uint8Array([...buf.subarray(off + 16, off + 20), ...buf.subarray(off + 24, off + 28)]);
     const nameLen = dv.getUint16(off + 28, true);
     const extraLen = dv.getUint16(off + 30, true);
     const commentLen = dv.getUint16(off + 32, true);
     const local = dv.getUint32(off + 42, true);
     const name = td2.decode(buf.subarray(off + 46, off + 46 + nameLen));
     off += 46 + nameLen + extraLen + commentLen;
-    if (name.endsWith("/")) continue;
+    if (/^\/|(^|\/)\.\.(\/|$)/.test(name)) throw new Error(`this zip has a file that would land outside its folder: ${name}`);
+    if (name.endsWith("/")) {
+      if (dirs) out.push({ name, dir: true });
+      continue;
+    }
     const lNameLen = dv.getUint16(local + 26, true);
     const lExtraLen = dv.getUint16(local + 28, true);
     const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
-    let bytes;
-    if (method === 0) bytes = data;
-    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
-    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
-    out.push({ name, blob: new Blob([bytes]) });
+    if (method !== 0 && method !== 8) throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    const gz = [new Uint8Array([31, 139, 8, 0, 0, 0, 0, 0, 0, 255]), ...method ? [data] : storedBlocks(data), check];
+    try {
+      out.push({ name, blob: new Blob([await new Response(new Blob(gz).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()]) });
+    } catch {
+      throw new Error(`${name} is damaged in this zip`);
+    }
   }
   return out;
+}
+function storedBlocks(data) {
+  const out = [];
+  for (let i = 0; i === 0 || i < data.length; i += 65535) {
+    const part = data.subarray(i, i + 65535), n = part.length;
+    out.push(new Uint8Array([i + 65535 >= data.length ? 1 : 0, n & 255, n >> 8, ~n & 255, ~n >> 8 & 255]), part);
+  }
+  return out;
+}
+async function unzipTo(blob, dir, mayReplace) {
+  const all = await unzip(blob, { dirs: true });
+  let entries = all.filter((e) => !e.dir);
+  const taken = [];
+  for (const e of entries) if ((await fs.stat(`${dir}/${e.name}`))?.type === "file") taken.push(e);
+  if (taken.length && !await mayReplace(taken.map((e) => e.name))) entries = entries.filter((e) => !taken.includes(e));
+  for (const e of entries) await fs.write(`${dir}/${e.name}`, e.blob, { parents: true });
+  for (const e of all) if (e.dir && !await fs.exists(`${dir}/${e.name}`)) await fs.mkdir(`${dir}/${e.name}`, { parents: true });
+  return entries.length;
 }
 var CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -1745,7 +1771,9 @@ var WOrS = {
   applyTheme,
   fmtBytes,
   esc,
+  someOf,
   unzip,
+  unzipTo,
   zip,
   installFiles,
   installUrl,
@@ -1760,6 +1788,7 @@ var WOrS = {
   TRASH,
   walk,
   download,
+  shellPath,
   hotkeyName,
   IMAGE_EXT,
   MEDIA_EXT,
@@ -7169,11 +7198,27 @@ input.addEventListener("keydown", async (e) => {
     input.value = "";
   }
 });
+function lastWord(s) {
+  let start = 0, word = "", q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === q) q = null;
+      else word += c;
+    } else if (c === '"' || c === "'") q = c;
+    else if (c === "\\") word += s[++i] || "";
+    else if (/[\s;|>]/.test(c) || c === "&" && s[i + 1] === "&") {
+      start = i + (c === "&" ? 2 : 1);
+      i = start - 1;
+      word = "";
+    } else word += c;
+  }
+  return { start, word };
+}
 async function complete() {
   const v = input.value;
-  const words = v.split(" ");
-  const last = words[words.length - 1];
-  if (words.length === 1) {
+  const { start, word: last } = lastWord(v);
+  if (!start) {
     const hits = Object.keys(COMMANDS).filter((c) => c.startsWith(last));
     if (hits.length === 1) input.value = hits[0] + " ";
     else if (hits.length > 1) print(hits.join("  "), "term-dim");
@@ -7183,11 +7228,11 @@ async function complete() {
   const dirPart = slash >= 0 ? last.slice(0, slash + 1) : "";
   const stem = slash >= 0 ? last.slice(slash + 1) : last;
   try {
-    const list = await fs.list(norm(dirPart || ".", cwd));
+    const list = await fs.list(norm(dirPart.replace(/^~(?=\/)/, "/home/user") || ".", cwd));
     const hits = list.filter((x) => x.name.startsWith(stem));
     if (hits.length === 1) {
-      words[words.length - 1] = dirPart + hits[0].name + (hits[0].type === "dir" ? "/" : " ");
-      input.value = words.join(" ");
+      const name = dirPart + hits[0].name;
+      input.value = v.slice(0, start) + sdk_default.shellPath(name.startsWith("-") ? "./" + name : name) + (hits[0].type === "dir" ? "/" : " ");
     } else if (hits.length > 1) print(hits.map((x) => x.name + (x.type === "dir" ? "/" : "")).join("  "), "term-dim");
   } catch {
   }
@@ -7246,11 +7291,11 @@ function tokenize(s) {
       continue;
     }
     if (c === ">") {
+      const fd = !has && /^[12]$/.test(cur) ? cur : "";
+      if (fd) cur = "";
       push();
-      if (s[i + 1] === ">") {
-        toks.push({ op: ">>" });
-        i++;
-      } else toks.push({ op: ">" });
+      if (s[i + 1] === ">") i++;
+      toks.push({ op: (fd === "2" ? "2" : "") + (s[i - 1] === ">" ? ">>" : ">") });
       continue;
     }
     cur += c;
@@ -7277,16 +7322,40 @@ async function execLine(line) {
 }
 async function execPipeline(toks) {
   globalThis.lastExitCode = 0;
-  let redirect = null;
-  const ri = toks.findIndex((t) => t.op === ">" || t.op === ">>");
-  if (ri >= 0) {
-    if (typeof toks[ri + 1] !== "string") {
+  const redirects = [];
+  for (let i; (i = toks.findIndex((t) => /^2?>>?$/.test(t.op))) >= 0; ) {
+    const [{ op }, target] = toks.splice(i, 2);
+    if (typeof target !== "string") {
       print("wsh: syntax error near redirect", "term-err");
       return false;
     }
-    redirect = { append: toks[ri].op === ">>", path: norm(toks[ri + 1], cwd) };
-    toks.splice(ri, 2);
+    if (/^&\d$/.test(target)) {
+      print(`wsh: ${op}${target} is not supported. Errors go to a file with 2> file.`, "term-err");
+      return false;
+    }
+    redirects.push({ err: op[0] === "2", append: op.endsWith(">>"), path: norm(target, cwd) });
   }
+  const redirect = redirects.findLast((r) => !r.err), errorsTo = redirects.findLast((r) => r.err);
+  let errors = "";
+  const fail3 = (text) => {
+    if (errorsTo) errors += text + "\n";
+    else print(text, "term-err");
+  };
+  const save = async (wanted2) => {
+    for (const r of redirects) {
+      if (r.err !== wanted2 || r.path === "/dev/null") continue;
+      let body = r === redirect ? data : r === errorsTo ? errors : "";
+      if (typeof body === "string" && body && !body.endsWith("\n")) body += "\n";
+      try {
+        const old = r.append && await fs.exists(r.path) ? await fs.readBlob(r.path) : null;
+        await fs.write(r.path, old ? new Blob([old, body], { type: old.type }) : body);
+      } catch (e) {
+        print(`wsh: ${r.path}: ${e.status || ""} ${e.message}`, "term-err");
+        return false;
+      }
+    }
+    return true;
+  };
   const stages = [[]];
   for (const t of toks) {
     if (t.op === "|") stages.push([]);
@@ -7301,31 +7370,19 @@ async function execPipeline(toks) {
     }
     const fn = COMMANDS[cmd] || ((args3, stdin, ctx) => execProgram(cmd, args3, stdin, ctx));
     try {
-      const out = await fn(args2, data, { piped: i < stages.length - 1 || !!redirect });
-      data = out === void 0 || out === null ? "" : String(out);
+      const out = await fn(args2, data, { piped: i < stages.length - 1 || !!redirect, toFile: i === stages.length - 1 && !!redirect, ...errorsTo ? { stderr: (text) => {
+        errors += text;
+      } } : {} });
+      data = out === void 0 || out === null ? "" : out instanceof Blob ? out : String(out);
     } catch (e) {
       const code = e && e.status ? `${e.status} ${e.statusText}: ` : "";
-      print(`${cmd}: ${code}${e && e.message ? e.message : e}`, "term-err");
+      fail3(`${cmd}: ${code}${e && e.message ? e.message : e}`);
+      await save(true);
       return false;
     }
   }
-  if (redirect) {
-    let body = data;
-    if (redirect.append) {
-      try {
-        body = await fs.read(redirect.path) + data;
-      } catch {
-      }
-    }
-    if (body && !body.endsWith("\n")) body += "\n";
-    try {
-      await fs.write(redirect.path, body);
-    } catch (e) {
-      print(`wsh: ${redirect.path}: ${e.status || ""} ${e.message}`, "term-err");
-      return false;
-    }
-    return !globalThis.lastExitCode;
-  }
+  if (!await save(true)) return false;
+  if (redirect) return await save(false) && !globalThis.lastExitCode;
   if (data) {
     const t = data.endsWith("\n") ? data.slice(0, -1) : data;
     for (const l of t.split("\n")) print(l);
@@ -7375,7 +7432,8 @@ async function job(command, path, spec, ctx, run2) {
       else if (text) stream(text);
     },
     stderr: (text) => {
-      if (text) stream(text, true);
+      if (ctx.stderr) ctx.stderr(text);
+      else if (text) stream(text, true);
     }
   };
   try {
@@ -7425,13 +7483,20 @@ function execWASM(command, path, args2, stdin, ctx) {
 var flags = (args2) => {
   const f = /* @__PURE__ */ new Set();
   const rest = [];
-  for (const a of args2) {
+  for (const [i, a] of args2.entries()) {
+    if (a === "--") {
+      rest.push(...args2.slice(i + 1));
+      break;
+    }
     if (/^-[a-zA-Z]+$/.test(a)) for (const c of a.slice(1)) f.add(c);
     else rest.push(a);
   }
   return [f, rest];
 };
-var P = (p) => norm(p, cwd);
+var P = (p) => {
+  if (p === "") throw Object.assign(new Error("'': No such file or directory"), { status: 404, statusText: "Not Found" });
+  return norm(p, cwd);
+};
 var pad2 = (s, n) => String(s).padEnd(n);
 var lpad = (s, n) => String(s).padStart(n);
 async function readInputs(files2, stdin) {
@@ -7491,7 +7556,7 @@ var HELP = `WOrS web shell (wsh). Every command below is implemented as HTTP req
 Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [file]
            touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a..> <b>   cp <a..> <b>
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
-           find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
+           find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip [-o] <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   notify <title> [body]
 Apps       store   store ls   store install <app>   uninstall <app>   (store install downloads it to /apps/<app>/)
 Programs   ./program [args...]   /bin/<program> [args...]   (ARM ELF or WASI .wasm, by its first bytes)
@@ -7510,7 +7575,7 @@ Hacking    gh auth login|status|logout   gh repo clone [owner/repo] [dir] [-b re
            gh diff [path..]   gh pr create -t <title> [-b body] [--branch name] [--draft]   gh pr view
            code [path]   hack [dir] [--bundles] | hack ls | hack rm <name>   (docs/self-hosting.md has the tour)
 
-Pipes (|) and redirects (>, >>) work. The kernel's source is /boot/kernel.js.`;
+Pipes (|) and redirects (>, >>, 2>) work. The kernel's source is /boot/kernel.js.`;
 async function projectDir() {
   for (let d = cwd; ; d = d.slice(0, d.lastIndexOf("/")) || "/") {
     if ((await fs.stat(`${d === "/" ? "" : d}/package.json`))?.type === "file") return d;
@@ -7598,7 +7663,12 @@ var COMMANDS = {
   },
   pwd: () => cwd,
   echo: (args2) => args2.join(" "),
-  cat: async (args2, stdin) => readInputs(args2, stdin),
+  async cat(args2, stdin, ctx) {
+    if (!args2.length || !ctx.toFile) return readInputs(args2, stdin);
+    const parts = [];
+    for (const a of args2) parts.push(await fs.readBlob(P(a)));
+    return new Blob(parts, { type: parts[0].type });
+  },
   async head(args2, stdin) {
     let n = 10;
     const files2 = [];
@@ -7652,13 +7722,17 @@ var COMMANDS = {
   async rm(args2) {
     const [f, paths] = flags(args2);
     if (!paths.length) throw new Error("missing operand");
+    const failed = [];
     for (const p of paths) {
       try {
+        if (/(^|\/)\.\.?\/*$/.test(p)) throw Object.assign(new Error(`refusing to delete '${p}'`), { status: 403, statusText: "Forbidden" });
         await fs.rm(P(p), { recursive: f.has("r") || f.has("R") });
       } catch (e) {
-        if (!f.has("f")) throw e;
+        if (!f.has("f") || e.status !== 404) failed.push(e);
       }
     }
+    if (failed.length === 1) throw failed[0];
+    if (failed.length) throw new Error(failed.map((e) => `${e.status} ${e.statusText}: ${e.message}`).join("\nrm: "));
   },
   rmdir: async (args2) => {
     for (const d of args2) await fs.rm(P(d));
@@ -7970,7 +8044,7 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
     ];
     return info.map((l, i) => `${pad2(logo[i] || "", 13)}${l}`).join("\n");
   },
-  async sudo(args2) {
+  async sudo(args2, stdin, ctx) {
     if (!args2.length) throw new Error("usage: sudo <command>");
     print("[sudo] password for user: (skipped: you already signed in with OAuth)", "term-dim");
     sdk_default.sudo(true);
@@ -7978,7 +8052,7 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
       const [cmd, ...rest] = args2;
       const fn = COMMANDS[cmd];
       if (!fn) throw Object.assign(new Error(`${cmd}: command not found`), { status: 404, statusText: "Not Found" });
-      return await fn(rest, null, { piped: false });
+      return await fn(rest, stdin, ctx);
     } finally {
       sdk_default.sudo(false);
     }
@@ -8049,27 +8123,44 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
     if (!args2.length) throw new Error("usage: trash <path..>");
     for (const a of args2) await sdk_default.trash(P(a));
   },
-  async zip([out, ...paths]) {
+  async zip(args2) {
+    const [, [out, ...paths]] = flags(args2);
     if (!out || !paths.length) throw new Error("usage: zip <out.zip> <path..>");
-    const files2 = [];
+    if ((await fs.stat(P(out)))?.type === "file" && !/^PK(\x03\x04|\x05\x06)/.test(await (await fs.readBlob(P(out))).slice(0, 4).text())) {
+      throw Object.assign(new Error(`${P(out)} is already there, and is not a zip`), { status: 409, statusText: "Conflict" });
+    }
+    const files2 = /* @__PURE__ */ new Map();
     for (const p of paths) {
       const abs = P(p);
       const st = await fs.stat(abs);
       if (!st) throw Object.assign(new Error(`${p}: No such file or directory`), { status: 404, statusText: "Not Found" });
       const root = abs.slice(0, abs.lastIndexOf("/"));
-      const list = st.type === "dir" ? await sdk_default.walk(abs) : [{ path: abs }];
-      for (const f of list) files2.push({ name: f.path.slice(root.length + 1), blob: await fs.readBlob(f.path) });
+      const list = st.type === "dir" ? [{ path: abs, type: "dir" }, ...await sdk_default.walk(abs, { includeDirs: true })] : [{ path: abs }];
+      const parents = new Set(list.map((f) => f.path.slice(0, f.path.lastIndexOf("/"))));
+      for (const f of list) {
+        if (f.type === "dir" && parents.has(f.path)) continue;
+        const name = f.path.slice(root.length + 1) + (f.type === "dir" ? "/" : "");
+        const other = files2.get(name) ?? f.path;
+        if (other !== f.path) throw Object.assign(new Error(`${other} and ${f.path} would both be ${name} in the zip`), { status: 409, statusText: "Conflict" });
+        files2.set(name, f.path);
+      }
     }
-    const blob = await sdk_default.zip(files2);
+    const entries = [];
+    for (const [name, path] of files2) entries.push({ name, blob: name.endsWith("/") ? new Blob([]) : await fs.readBlob(path) });
+    const blob = await sdk_default.zip(entries);
     await fs.write(P(out), blob);
-    return `${P(out)}: ${files2.length} files, ${sdk_default.fmtBytes(blob.size)}`;
+    const empty = entries.filter((e) => e.name.endsWith("/")).length;
+    return `${P(out)}: ${entries.length - empty} files${empty ? ` and ${empty} empty folder${empty > 1 ? "s" : ""}` : ""}, ${sdk_default.fmtBytes(blob.size)}`;
   },
-  async unzip([file, dest]) {
-    if (!file) throw new Error("usage: unzip <file.zip> [dest]");
+  async unzip(args2) {
+    const [f, [file, dest]] = flags(args2);
+    if (!file) throw new Error("usage: unzip [-o] <file.zip> [dest]");
     const target = P(dest || ".");
-    const entries = await sdk_default.unzip(await fs.readBlob(P(file)));
-    for (const e of entries) await fs.write(`${target}/${e.name}`, e.blob, { parents: true });
-    return `Extracted ${entries.length} files to ${target}`;
+    const n = await sdk_default.unzipTo(await fs.readBlob(P(file)), target, (names) => {
+      if (f.has("o")) return true;
+      throw Object.assign(new Error(`already there: ${sdk_default.someOf(names)}. unzip -o replaces what is there.`), { status: 409, statusText: "Conflict" });
+    });
+    return `Extracted ${n} files to ${target}`;
   },
   async find([dir = ".", ...rest]) {
     const nameIdx = rest.indexOf("-name");
@@ -8257,8 +8348,7 @@ Edit, then reload it (or run \`hack\` again).`;
     await fs.write(norm(sdk_default.args.report), JSON.stringify(report), { parents: true }).catch((e) => print(`wsh: could not report back to ${sdk_default.args.report}: ${e.status || ""} ${e.message}`, "term-err"));
     input.focus();
   } else if (sdk_default.args.run) {
-    input.value = sdk_default.args.run;
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await runTyped(sdk_default.args.run);
   }
 })();
 
