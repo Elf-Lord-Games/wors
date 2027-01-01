@@ -1752,19 +1752,45 @@ function fold(line) {
   out.push(line);
   return out.join("\r\n");
 }
+var clocks = /* @__PURE__ */ new Map();
+function clock(zone) {
+  if (!clocks.has(zone)) {
+    let c = null;
+    try {
+      c = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+    } catch {
+    }
+    clocks.set(zone, c);
+  }
+  return clocks.get(zone);
+}
+function wallTime(zone, d) {
+  if (zone === "UTC") return /* @__PURE__ */ new Date(+d);
+  const c = zone && clock(zone);
+  if (!c) return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()));
+  const [mo, day, y, h2, mi] = c.format(d.getTime()).match(/\d+/g).map(Number);
+  return new Date(Date.UTC(y, mo - 1, day, h2 % 24, mi));
+}
+function realTime(zone, w) {
+  if (zone === "UTC") return /* @__PURE__ */ new Date(+w);
+  if (!zone || !clock(zone)) return new Date(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate(), w.getUTCHours(), w.getUTCMinutes());
+  let t = +w;
+  for (let i = 0; i < 2; i++) t = +w - (wallTime(zone, new Date(t)) - t);
+  return new Date(t);
+}
+var localText = (d, allDay) => allDay ? ymd(d) : `${ymd(d)}T${hm(d)}`;
 function icsDate(v, params) {
   const m = String(v).match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/);
   if (!m) return null;
   if (!m[4] || params.VALUE === "DATE") return { value: `${m[1]}-${m[2]}-${m[3]}`, allDay: true };
-  let d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
-  if (m[7]) d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
-  return { value: `${ymd(d)}T${hm(d)}`, allDay: false };
+  const d = realTime(m[7] ? "UTC" : params.TZID, new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])));
+  return { value: localText(d), allDay: false };
 }
-var toIcsDate = (s) => s.replace(/[-:]/g, "").slice(0, 13) + "00";
 function dateLine(name, s, e) {
   if (e.allDay) return `${name};VALUE=DATE:${s.slice(0, 10).replace(/-/g, "")}`;
-  if (e.zone === "UTC") return `${name}:${parseLocal(s).toISOString().replace(/[-:]|\.\d+/g, "")}`;
-  return `${name}${e.zone ? `;TZID=${/[:;,]/.test(e.zone) ? `"${e.zone}"` : e.zone}` : ""}:${toIcsDate(s)}`;
+  const at = wallTime(e.zone, parseLocal(s)).toISOString().replace(/[-:]|\.\d+Z/g, "");
+  if (e.zone === "UTC") return `${name}:${at}Z`;
+  return `${name}${e.zone ? `;TZID=${/[:;,]/.test(e.zone) ? `"${e.zone}"` : e.zone}` : ""}:${at}`;
 }
 var dates = (e) => JSON.stringify([e.start, e.end, e.allDay]);
 var fields = (e) => JSON.stringify([dates(e), e.title, e.location, e.notes, e.repeat, e.rrule, e.extra]);
@@ -1844,6 +1870,14 @@ function parseICS(text) {
         ev.rrule = l.value;
         break;
       }
+      case "EXDATE":
+        ev.extra.push(l.raw);
+        ev.cancelled = [...ev.cancelled || [], ...l.value.split(",").map((v) => icsDate(v, l.params)?.value)];
+        break;
+      case "RECURRENCE-ID":
+        ev.extra.push(l.raw);
+        ev.movedFrom = icsDate(l.value, l.params)?.value;
+        break;
       default:
         if (!KNOWN.has(l.name)) ev.extra.push(l.raw);
     }
@@ -1892,39 +1926,67 @@ function toICS(events2, rest2 = []) {
   return out.join("\r\n") + "\r\n";
 }
 var newUid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}@wors`;
+var WEEKDAYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+function datesIn(rule, freq, w0, i) {
+  const y = w0.getUTCFullYear(), m = w0.getUTCMonth(), d = w0.getUTCDate();
+  const at = (yy2, mm2, dd) => new Date(Date.UTC(yy2, mm2, dd, w0.getUTCHours(), w0.getUTCMinutes()));
+  const by = (rule.BYDAY || "").toUpperCase().split(",").map((x) => /^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/.exec(x.trim())).filter(Boolean).map((x) => ({ n: +(x[1] || 0), day: WEEKDAYS.indexOf(x[2]) }));
+  const has = (w) => by.some((b) => b.day === w.getUTCDay());
+  if (freq === "DAILY") return [at(y, m, d + i)].filter((w) => !by.length || has(w));
+  if (freq === "WEEKLY") {
+    if (!by.length) return [at(y, m, d + 7 * i)];
+    const wkst = Math.max(0, WEEKDAYS.indexOf((rule.WKST || "MO").toUpperCase()));
+    const first = d - (w0.getUTCDay() - wkst + 7) % 7 + 7 * i;
+    return Array.from({ length: 7 }, (_, k) => at(y, m, first + k)).filter(has);
+  }
+  const yy = freq === "YEARLY" ? y + i : y, mm = freq === "YEARLY" ? m : m + i;
+  if (!by.length || freq === "YEARLY" && !rule.BYMONTH) return [at(yy, mm, d)].filter((w) => w.getUTCDate() === d);
+  const month = Array.from({ length: at(yy, mm + 1, 0).getUTCDate() }, (_, k) => at(yy, mm, k + 1));
+  const dates2 = month.filter((w) => by.some((b) => {
+    if (b.day !== w.getUTCDay()) return false;
+    const same2 = month.filter((x) => x.getUTCDay() === b.day);
+    return !b.n || same2[b.n > 0 ? b.n - 1 : same2.length + b.n] === w;
+  }));
+  const pos = (rule.BYSETPOS || "").split(",").filter(Boolean).map(Number);
+  return pos.length ? dates2.filter((w, k) => pos.includes(k + 1) || pos.includes(k - dates2.length)) : dates2;
+}
 function occurrences(events2, from, to) {
   const out = [];
+  const moved = new Set(events2.filter((e) => e.movedFrom).map((e) => `${e.uid} ${e.movedFrom}`));
   for (const ev of events2) {
     const s0 = parseLocal(ev.start);
     let e0 = parseLocal(ev.end || ev.start);
     if (isNaN(s0)) continue;
     if (isNaN(e0) || e0 < s0) e0 = s0;
-    const len = e0 - s0;
-    const rule = ev.repeat ? Object.fromEntries((ev.rrule || `FREQ=${ev.repeat}`).split(";").map((kv) => kv.split("=")).map(([k, v]) => [k.toUpperCase(), v])) : null;
-    const step = rule ? Math.max(1, +(rule.INTERVAL || 1)) : 0;
+    if (!ev.repeat && (s0 >= to || e0 < from)) continue;
+    const w0 = wallTime(ev.zone, s0), len = wallTime(ev.zone, e0) - w0;
+    const rule = ev.repeat && !ev.movedFrom ? Object.fromEntries((ev.rrule || `FREQ=${ev.repeat}`).split(";").map((kv) => kv.split("=")).map(([k, v]) => [k.toUpperCase(), v])) : null;
+    const step = rule ? Math.max(1, +(rule.INTERVAL || 1)) : 1;
     const count = rule && rule.COUNT ? +rule.COUNT : Infinity;
-    const until = rule && rule.UNTIL ? parseLocal(rule.UNTIL.replace(/^(\d{4})(\d{2})(\d{2}).*/, "$1-$2-$3T23:59")) : null;
-    for (let i = 0, n = 0; n < 2e3; i += step || 1, n++) {
-      if (i / (step || 1) >= count) break;
-      let s;
-      if (!rule) s = s0;
-      else if (ev.repeat === "DAILY") s = addDays(s0, i);
-      else if (ev.repeat === "WEEKLY") s = addDays(s0, 7 * i);
-      else if (ev.repeat === "MONTHLY") {
-        s = new Date(s0.getFullYear(), s0.getMonth() + i, s0.getDate(), s0.getHours(), s0.getMinutes());
-        if (s.getDate() !== s0.getDate()) {
-          if (!rule) break;
-          continue;
-        }
-      } else s = new Date(s0.getFullYear() + i, s0.getMonth(), s0.getDate(), s0.getHours(), s0.getMinutes());
-      if (until && s > until) break;
-      if (s >= to) break;
-      const e = new Date(s.getTime() + len);
-      if (e > from || len === 0 && s >= from) out.push({ ev, start: s, end: e });
+    const until = rule && rule.UNTIL ? untilWall(rule.UNTIL, ev) : Infinity;
+    const lo = wallTime("", from) - len - 2 * 864e5, hi = +wallTime("", to) + 2 * 864e5;
+    let n = 0;
+    periods: for (let i = 0; i < 2e4 * step; i += step) {
+      for (const w of rule ? datesIn(rule, ev.repeat, w0, i) : [w0]) {
+        if (w < w0) continue;
+        if (++n > count || w > until || w > hi) break periods;
+        if (w < lo) continue;
+        const s = realTime(ev.zone, w), e = realTime(ev.zone, new Date(+w + len));
+        const key = localText(s, ev.allDay);
+        if (s >= to || rule && ((ev.cancelled || []).includes(key) || moved.has(`${ev.uid} ${key}`))) continue;
+        if (e > from || len === 0 && s >= from) out.push({ ev, start: s, end: e });
+      }
       if (!rule) break;
     }
   }
   return out.sort((a, b) => b.ev.allDay - a.ev.allDay || a.start - b.start || String(a.ev.title).localeCompare(String(b.ev.title)));
+}
+function untilWall(v, ev) {
+  const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})\d{2}(Z)?)?/.exec(v);
+  if (!m) return Infinity;
+  if (!m[4] || ev.allDay) return Date.UTC(+m[1], +m[2] - 1, +m[3], 23, 59);
+  const w = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+  return m[6] ? wallTime(ev.zone, w) : w;
 }
 var KEPT = { N: "n", ORG: "org", ADR: "address", URL: "url", NOTE: "notes" };
 var keptValue = (c, field) => field === "n" ? `${c.last || ""};${c.first || ""}` : c[field] || "";
@@ -2282,7 +2344,7 @@ function renderForm(side) {
     const updated = { ...e, title: f.title.value.trim() || "(untitled)", allDay, start, end, repeat: f.repeat.value, location: f.location.value.trim(), notes: f.notes.value };
     if (updated.repeat !== e.repeat) delete updated.rrule;
     delete updated.isNew;
-    const i = events.findIndex((x) => x.uid === e.uid);
+    const i = events.findIndex((x) => same(x, e));
     if (i >= 0) events[i] = updated;
     else events.push(updated);
     selected = start.slice(0, 10);
@@ -2294,10 +2356,16 @@ function renderForm(side) {
   });
   side.replaceChildren(h("h2", {}, e.isNew ? "New event" : "Edit event"), form);
 }
+var same = (a, b) => a.uid === b.uid && a.movedFrom === b.movedFrom;
 async function remove() {
   const e = editing;
   if (!confirm(`Delete "${e.title}"${e.repeat ? " and every repeat of it" : ""}?`)) return;
-  events = events.filter((x) => x.uid !== e.uid);
+  events = events.filter((x) => e.movedFrom ? !same(x, e) : x.uid !== e.uid);
+  const series = e.movedFrom && events.find((x) => x.uid === e.uid && !x.movedFrom);
+  if (series) {
+    series.extra = [...series.extra, e.extra.find((l) => /^RECURRENCE-ID/i.test(l)).replace(/^RECURRENCE-ID(;RANGE=[^;:]*)?/i, "EXDATE")];
+    series.cancelled = [...series.cancelled || [], e.movedFrom];
+  }
   editing = null;
   render();
   await save();

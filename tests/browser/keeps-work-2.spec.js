@@ -153,3 +153,41 @@ for (const [app, name, target] of [['notepad', 'Notepad', '#text'], ['writer', '
     expect(await get(page, file)).toContain('three');
   });
 }
+
+test('Calendar edits and deletes a moved occurrence without touching its series', async ({ page }) => {
+  await desktop(page);
+  const file = '/home/user/Calendar/calendar.ics';
+  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };
+  const series = ['BEGIN:VEVENT', 'UID:s', `DTSTART:${day(-1)}T090000`, 'SUMMARY:Stand-up', 'RRULE:FREQ=DAILY;COUNT=2', 'END:VEVENT'];
+  const moved = ['BEGIN:VEVENT', 'UID:s', `RECURRENCE-ID:${day(0)}T090000`, `DTSTART:${day(0)}T150000`, 'SUMMARY:Late stand-up', 'END:VEVENT'];
+  await put(page, file, ['BEGIN:VCALENDAR', 'VERSION:2.0', ...series, ...moved, 'END:VCALENDAR', ''].join('\r\n'));
+  await spawn(page, 'calendar');
+  const cal = page.frameLocator('.wors-window[data-app="calendar"] iframe');
+  const titles = cal.locator('#side .ev .title');
+  await expect(titles).toHaveText(['Late stand-up'], { timeout: 30000 });
+  await titles.click();
+  await cal.locator('input[name="title"]').fill('Later stand-up');
+  await cal.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => get(page, file)).toContain('SUMMARY:Later stand-up');
+  expect(await get(page, file)).toContain(series.join('\r\n'));
+  page.on('dialog', (d) => d.accept());
+  await titles.click();
+  await cal.getByRole('button', { name: 'Delete' }).click();
+  await expect(titles).toHaveCount(0);
+  await expect.poll(() => get(page, file)).toContain(`EXDATE:${day(0)}T090000`);
+  const left = await get(page, file);
+  expect(left).toContain('RRULE:FREQ=DAILY;COUNT=2');
+  expect(left).not.toContain('Later stand-up');
+});
+
+test('Calendar shows an event from another time zone at the local time', async ({ page }) => {
+  await desktop(page);
+  // A zone two hours ahead of this computer's (POSIX signs are backwards), so the test works anywhere.
+  const zone = await page.evaluate(() => { const ahead = -new Date().getTimezoneOffset() / 60 + 2; return `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(Math.trunc(ahead))}`; });
+  const d = new Date();
+  const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  await put(page, '/home/user/Calendar/calendar.ics', `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:z\r\nDTSTART;TZID=${zone}:${day}T150000\r\nSUMMARY:Call\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`);
+  await spawn(page, 'calendar');
+  const cal = page.frameLocator('.wors-window[data-app="calendar"] iframe');
+  await expect(cal.locator('#side .ev .t')).toHaveText('1:00 PM', { timeout: 30000 });
+});

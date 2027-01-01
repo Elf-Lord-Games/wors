@@ -230,7 +230,7 @@ function renderForm(side) {
     const updated = { ...e, title: f.title.value.trim() || '(untitled)', allDay, start, end, repeat: f.repeat.value, location: f.location.value.trim(), notes: f.notes.value };
     if (updated.repeat !== e.repeat) delete updated.rrule;
     delete updated.isNew;
-    const i = events.findIndex((x) => x.uid === e.uid);
+    const i = events.findIndex((x) => same(x, e));
     if (i >= 0) events[i] = updated; else events.push(updated);
     selected = start.slice(0, 10);
     const d = parseLocal(selected);
@@ -242,10 +242,18 @@ function renderForm(side) {
   side.replaceChildren(h('h2', {}, e.isNew ? 'New event' : 'Edit event'), form);
 }
 
+// A moved occurrence shares its series' uid; what tells them apart is the time it was moved from.
+const same = (a, b) => a.uid === b.uid && a.movedFrom === b.movedFrom;
+
 async function remove() {
   const e = editing;
   if (!confirm(`Delete "${e.title}"${e.repeat ? ' and every repeat of it' : ''}?`)) return;
-  events = events.filter((x) => x.uid !== e.uid);
+  events = events.filter((x) => (e.movedFrom ? !same(x, e) : x.uid !== e.uid));
+  const series = e.movedFrom && events.find((x) => x.uid === e.uid && !x.movedFrom);
+  if (series) { // cancel it there too, or it would come back at its old time
+    series.extra = [...series.extra, e.extra.find((l) => /^RECURRENCE-ID/i.test(l)).replace(/^RECURRENCE-ID(;RANGE=[^;:]*)?/i, 'EXDATE')];
+    series.cancelled = [...(series.cancelled || []), e.movedFrom];
+  }
   editing = null;
   render();
   await save();
