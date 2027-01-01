@@ -215,3 +215,24 @@ test('unzip stays in its folder, notices damage, and keeps the files that are th
   expect(await read(page, `${W}/deflated.txt`)).toBe('hello '.repeat(50000));
   expect(await read(page, `${W}/empty.txt`)).toBe('');
 });
+
+test('zip keeps empty folders, and refuses two files that would get one name', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  await put(page, `${W}/x/n.txt`, 'X');
+  await put(page, `${W}/y/n.txt`, 'Y');
+  await input.fill('cd w; zip o.zip x/n.txt y/n.txt'); await input.press('Enter');
+  await expect(out).toContainText('zip: 409 Conflict: /home/user/w/x/n.txt and /home/user/w/y/n.txt would both be n.txt in the zip');
+  expect(await read(page, `${W}/o.zip`)).toBe('HTTP 404');
+
+  await input.fill('mkdir -p x/empty/er; mkdir bare; zip o.zip x bare x; rm -r x bare; unzip o.zip; find x; find . -name bare'); await input.press('Enter');
+  await expect(out).toContainText('/home/user/w/o.zip: 1 files and 2 empty folders');
+  await expect(out).toContainText('Extracted 1 files');
+  for (const p of ['x/empty/er', 'bare']) await expect(term.locator('.term-line').filter({ hasText: new RegExp(`^/home/user/w/${p}$`) })).toHaveCount(1);
+  expect(await read(page, `${W}/x/n.txt`)).toBe('X');
+
+  // Again, over the folders that are there now.
+  await input.fill('unzip -o o.zip && echo AGAIN'); await input.press('Enter');
+  await expect(term.locator('.term-line').filter({ hasText: /^AGAIN$/ })).toHaveCount(1);
+});

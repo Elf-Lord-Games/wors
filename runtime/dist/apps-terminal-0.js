@@ -1152,7 +1152,7 @@ function fmtBytes(n) {
 }
 var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var someOf = (names) => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
-async function unzip(blob) {
+async function unzip(blob, { dirs = false } = {}) {
   const buf = new Uint8Array(await blob.arrayBuffer());
   const dv = new DataView(buf.buffer);
   let eocd = -1;
@@ -1179,7 +1179,10 @@ async function unzip(blob) {
     const name = td2.decode(buf.subarray(off + 46, off + 46 + nameLen));
     off += 46 + nameLen + extraLen + commentLen;
     if (/^\/|(^|\/)\.\.(\/|$)/.test(name)) throw new Error(`this zip has a file that would land outside its folder: ${name}`);
-    if (name.endsWith("/")) continue;
+    if (name.endsWith("/")) {
+      if (dirs) out.push({ name, dir: true });
+      continue;
+    }
     const lNameLen = dv.getUint16(local + 26, true);
     const lExtraLen = dv.getUint16(local + 28, true);
     const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
@@ -1202,11 +1205,13 @@ function storedBlocks(data) {
   return out;
 }
 async function unzipTo(blob, dir, mayReplace) {
-  let entries = await unzip(blob);
+  const all = await unzip(blob, { dirs: true });
+  let entries = all.filter((e) => !e.dir);
   const taken = [];
   for (const e of entries) if ((await fs.stat(`${dir}/${e.name}`))?.type === "file") taken.push(e);
   if (taken.length && !await mayReplace(taken.map((e) => e.name))) entries = entries.filter((e) => !taken.includes(e));
   for (const e of entries) await fs.write(`${dir}/${e.name}`, e.blob, { parents: true });
+  for (const e of all) if (e.dir && !await fs.exists(`${dir}/${e.name}`)) await fs.mkdir(`${dir}/${e.name}`, { parents: true });
   return entries.length;
 }
 var CRC_TABLE = (() => {
@@ -8015,18 +8020,28 @@ IndexedDB  ${lpad(sdk_default.fmtBytes(j.storage.quotaBytes), 9)} ${lpad(sdk_def
     if ((await fs.stat(P(out)))?.type === "file" && !/^PK(\x03\x04|\x05\x06)/.test(await (await fs.readBlob(P(out))).slice(0, 4).text())) {
       throw Object.assign(new Error(`${P(out)} is already there, and is not a zip`), { status: 409, statusText: "Conflict" });
     }
-    const files2 = [];
+    const files2 = /* @__PURE__ */ new Map();
     for (const p of paths) {
       const abs = P(p);
       const st = await fs.stat(abs);
       if (!st) throw Object.assign(new Error(`${p}: No such file or directory`), { status: 404, statusText: "Not Found" });
       const root = abs.slice(0, abs.lastIndexOf("/"));
-      const list = st.type === "dir" ? await sdk_default.walk(abs) : [{ path: abs }];
-      for (const f of list) files2.push({ name: f.path.slice(root.length + 1), blob: await fs.readBlob(f.path) });
+      const list = st.type === "dir" ? [{ path: abs, type: "dir" }, ...await sdk_default.walk(abs, { includeDirs: true })] : [{ path: abs }];
+      const parents = new Set(list.map((f) => f.path.slice(0, f.path.lastIndexOf("/"))));
+      for (const f of list) {
+        if (f.type === "dir" && parents.has(f.path)) continue;
+        const name = f.path.slice(root.length + 1) + (f.type === "dir" ? "/" : "");
+        const other = files2.get(name) ?? f.path;
+        if (other !== f.path) throw Object.assign(new Error(`${other} and ${f.path} would both be ${name} in the zip`), { status: 409, statusText: "Conflict" });
+        files2.set(name, f.path);
+      }
     }
-    const blob = await sdk_default.zip(files2);
+    const entries = [];
+    for (const [name, path] of files2) entries.push({ name, blob: name.endsWith("/") ? new Blob([]) : await fs.readBlob(path) });
+    const blob = await sdk_default.zip(entries);
     await fs.write(P(out), blob);
-    return `${P(out)}: ${files2.length} files, ${sdk_default.fmtBytes(blob.size)}`;
+    const empty = entries.filter((e) => e.name.endsWith("/")).length;
+    return `${P(out)}: ${entries.length - empty} files${empty ? ` and ${empty} empty folder${empty > 1 ? "s" : ""}` : ""}, ${sdk_default.fmtBytes(blob.size)}`;
   },
   async unzip(args2) {
     const [f, [file, dest]] = flags(args2);

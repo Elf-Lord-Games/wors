@@ -489,7 +489,7 @@ export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 export const someOf = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
 
 /** Minimal .zip reader (stored + deflate), so you can install web apps from a zip. */
-export async function unzip(blob) {
+export async function unzip(blob, { dirs = false } = {}) {
   const buf = new Uint8Array(await blob.arrayBuffer());
   const dv = new DataView(buf.buffer);
   let eocd = -1;
@@ -513,7 +513,7 @@ export async function unzip(blob) {
     const name = td.decode(buf.subarray(off + 46, off + 46 + nameLen));
     off += 46 + nameLen + extraLen + commentLen;
     if (/^\/|(^|\/)\.\.(\/|$)/.test(name)) throw new Error(`this zip has a file that would land outside its folder: ${name}`);
-    if (name.endsWith('/')) continue;
+    if (name.endsWith('/')) { if (dirs) out.push({ name, dir: true }); continue; }
     const lNameLen = dv.getUint16(local + 26, true);
     const lExtraLen = dv.getUint16(local + 28, true);
     const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
@@ -537,11 +537,13 @@ function storedBlocks(data) {
 
 /** Unzip into a folder. `mayReplace(names)` is asked first if files are already there; false leaves those alone. */
 export async function unzipTo(blob, dir, mayReplace) {
-  let entries = await unzip(blob);
+  const all = await unzip(blob, { dirs: true });
+  let entries = all.filter((e) => !e.dir);
   const taken = [];
   for (const e of entries) if ((await fs.stat(`${dir}/${e.name}`))?.type === 'file') taken.push(e);
   if (taken.length && !(await mayReplace(taken.map((e) => e.name)))) entries = entries.filter((e) => !taken.includes(e));
   for (const e of entries) await fs.write(`${dir}/${e.name}`, e.blob, { parents: true });
+  for (const e of all) if (e.dir && !(await fs.exists(`${dir}/${e.name}`))) await fs.mkdir(`${dir}/${e.name}`, { parents: true });
   return entries.length;
 }
 
