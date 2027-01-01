@@ -180,3 +180,38 @@ test('rm refuses "", . and .., and zip never replaces a file that is not a zip',
   await input.fill('zip -r o.zip d; zip o.zip d b'); await input.press('Enter');
   await expect(out).toContainText('/home/user/w/o.zip: 2 files');
 });
+
+/** Put a zip of `files` (name: text) at `path`; `damage` changes one byte of the first file's data. */
+const putZip = (page, path, files, damage = false) => page.evaluate(async ([p, list, hurt]) => {
+  const W = await import('./os/sdk.js');
+  const bytes = new Uint8Array(await (await W.zip(Object.entries(list).map(([name, text]) => ({ name, blob: new Blob([text]) })))).arrayBuffer());
+  if (hurt) bytes[30 + Object.keys(list)[0].length + 1] ^= 1;
+  await W.fs.write(p, new Blob([bytes]), { parents: true });
+}, [path, files, damage]);
+
+test('unzip stays in its folder, notices damage, and keeps the files that are there', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  await putZip(page, '/home/user/w/up.zip', { 'fine.txt': 'fine', 'x/../../escaped.txt': 'out' });
+  await putZip(page, '/home/user/w/root.zip', { '/home/user/escaped.txt': 'out' });
+  await putZip(page, '/home/user/w/stored.zip', { 'bad.txt': 'hello' }, true);
+  await putZip(page, '/home/user/w/big.zip', { 'stored.bin': Array.from({ length: 70000 }, (_, i) => String.fromCharCode(33 + (i * i * 7919 + (i >> 3)) % 90)).join(''), 'deflated.txt': 'hello '.repeat(50000), 'empty.txt': '' });
+  await putZip(page, '/home/user/w/notes.zip', { 'n.txt': 'from the zip', 'new.txt': 'new' });
+  await put(page, `${W}/n.txt`, 'mine');
+
+  await input.fill('cd w; unzip up.zip; unzip root.zip; unzip stored.zip; unzip notes.zip'); await input.press('Enter');
+  await expect(out).toContainText('unzip: this zip has a file that would land outside its folder: x/../../escaped.txt');
+  await expect(out).toContainText('unzip: this zip has a file that would land outside its folder: /home/user/escaped.txt');
+  await expect(out).toContainText('unzip: bad.txt is damaged in this zip');
+  await expect(out).toContainText('unzip: 409 Conflict: already there: n.txt. unzip -o replaces what is there.');
+  for (const p of ['fs/home/user/escaped.txt', `${W}/fine.txt`, `${W}/bad.txt`, `${W}/new.txt`]) expect(await read(page, p)).toBe('HTTP 404');
+  expect(await read(page, `${W}/n.txt`)).toBe('mine');
+
+  await input.fill('unzip -o notes.zip; unzip big.zip'); await input.press('Enter');
+  await expect(out).toContainText('Extracted 3 files');
+  expect(await read(page, `${W}/n.txt`)).toBe('from the zip');
+  expect((await read(page, `${W}/stored.bin`)).length).toBe(70000);
+  expect(await read(page, `${W}/deflated.txt`)).toBe('hello '.repeat(50000));
+  expect(await read(page, `${W}/empty.txt`)).toBe('');
+});

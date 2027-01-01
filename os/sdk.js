@@ -485,6 +485,9 @@ export function fmtBytes(n) {
 
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/** "a, b, c and 4 more" */
+export const someOf = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+
 /** Minimal .zip reader (stored + deflate), so you can install web apps from a zip. */
 export async function unzip(blob) {
   const buf = new Uint8Array(await blob.arrayBuffer());
@@ -502,23 +505,44 @@ export async function unzip(blob) {
     if (dv.getUint32(off, true) !== 0x02014b50) throw new Error('bad zip central directory');
     const method = dv.getUint16(off + 10, true);
     const csize = dv.getUint32(off + 20, true);
+    const check = new Uint8Array([...buf.subarray(off + 16, off + 20), ...buf.subarray(off + 24, off + 28)]);
     const nameLen = dv.getUint16(off + 28, true);
     const extraLen = dv.getUint16(off + 30, true);
     const commentLen = dv.getUint16(off + 32, true);
     const local = dv.getUint32(off + 42, true);
     const name = td.decode(buf.subarray(off + 46, off + 46 + nameLen));
     off += 46 + nameLen + extraLen + commentLen;
+    if (/^\/|(^|\/)\.\.(\/|$)/.test(name)) throw new Error(`this zip has a file that would land outside its folder: ${name}`);
     if (name.endsWith('/')) continue;
     const lNameLen = dv.getUint16(local + 26, true);
     const lExtraLen = dv.getUint16(local + 28, true);
     const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
-    let bytes;
-    if (method === 0) bytes = data;
-    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
-    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
-    out.push({ name, blob: new Blob([bytes]) });
+    if (method !== 0 && method !== 8) throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    // As a .gz, which has the same CRC and size at its end, so the browser checks them (and much faster than QuickJS could).
+    const gz = [new Uint8Array([31, 139, 8, 0, 0, 0, 0, 0, 0, 255]), ...(method ? [data] : storedBlocks(data)), check];
+    try { out.push({ name, blob: new Blob([await new Response(new Blob(gz).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()]) }); } catch { throw new Error(`${name} is damaged in this zip`); }
   }
   return out;
+}
+
+/** Bytes that aren't compressed, as deflate writes them: blocks of up to 64 KB. */
+function storedBlocks(data) {
+  const out = [];
+  for (let i = 0; i === 0 || i < data.length; i += 65535) {
+    const part = data.subarray(i, i + 65535), n = part.length;
+    out.push(new Uint8Array([i + 65535 >= data.length ? 1 : 0, n & 255, n >> 8, ~n & 255, (~n >> 8) & 255]), part);
+  }
+  return out;
+}
+
+/** Unzip into a folder. `mayReplace(names)` is asked first if files are already there; false leaves those alone. */
+export async function unzipTo(blob, dir, mayReplace) {
+  let entries = await unzip(blob);
+  const taken = [];
+  for (const e of entries) if ((await fs.stat(`${dir}/${e.name}`))?.type === 'file') taken.push(e);
+  if (taken.length && !(await mayReplace(taken.map((e) => e.name)))) entries = entries.filter((e) => !taken.includes(e));
+  for (const e of entries) await fs.write(`${dir}/${e.name}`, e.blob, { parents: true });
+  return entries.length;
 }
 
 const CRC_TABLE = (() => {
@@ -985,7 +1009,7 @@ import {
 
 const WOrS = {
   VERSION, base, machine, pid, args, prefix, req, fs, proc, norm, run, open, launch, handlersFor, on, onTrace, sudo, setTitle, exit,
-  applyTheme, fmtBytes, esc, unzip, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
+  applyTheme, fmtBytes, esc, someOf, unzip, unzipTo, zip, installFiles, installUrl, SysError, enc, notify, trash, restoreFromTrash, emptyTrash, TRASH,
   walk, download, hotkeyName, IMAGE_EXT, MEDIA_EXT, CODE_EXT, DOC_EXT, SHEET_EXT, SLIDE_EXT, update, ask, npm,
   defaults, handlersForPreferred, toast, properties, pick, pickDialog, canIsolate, kindOf, confirm: confirmDialog, themes, loadSnippets, lookChange, keyAction,
 };

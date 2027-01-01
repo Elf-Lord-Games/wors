@@ -435,7 +435,7 @@ const HELP = `WOrS web shell (wsh). Every command below is implemented as HTTP r
 Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [file]
            touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a..> <b>   cp <a..> <b>
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
-           find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
+           find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip [-o] <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   notify <title> [body]
 Apps       store   store ls   store install <app>   uninstall <app>   (store install downloads it to /apps/<app>/)
 Programs   ./program [args...]   /bin/<program> [args...]   (ARM ELF or WASI .wasm, by its first bytes)
@@ -929,12 +929,15 @@ const COMMANDS = {
     await fs.write(P(out), blob);
     return `${P(out)}: ${files.length} files, ${W.fmtBytes(blob.size)}`;
   },
-  async unzip([file, dest]) {
-    if (!file) throw new Error('usage: unzip <file.zip> [dest]');
+  async unzip(args) {
+    const [f, [file, dest]] = flags(args);
+    if (!file) throw new Error('usage: unzip [-o] <file.zip> [dest]');
     const target = P(dest || '.');
-    const entries = await W.unzip(await fs.readBlob(P(file)));
-    for (const e of entries) await fs.write(`${target}/${e.name}`, e.blob, { parents: true });
-    return `Extracted ${entries.length} files to ${target}`;
+    const n = await W.unzipTo(await fs.readBlob(P(file)), target, (names) => {
+      if (f.has('o')) return true;
+      throw Object.assign(new Error(`already there: ${W.someOf(names)}. unzip -o replaces what is there.`), { status: 409, statusText: 'Conflict' });
+    });
+    return `Extracted ${n} files to ${target}`;
   },
   async find([dir = '.', ...rest]) {
     const nameIdx = rest.indexOf('-name');

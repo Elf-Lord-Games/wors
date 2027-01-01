@@ -1151,6 +1151,7 @@ function fmtBytes(n) {
   return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
 }
 var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var someOf = (names) => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
 async function unzip(blob) {
   const buf = new Uint8Array(await blob.arrayBuffer());
   const dv = new DataView(buf.buffer);
@@ -1170,23 +1171,43 @@ async function unzip(blob) {
     if (dv.getUint32(off, true) !== 33639248) throw new Error("bad zip central directory");
     const method = dv.getUint16(off + 10, true);
     const csize = dv.getUint32(off + 20, true);
+    const check = new Uint8Array([...buf.subarray(off + 16, off + 20), ...buf.subarray(off + 24, off + 28)]);
     const nameLen = dv.getUint16(off + 28, true);
     const extraLen = dv.getUint16(off + 30, true);
     const commentLen = dv.getUint16(off + 32, true);
     const local = dv.getUint32(off + 42, true);
     const name = td2.decode(buf.subarray(off + 46, off + 46 + nameLen));
     off += 46 + nameLen + extraLen + commentLen;
+    if (/^\/|(^|\/)\.\.(\/|$)/.test(name)) throw new Error(`this zip has a file that would land outside its folder: ${name}`);
     if (name.endsWith("/")) continue;
     const lNameLen = dv.getUint16(local + 26, true);
     const lExtraLen = dv.getUint16(local + 28, true);
     const data = buf.subarray(local + 30 + lNameLen + lExtraLen, local + 30 + lNameLen + lExtraLen + csize);
-    let bytes;
-    if (method === 0) bytes = data;
-    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
-    else throw new Error(`unsupported zip compression method ${method} in ${name}`);
-    out.push({ name, blob: new Blob([bytes]) });
+    if (method !== 0 && method !== 8) throw new Error(`unsupported zip compression method ${method} in ${name}`);
+    const gz = [new Uint8Array([31, 139, 8, 0, 0, 0, 0, 0, 0, 255]), ...method ? [data] : storedBlocks(data), check];
+    try {
+      out.push({ name, blob: new Blob([await new Response(new Blob(gz).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()]) });
+    } catch {
+      throw new Error(`${name} is damaged in this zip`);
+    }
   }
   return out;
+}
+function storedBlocks(data) {
+  const out = [];
+  for (let i = 0; i === 0 || i < data.length; i += 65535) {
+    const part = data.subarray(i, i + 65535), n = part.length;
+    out.push(new Uint8Array([i + 65535 >= data.length ? 1 : 0, n & 255, n >> 8, ~n & 255, ~n >> 8 & 255]), part);
+  }
+  return out;
+}
+async function unzipTo(blob, dir, mayReplace) {
+  let entries = await unzip(blob);
+  const taken = [];
+  for (const e of entries) if ((await fs.stat(`${dir}/${e.name}`))?.type === "file") taken.push(e);
+  if (taken.length && !await mayReplace(taken.map((e) => e.name))) entries = entries.filter((e) => !taken.includes(e));
+  for (const e of entries) await fs.write(`${dir}/${e.name}`, e.blob, { parents: true });
+  return entries.length;
 }
 var CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -1674,7 +1695,9 @@ var WOrS = {
   applyTheme,
   fmtBytes,
   esc,
+  someOf,
   unzip,
+  unzipTo,
   zip,
   installFiles,
   installUrl,
@@ -2016,9 +2039,8 @@ async function extract(p) {
   const dir = p.replace(/\.zip$/i, "");
   if (!await sdk_default.confirm(`Extract ${p.split("/").pop()} into ${dir}/ ?`, { ok: "Extract" })) return;
   try {
-    const entries = await sdk_default.unzip(await fs.readBlob(p));
-    for (const x of entries) await fs.write(`${dir}/${x.name}`, x.blob, { parents: true });
-    $("status").textContent = `Extracted ${entries.length} files into ${dir}`;
+    const n = await sdk_default.unzipTo(await fs.readBlob(p), dir, (names) => sdk_default.confirm(`${names.length === 1 ? "1 file is" : `${names.length} files are`} already in ${dir}: ${sdk_default.someOf(names)}.`, { ok: "Replace", cancel: "Keep mine", danger: true }));
+    $("status").textContent = `Extracted ${n} files into ${dir}`;
     nav(cwd, false);
   } catch (err) {
     fail2(err);

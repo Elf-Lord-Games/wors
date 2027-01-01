@@ -110,6 +110,10 @@ export declare function applyTheme(appName?: string): void;
 export declare function fmtBytes(n: number): string;
 export declare function esc(s: unknown): string;
 export declare function unzip(zip: Blob): Promise<Array<{ name: string; blob: Blob }>>;
+/** "a, b, c and 4 more" */
+export declare function someOf(names: string[]): string;
+/** Unzip into a folder. `mayReplace` is asked when files are already there; false leaves those alone. Resolves to how many files were written. */
+export declare function unzipTo(zip: Blob, dir: string, mayReplace: (names: string[]) => boolean | Promise<boolean>): Promise<number>;
 export declare function zip(files: Array<{ name: string; blob: Blob }>): Promise<Blob>;
 export declare function hotkeyName(e: KeyboardEvent): string | null;
 /** Install a static web app (files including an index.html) to /apps. Resolves to the .wapp path. */
@@ -147,7 +151,7 @@ declare const WOrS: {
   VERSION: typeof VERSION; base: typeof base; machine: typeof machine; pid: typeof pid; args: typeof args; prefix: typeof prefix;
   req: typeof req; fs: typeof fs; proc: typeof proc; norm: typeof norm; run: typeof run; open: typeof open; launch: typeof launch;
   handlersFor: typeof handlersFor; on: typeof on; onTrace: typeof onTrace; sudo: typeof sudo; setTitle: typeof setTitle; exit: typeof exit;
-  applyTheme: typeof applyTheme; fmtBytes: typeof fmtBytes; esc: typeof esc; unzip: typeof unzip; zip: typeof zip;
+  applyTheme: typeof applyTheme; fmtBytes: typeof fmtBytes; esc: typeof esc; someOf: typeof someOf; unzip: typeof unzip; unzipTo: typeof unzipTo; zip: typeof zip;
   installFiles: typeof installFiles; installUrl: typeof installUrl; SysError: typeof SysError; enc: typeof enc; notify: typeof notify;
   trash: typeof trash; restoreFromTrash: typeof restoreFromTrash; emptyTrash: typeof emptyTrash; TRASH: typeof TRASH;
   walk: typeof walk; download: typeof download; hotkeyName: typeof hotkeyName;
