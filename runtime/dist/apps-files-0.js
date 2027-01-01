@@ -2168,7 +2168,9 @@ $("newfile").onclick = async () => {
 async function uploadFiles(files2) {
   for (const f of files2) {
     try {
-      await fs.write(full(f.name), f);
+      const p = full(f.name);
+      if ((await fs.stat(p))?.type === "file" && !await sdk_default.confirm(`${f.name} already exists here. Replace it with the one you are uploading?`, { ok: "Replace", cancel: "Skip", danger: true })) continue;
+      await fs.write(p, f);
     } catch (e) {
       fail2({ message: `${f.name}: ${e.status || ""} ${e.message}` });
     }

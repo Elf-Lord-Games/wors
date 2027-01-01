@@ -136,3 +136,19 @@ test('deleting inside a folder in the Trash asks first, because it is for good',
   // The folder still knows where it came from.
   expect(await read(page, 'fs/home/user/.Trash/.trashinfo.json')).toContain('/home/user/Documents/dir');
 });
+
+test('uploading a file asks before it replaces one that is there', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'up.txt': 'mine' });
+  const D = 'fs/home/user/Documents';
+  const upload = (...names) => files.locator('#uploadInput').setInputFiles(names.map((name) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(`uploaded ${name}`) })));
+  const ask = files.locator('dialog', { hasText: 'up.txt already exists here' });
+
+  await upload('up.txt', 'new.txt');
+  await ask.getByRole('button', { name: 'Skip' }).click();
+  await expect(item('new.txt')).toBeVisible();
+  expect(await read(page, `${D}/up.txt`)).toBe('mine');
+
+  await upload('up.txt');
+  await ask.getByRole('button', { name: 'Replace' }).click();
+  await expect.poll(() => read(page, `${D}/up.txt`)).toBe('uploaded up.txt');
+});

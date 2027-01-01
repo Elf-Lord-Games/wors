@@ -339,7 +339,11 @@ $('newfile').onclick = async () => {
 
 async function uploadFiles(files) {
   for (const f of files) {
-    try { await fs.write(full(f.name), f); } catch (e) { fail({ message: `${f.name}: ${e.status || ''} ${e.message}` }); }
+    try {
+      const p = full(f.name);
+      if ((await fs.stat(p))?.type === 'file' && !(await W.confirm(`${f.name} already exists here. Replace it with the one you are uploading?`, { ok: 'Replace', cancel: 'Skip', danger: true }))) continue;
+      await fs.write(p, f);
+    } catch (e) { fail({ message: `${f.name}: ${e.status || ''} ${e.message}` }); }
   }
   nav(cwd, false);
 }
