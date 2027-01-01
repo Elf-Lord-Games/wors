@@ -121,3 +121,18 @@ test('mv and cp keep what is in a folder of the same name', async ({ page }) => 
   expect(await read(page, `${W}/bk/p/two`)).toBe('two');
   expect(await read(page, `${W}/bk/p/sub/three`)).toBe('three');
 });
+
+test('opening a program never runs part of its name as a command', async ({ page }) => {
+  await terminal(page);
+  // pwd prints /home/user, if it gets to run. A line break used to end the escaping too.
+  for (const name of ['x;pwd;y.wasm', 'x&&pwd;y.wasm', 'x\n;pwd;y.wasm']) {
+    await put(page, `fs/home/user/${encodeURIComponent(name)}`, 'not a program');
+    const before = await page.locator('iframe[src*="apps/terminal/index.html"]').count();
+    await page.evaluate(async (p) => { await (await import('./os/sdk.js')).open(p); }, `/home/user/${name}`);
+    await expect(page.locator('iframe[src*="apps/terminal/index.html"]')).toHaveCount(before + 1);
+    const lines = page.frameLocator('iframe[src*="apps/terminal/index.html"]').last().locator('.term-line');
+    await expect(lines.filter({ hasText: 'not a WebAssembly module' })).toHaveCount(1);
+    await expect(lines.filter({ hasText: 'not a WebAssembly module' })).toContainText(`/home/user/${name}: not`);
+    await expect(lines.filter({ hasText: /^\/home\/user$/ })).toHaveCount(0);
+  }
+});

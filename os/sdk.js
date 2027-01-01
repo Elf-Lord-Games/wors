@@ -329,7 +329,7 @@ export const themes = {
 };
 
 /** Open a path or URL with whatever makes sense. */
-const shellPath = path => path.replace(/([\s\\'"|>])/g, '\\$1');
+const shellPath = path => path.replace(/([\s\\'"|<>;&])/g, '\\$1');
 export async function open(target) {
   if (/^https?:\/\//i.test(target)) return run('browser', { url: target });
   const p = norm(target);

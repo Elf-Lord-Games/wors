@@ -1009,7 +1009,7 @@ var themes = {
     return before;
   }
 };
-var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+var shellPath = (path) => path.replace(/([\s\\'"|<>;&])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
   const p = norm(target);
@@ -8190,8 +8190,7 @@ Edit, then reload it (or run \`hack\` again).`;
     await fs.write(norm(sdk_default.args.report), JSON.stringify(report), { parents: true }).catch((e) => print(`wsh: could not report back to ${sdk_default.args.report}: ${e.status || ""} ${e.message}`, "term-err"));
     input.focus();
   } else if (sdk_default.args.run) {
-    input.value = sdk_default.args.run;
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await runTyped(sdk_default.args.run);
   }
 })();
 

@@ -1119,7 +1119,7 @@ var themes = {
     return before;
   }
 };
-var shellPath = (path) => path.replace(/([\s\\'"|>])/g, "\\$1");
+var shellPath = (path) => path.replace(/([\s\\'"|<>;&])/g, "\\$1");
 async function open(target) {
   if (/^https?:\/\//i.test(target)) return run("browser", { url: target });
   const p = norm(target);

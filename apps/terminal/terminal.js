@@ -1092,7 +1092,6 @@ const COMMANDS = {
       .catch((e) => print(`wsh: could not report back to ${W.args.report}: ${e.status || ''} ${e.message}`, 'term-err'));
     input.focus();
   } else if (W.args.run) {
-    input.value = W.args.run;
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await runTyped(W.args.run);
   }
 })();
