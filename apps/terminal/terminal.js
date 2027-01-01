@@ -683,12 +683,7 @@ const COMMANDS = {
     if (!app) throw Object.assign(new Error(`${name}: no such app`), { status: 404, statusText: 'Not Found' });
     const w = await fs.readJson(app);
     if (w.system) throw Object.assign(new Error(`${w.name} is a system app. It's load-bearing.`), { status: 403, statusText: 'Forbidden' });
-    await fs.rm(app);
-    if (w.entry && w.entry.startsWith('fs:/apps/')) {
-      const dir = '/apps/' + w.entry.slice(9).split('/')[0];
-      await fs.rm(dir, { recursive: true }).catch(() => {});
-    }
-    return `Uninstalled ${w.name}.`;
+    return `Uninstalled ${w.name}.${await W.uninstall(app) ? '' : " What it saved in the browser couldn't be cleared."}`;
   },
 
   async npm([sub, ...rest]) {

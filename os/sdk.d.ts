@@ -115,6 +115,9 @@ export declare function hotkeyName(e: KeyboardEvent): string | null;
 /** Install a static web app (files including an index.html) to /apps. Resolves to the .wapp path. */
 export declare function installFiles(name: string, files: Array<{ name: string; blob: Blob }>, options?: { icon?: string; bundled?: boolean }): Promise<string>;
 export declare function installUrl(name: string, url: string, options?: { icon?: string; bundled?: boolean }): Promise<string>;
+/** Uninstall an app with its files, permissions and (on its own origin) saved data. False if that data couldn't be cleared. */
+export declare function uninstall(wappPath: string): Promise<boolean>;
+export declare function confirmUninstall(name: string, isolated?: boolean): Promise<boolean>;
 
 export interface UpdateInfo { available: boolean; host?: string; canInstall?: boolean; latest?: { tag: string; version: string; [k: string]: unknown }; [k: string]: unknown }
 export declare const update: {
@@ -148,7 +151,7 @@ declare const WOrS: {
   req: typeof req; fs: typeof fs; proc: typeof proc; norm: typeof norm; run: typeof run; open: typeof open; launch: typeof launch;
   handlersFor: typeof handlersFor; on: typeof on; onTrace: typeof onTrace; sudo: typeof sudo; setTitle: typeof setTitle; exit: typeof exit;
   applyTheme: typeof applyTheme; fmtBytes: typeof fmtBytes; esc: typeof esc; unzip: typeof unzip; zip: typeof zip;
-  installFiles: typeof installFiles; installUrl: typeof installUrl; SysError: typeof SysError; enc: typeof enc; notify: typeof notify;
+  installFiles: typeof installFiles; installUrl: typeof installUrl; uninstall: typeof uninstall; confirmUninstall: typeof confirmUninstall; SysError: typeof SysError; enc: typeof enc; notify: typeof notify;
   trash: typeof trash; restoreFromTrash: typeof restoreFromTrash; emptyTrash: typeof emptyTrash; TRASH: typeof TRASH;
   walk: typeof walk; download: typeof download; hotkeyName: typeof hotkeyName;
   IMAGE_EXT: RegExp; MEDIA_EXT: RegExp; CODE_EXT: RegExp; DOC_EXT: RegExp; SHEET_EXT: RegExp; SLIDE_EXT: RegExp; update: typeof update; ask: typeof ask;

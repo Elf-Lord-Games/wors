@@ -166,17 +166,6 @@ export async function install(app, { bundled = true, onProgress = () => {}, conc
   return `/apps/${slug}.wapp`;
 }
 
-/** Remove the .wapp and, for apps that live in the filesystem, their files. */
-export async function uninstall(wappPath) {
-  let w = null;
-  try { w = await fs.readJson(wappPath); } catch { /* already half gone */ }
-  await fs.rm(wappPath).catch((e) => { if (e.status !== 404) throw e; });
-  if (w && typeof w.entry === 'string' && w.entry.startsWith('fs:/apps/')) {
-    const dir = '/apps/' + w.entry.slice('fs:/apps/'.length).split('/')[0];
-    await fs.rm(dir, { recursive: true }).catch(() => {});
-  }
-}
-
 /** Every installed .wapp: [{ path, wapp }]. */
 export async function installedApps() {
   const out = [];

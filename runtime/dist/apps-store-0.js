@@ -1327,6 +1327,34 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled: bund
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
 }
+async function uninstall2(wappPath) {
+  const w = await fs.readJson(wappPath).catch(() => null);
+  const dir = (String(w && w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+  if (dir) {
+    for (const p of await proc.list()) if (String(p.entry).startsWith(`fs:/apps/${dir}/`)) await proc.kill(p.pid).catch(() => {
+    });
+  }
+  const gone = (e) => {
+    if (e.status !== 404) throw e;
+  };
+  await fs.rm(wappPath).catch(gone);
+  if (!dir) return true;
+  await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
+  if (!w.isolated) return true;
+  const app = dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "");
+  await fs.rm(`/etc/grants/${app}.json`).catch(gone);
+  if (!await canIsolate()) return true;
+  try {
+    return await window.top.document.worsForget(app);
+  } catch (e) {
+    console.error(`WOrS: could not clear what ${app} saved`, e);
+    return false;
+  }
+}
+async function confirmUninstall(name, isolated) {
+  const own = isolated && await canIsolate() ? " and everything it saved inside itself" : "";
+  return confirmDialog(`Uninstall ${name}? Its files in /apps${own} go too. Your documents stay.`, { title: "Uninstall", ok: "Uninstall", danger: true });
+}
 var isolating = null;
 function canIsolate() {
   isolating ??= fetch(base + ".wors/isolation", { cache: "no-store" }).then((r) => r.ok && r.json()).then((j) => !!(j && j.suffix), () => false);
@@ -1676,6 +1704,8 @@ var WOrS = {
   zip,
   installFiles,
   installUrl,
+  uninstall: uninstall2,
+  confirmUninstall,
   SysError,
   enc,
   notify,
@@ -2026,21 +2056,6 @@ async function install2(app, { bundled: bundled2 = true, onProgress = () => {
   await fs.write(`/apps/${slug}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug}.wapp`;
 }
-async function uninstall2(wappPath) {
-  let w = null;
-  try {
-    w = await fs.readJson(wappPath);
-  } catch {
-  }
-  await fs.rm(wappPath).catch((e) => {
-    if (e.status !== 404) throw e;
-  });
-  if (w && typeof w.entry === "string" && w.entry.startsWith("fs:/apps/")) {
-    const dir = "/apps/" + w.entry.slice("fs:/apps/".length).split("/")[0];
-    await fs.rm(dir, { recursive: true }).catch(() => {
-    });
-  }
-}
 async function installedApps() {
   const out = [];
   for (const e of await fs.list("/apps").catch(() => [])) {
@@ -2161,9 +2176,10 @@ function deviceSection(grid, { status, bundled: bundled2 }) {
     }
   }
   async function doUninstall(app, have) {
+    if (!await sdk_default.confirmUninstall(app.name, have.wapp.isolated)) return;
     try {
-      await uninstall2(have.path);
-      status(`Uninstalled ${app.name}: DELETE ${have.path} and ${have.wapp.entry.slice(3).split("/").slice(0, 3).join("/")}/.`);
+      const clear = await sdk_default.uninstall(have.path);
+      status(`Uninstalled ${app.name}: DELETE ${have.path} and ${have.wapp.entry.slice(3).split("/").slice(0, 3).join("/")}/.${clear ? "" : " What it saved in the browser couldn't be cleared."}`);
     } catch (e) {
       status(`${e.status || ""} ${e.message}`);
     }

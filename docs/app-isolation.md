@@ -143,7 +143,7 @@ Honestly, this protects secrets from installed apps and from someone copying the
 
 - **A slower first load.** Every file of an isolated app crosses two `postMessage` hops. Both are in-process, and the proxy service worker can cache the app's code, since `/apps/<app>/` is read-only to it.
 - **Service workers stop when idle.** When the proxy service worker restarts it has lost its port. It then asks one of its windows to request a new one from the window manager.
-- **Uninstalling must clear the app's origin.** The host serves `Clear-Site-Data: "*"` on that origin when an app is removed.
+- **Uninstalling clears the app's origin.** `W.uninstall()` closes the app's windows, then removes its `.wapp`, its files and its grants. The desktop then opens the app's `/.wors/boot.html?forget` in a hidden frame, which deletes what the app kept there: IndexedDB, caches, local storage, its file system and its service workers. Another app could open that page too, so it does nothing until the desktop says yes. `~/.local/share/<app>` is an ordinary folder of yours and stays.
 - **A changed port is a changed origin,** so an app's own IndexedDB stays with the port. That's already true of WOrS itself in the desktop app.
 
 ## The plan

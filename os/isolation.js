@@ -102,3 +102,26 @@ addEventListener('message', (e) => {
   ch.port1.onmessage = (m) => onAppMessage(app, m);
   e.source.postMessage({ wors: 'app-port' }, app.origin, [ch.port2]);
 });
+
+/**
+ * Clear what an uninstalled app kept on its own origin. False if the page there didn't manage it in time.
+ * On document, not window: the window manager's own window is QuickJS's, which has none of this page's globals.
+ */
+document.worsForget = async (app) => {
+  const { suffix } = await (await fetch(base + '.wors/isolation', { cache: 'no-store' })).json();
+  const origin = `${location.protocol}//${app}.${suffix}${location.port ? ':' + location.port : ''}`;
+  const f = document.createElement('iframe');
+  f.hidden = true;
+  f.src = `${origin}/.wors/boot.html?forget`;
+  return new Promise((resolve) => {
+    const end = (ok) => { clearTimeout(timer); removeEventListener('message', hear); f.remove(); resolve(ok); };
+    const hear = (e) => {
+      if (e.source !== f.contentWindow || e.origin !== origin || !e.data) return;
+      if (e.data.wors === 'forget?') e.source.postMessage({ wors: 'forget' }, origin);
+      else if (e.data.wors === 'forgotten') end(true);
+    };
+    const timer = setTimeout(end, 10000, false);
+    addEventListener('message', hear);
+    document.body.append(f);
+  });
+};
