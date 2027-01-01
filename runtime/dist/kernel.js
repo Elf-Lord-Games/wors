@@ -1,20 +1,4 @@
 (() => {
-  // os/appid.js
-  var label = (s, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
-  function hash(s) {
-    let h = 0xcbf29ce484222325n;
-    for (const c of new TextEncoder().encode(s)) h = BigInt.asUintN(64, (h ^ BigInt(c)) * 0x100000001b3n);
-    return h.toString(36);
-  }
-  function appId(entry) {
-    const s = String(entry);
-    const dir = (s.match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-    if (dir) return label(dir) || null;
-    const pkg = (s.match(/^fs:\/node_modules\/((?:@[^/]+\/)?[^/@][^/]*)\//) || [])[1];
-    if (!pkg) return null;
-    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pkg) && pkg.length <= 58 ? `npm--${pkg}` : `npm--${label(pkg, 40) || "x"}--${hash(pkg)}`;
-  }
-
   // os/kernel.js
   var KERNEL_VERSION = "0.5.0";
   var SCOPE_PATH = new URL(self.registration.scope).pathname;
@@ -1391,6 +1375,20 @@ Things to try:
   }
   var APP_SYSCALLS = /* @__PURE__ */ new Set(["", "whoami", "time", "uname", "notify"]);
   var within = (p, root) => p === root || p.startsWith(root + "/");
+  var label = (s, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+  function hash(s) {
+    let h = 0xcbf29ce484222325n;
+    for (const c of new TextEncoder().encode(s)) h = BigInt.asUintN(64, (h ^ BigInt(c)) * 0x100000001b3n);
+    return h.toString(36);
+  }
+  function appId(entry) {
+    const s = String(entry);
+    const dir = (s.match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+    if (dir) return label(dir) || null;
+    const pkg = (s.match(/^fs:\/node_modules\/((?:@[^/]+\/)?[^/@][^/]*)\//) || [])[1];
+    if (!pkg) return null;
+    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pkg) && pkg.length <= 58 ? `npm--${pkg}` : `npm--${label(pkg, 40) || "x"}--${hash(pkg)}`;
+  }
   async function grantsOf(m, app) {
     const n = await idbGet("files", fkey(m, `/etc/grants/${app}.json`));
     try {

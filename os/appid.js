@@ -1,7 +1,7 @@
 /*
  * Which isolated app a program is, from its entry (docs/app-isolation.md). The kernel, the window
  * manager, Settings and uninstall must all agree: the id is the app's origin, its name in
- * /etc/grants and the name its requests carry.
+ * /etc/grants and the name its requests carry. os/kernel.js has its own copy.
  */
 export const APP_ID = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const label = (s, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, max).replace(/-+$/, '');
