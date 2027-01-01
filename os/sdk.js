@@ -640,14 +640,13 @@ export async function installFiles(appName, files, { icon = '📦', bundled = tr
  */
 export async function uninstall(wappPath) {
   const w = await fs.readJson(wappPath).catch(() => null);
+  const app = w && appId(w.entry);
   const dir = (String(w && w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-  if (dir) for (const p of await proc.list()) if (String(p.entry).startsWith(`fs:/apps/${dir}/`)) await proc.kill(p.pid).catch(() => {});
+  if (app) for (const p of await proc.list()) if (appId(p.entry) === app) await proc.kill(p.pid).catch(() => {});
   const gone = (e) => { if (e.status !== 404) throw e; };
   await fs.rm(wappPath).catch(gone);
-  if (!dir) return true;
-  await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
-  if (!w.isolated) return true;
-  const app = dir.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '');
+  if (dir) await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
+  if (!app || !w.isolated) return true;
   await fs.rm(`/etc/grants/${app}.json`).catch(gone);
   if (!(await canIsolate())) return true;
   try { return await window.top.document.worsForget(app); } catch (e) { console.error(`WOrS: could not clear what ${app} saved`, e); return false; }
@@ -1000,6 +999,7 @@ function ensureDialogStyle() {
 // npm install, into /node_modules. See os/npm.js and docs/npm.md.
 export { npm } from './npm.js';
 import { npm } from './npm.js';
+import { appId } from './appid.js';
 import {
   extOf, preferHandler, formatDate, formatTime, THEMES_DIR, SNIPPETS_DIR, SHORTCUTS_FILE, themePath, themeSlug, themeMeta,
   activeTheme, setActiveTheme, splitLegacy, makeTheme, comboName, parseShortcuts,

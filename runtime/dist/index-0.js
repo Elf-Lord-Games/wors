@@ -337,6 +337,14 @@ function appEntryIn(paths) {
   return null;
 }
 var UNBUILT = /%PUBLIC_URL%|<script[^>]+src=["'][^"']*\.(tsx?|jsx|vue|svelte)["']|<script[^>]+src=["']\/?src\/main\.[jt]s["']/i;
+function relativeMap(map, file) {
+  const up = "../".repeat(file.split("/").length - 1);
+  const rel = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) => f(k, v)));
+  const at = (u) => u.startsWith(prefix) ? up + u.slice(prefix.length) : u;
+  const out = { imports: rel(map.imports, (k, v) => [k, at(v)]) };
+  if (map.scopes) out.scopes = rel(map.scopes, (k, v) => [at(k), rel(v, (n, u) => [n, at(u)])]);
+  return out;
+}
 async function makeApp(pkg, dir) {
   let w = pkg.wors;
   if (w === true) w = {};
@@ -365,7 +373,7 @@ async function makeApp(pkg, dir) {
     const file = `${dir}/${entry}`;
     const html = await fs.read(file);
     if (!/type=["']?importmap/i.test(html)) {
-      const tag = `<script type="importmap">${JSON.stringify(await importMap())}<\/script>`;
+      const tag = `<script type="importmap">${JSON.stringify(relativeMap(await importMap(), file))}<\/script>`;
       await fs.write(file, /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}
 ${tag}`) : tag + "\n" + html);
     }
@@ -376,6 +384,7 @@ ${tag}`) : tag + "\n" + html);
     icon: String(w.icon || "\u{1F4E6}"),
     entry: `fs:${dir}/${entry}`,
     bundled,
+    isolated: true,
     size: bundled ? "2.4 GB (node_modules not included)" : "see node_modules",
     npm: `${pkg.name}@${pkg.version}`,
     description: pkg.description || "",
@@ -438,7 +447,7 @@ async function ls() {
   }
   return out;
 }
-async function uninstall(names, { log = () => {
+async function uninstall2(names, { log = () => {
 } } = {}) {
   if (typeof names === "string") names = [names];
   if (!names.length) throw fail(400, "usage: npm uninstall <package> ...");
@@ -448,7 +457,7 @@ async function uninstall(names, { log = () => {
     const { name: n } = parseSpec(name);
     if (!await fs.exists(`${ROOT}/${n}`)) throw fail(404, `${n} is not installed`);
     const app = world.explicit[n]?.app || await appFor(n);
-    if (app) await fs.rm(app).catch(() => {
+    if (app) await uninstall(app).catch(() => {
     });
     await fs.rm(`${ROOT}/${n}`, { recursive: true });
     delete world.explicit[n];
@@ -562,7 +571,23 @@ async function importMap() {
   await walk2(ROOT, "");
   return Object.keys(scopes).length ? { imports, scopes } : { imports };
 }
-var npm = { install, installProject, uninstall, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
+var npm = { install, installProject, uninstall: uninstall2, ls, search, discover, files, appEntryIn, KNOWN_APPS, APP_DIRS, url, importMap, parseSpec, satisfies, compare, pickVersion, untgz, sha512, registry, ROOT, WORLD };
+
+// os/appid.js
+var label = (s, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+function hash(s) {
+  let h2 = 0xcbf29ce484222325n;
+  for (const c of new TextEncoder().encode(s)) h2 = BigInt.asUintN(64, (h2 ^ BigInt(c)) * 0x100000001b3n);
+  return h2.toString(36);
+}
+function appId(entry) {
+  const s = String(entry);
+  const dir = (s.match(/^fs:\/apps\/([^/]+)\//) || [])[1];
+  if (dir) return label(dir) || null;
+  const pkg = (s.match(/^fs:\/node_modules\/((?:@[^/]+\/)?[^/@][^/]*)\//) || [])[1];
+  if (!pkg) return null;
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pkg) && pkg.length <= 58 ? `npm--${pkg}` : `npm--${label(pkg, 40) || "x"}--${hash(pkg)}`;
+}
 
 // os/prefs.js
 var varRe = (name) => new RegExp(`(--${name}\\s*:\\s*)([^;]*)(;)`);
@@ -1557,21 +1582,20 @@ async function installFiles(appName, files2, { icon = "\u{1F4E6}", bundled = tru
   await fs.write(`/apps/${slug2}.wapp`, JSON.stringify(wapp, null, 2));
   return `/apps/${slug2}.wapp`;
 }
-async function uninstall2(wappPath) {
+async function uninstall(wappPath) {
   const w = await fs.readJson(wappPath).catch(() => null);
+  const app = w && appId(w.entry);
   const dir = (String(w && w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-  if (dir) {
-    for (const p of await proc.list()) if (String(p.entry).startsWith(`fs:/apps/${dir}/`)) await proc.kill(p.pid).catch(() => {
+  if (app) {
+    for (const p of await proc.list()) if (appId(p.entry) === app) await proc.kill(p.pid).catch(() => {
     });
   }
   const gone = (e) => {
     if (e.status !== 404) throw e;
   };
   await fs.rm(wappPath).catch(gone);
-  if (!dir) return true;
-  await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
-  if (!w.isolated) return true;
-  const app = dir.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "");
+  if (dir) await fs.rm(`/apps/${dir}`, { recursive: true }).catch(gone);
+  if (!app || !w.isolated) return true;
   await fs.rm(`/etc/grants/${app}.json`).catch(gone);
   if (!await canIsolate()) return true;
   try {
@@ -1818,9 +1842,9 @@ async function properties(target) {
   dialog.querySelector(".wors-dialog-icon").textContent = icon;
   dialog.querySelector(".wors-dialog-title").textContent = name;
   const dl = dialog.querySelector(".wors-props");
-  const row = (label, value) => {
+  const row = (label2, value) => {
     const dt = document.createElement("dt");
-    dt.textContent = label;
+    dt.textContent = label2;
     const dd = document.createElement("dd");
     if (typeof value === "string") dd.textContent = value;
     else dd.append(value);
@@ -1934,7 +1958,7 @@ var WOrS = {
   zip,
   installFiles,
   installUrl,
-  uninstall: uninstall2,
+  uninstall,
   confirmUninstall,
   SysError,
   enc,
@@ -2786,15 +2810,15 @@ async function runScripts() {
   } catch {
     return;
   }
-  for (const [file, hash] of Object.entries(approved || {})) {
-    if (!/^[\w.-]+\.js$/.test(file) || ranScripts.has(`${file}:${hash}`)) continue;
+  for (const [file, hash2] of Object.entries(approved || {})) {
+    if (!/^[\w.-]+\.js$/.test(file) || ranScripts.has(`${file}:${hash2}`)) continue;
     const text = await fs.read(`${SNIPPETS_DIR}/${file}`).catch(() => null);
     if (text === null) continue;
-    if (await sha256(text) !== hash) {
+    if (await sha256(text) !== hash2) {
       toast2(`${SNIPPETS_DIR}/${file} changed since you turned it on, so it didn't run. Turn it on again in Settings.`, "wors-toast-error");
       continue;
     }
-    ranScripts.add(`${file}:${hash}`);
+    ranScripts.add(`${file}:${hash2}`);
     try {
       (0, eval)(`(async () => {
 ${text}
@@ -2805,12 +2829,12 @@ ${text}
     }
   }
 }
-function iconButton({ glyph, label, title, dataApp, open: open2, menu }) {
+function iconButton({ glyph, label: label2, title, dataApp, open: open2, menu }) {
   const b = h(
     "button",
     { class: "wors-icon", type: "button", role: "listitem", "data-app": dataApp, title },
     h("span", { class: "wors-icon-glyph" }, glyph),
-    h("span", { class: "wors-icon-label" }, label)
+    h("span", { class: "wors-icon-label" }, label2)
   );
   let menuAt = 0;
   const showMenu = (x, y) => {
@@ -3098,12 +3122,12 @@ function toggleMenu() {
   if (!menuEl.hidden) return closeMenu();
   closeCtx();
   closePanel();
-  const item = (label, icon, fn, cls = "", sub = "") => {
+  const item = (label2, icon, fn, cls = "", sub = "") => {
     const b = h(
       "button",
       { class: `wors-menu-item ${cls}`, type: "button" },
       h("span", { class: "wors-menu-icon", "aria-hidden": "true" }, icon),
-      h("span", { class: "wors-menu-label" }, label, sub ? h("small", { class: "wors-menu-sub" }, sub) : null)
+      h("span", { class: "wors-menu-label" }, label2, sub ? h("small", { class: "wors-menu-sub" }, sub) : null)
     );
     b.addEventListener("click", () => {
       closeMenu();
@@ -3179,11 +3203,11 @@ function toggleMenu() {
     const named = apps.filter((a) => matches(q, a.name.toLowerCase()));
     named.sort((a, b) => b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q) || a.name.localeCompare(b.name));
     for (const a of named) hits.push(item(a.name, appGlyph(a.name, a.icon || "\u{1F5D4}"), () => launchApp(a), "", "App"));
-    for (const [label, tab, icon, words] of SETTINGS_PAGES) {
-      if (matches(q, `${label} ${words} settings`.toLowerCase())) hits.push(item(label, icon, () => sdk_default.run("settings", { tab }), "", "Settings"));
+    for (const [label2, tab, icon, words] of SETTINGS_PAGES) {
+      if (matches(q, `${label2} ${words} settings`.toLowerCase())) hits.push(item(label2, icon, () => sdk_default.run("settings", { tab }), "", "Settings"));
     }
-    for (const [label, icon, fn, words] of systemActions()) {
-      if (matches(q, `${label} ${words}`.toLowerCase())) hits.push(item(label, icon, fn, "", "System"));
+    for (const [label2, icon, fn, words] of systemActions()) {
+      if (matches(q, `${label2} ${words}`.toLowerCase())) hits.push(item(label2, icon, fn, "", "System"));
     }
     const idx = await getFileIndex().catch(() => []);
     for (const f of idx.filter((x) => matches(q, x.path.split("/").pop().toLowerCase())).slice(0, 8)) {
@@ -3414,14 +3438,14 @@ function closeOverlay() {
     overlayEl = null;
   }
 }
-function overlay(cls, label, ...content) {
+function overlay(cls, label2, ...content) {
   closeOverlay();
   closeMenu();
   closeCtx();
   closePanel();
   const close = h("button", { class: "wors-overlay-close", type: "button", "aria-label": "Close" }, "\xD7");
   close.addEventListener("click", closeOverlay);
-  const card = h("div", { class: `wors-overlay-card ${cls}`, role: "dialog", "aria-modal": "true", "aria-label": label }, close, ...content);
+  const card = h("div", { class: `wors-overlay-card ${cls}`, role: "dialog", "aria-modal": "true", "aria-label": label2 }, close, ...content);
   overlayEl = h("div", { class: "wors-overlay" }, card);
   overlayEl.addEventListener("pointerdown", (e) => {
     if (e.target === overlayEl) closeOverlay();
@@ -3566,12 +3590,12 @@ function closePanel() {
 var saveVolume = debounce((v) => setPref("volume", String(v), "System sound volume, 0-100").catch(() => {
 }), 400);
 function renderPanel() {
-  const tile = (icon, label, sub, on2, fn) => {
+  const tile = (icon, label2, sub, on2, fn) => {
     const b = h(
       "button",
       { class: "wors-qs-tile" + (on2 ? " wors-qs-on" : ""), type: "button", "aria-pressed": on2 === null ? null : String(!!on2) },
       h("span", { class: "wors-qs-icon", "aria-hidden": "true" }, icon),
-      h("span", { class: "wors-qs-label" }, label),
+      h("span", { class: "wors-qs-label" }, label2),
       sub ? h("span", { class: "wors-qs-sub" }, sub) : null
     );
     b.addEventListener("click", () => Promise.resolve(fn()).catch((e) => toast2(e.message, "wors-toast-error")));
@@ -3614,11 +3638,11 @@ function renderPanel() {
       sdk_default.run("settings");
     })
   );
-  const slider = (icon, label, min, value, oninput, onchange) => {
-    const r = h("input", { class: "wors-qs-range", type: "range", min: String(min), max: "100", step: "1", value: String(value), "aria-label": label });
+  const slider = (icon, label2, min, value, oninput, onchange) => {
+    const r = h("input", { class: "wors-qs-range", type: "range", min: String(min), max: "100", step: "1", value: String(value), "aria-label": label2 });
     r.addEventListener("input", () => oninput(+r.value));
     if (onchange) r.addEventListener("change", () => onchange(+r.value));
-    return h("label", { class: "wors-qs-slider", title: label }, h("span", { class: "wors-qs-slider-icon", "aria-hidden": "true" }, icon), r);
+    return h("label", { class: "wors-qs-slider", title: label2 }, h("span", { class: "wors-qs-slider-icon", "aria-hidden": "true" }, icon), r);
   };
   const sliders = h(
     "div",
@@ -3730,8 +3754,8 @@ function firstRunSetup() {
     const preview = debounce(() => apply().catch(() => {
     }), 150);
     const looks = h("div", { class: "wors-setup-choices", role: "group", "aria-label": "Appearance" });
-    for (const [value, label, icon] of [["dark", "Dark", "\u{1F319}"], ["light", "Light", "\u2600\uFE0F"], ["auto", "Automatic", "\u{1F313}"]]) {
-      const b = h("button", { class: "wors-setup-choice", type: "button", "aria-pressed": String(value === mode) }, h("span", { class: "wors-setup-choice-icon", "aria-hidden": "true" }, icon), label);
+    for (const [value, label2, icon] of [["dark", "Dark", "\u{1F319}"], ["light", "Light", "\u2600\uFE0F"], ["auto", "Automatic", "\u{1F313}"]]) {
+      const b = h("button", { class: "wors-setup-choice", type: "button", "aria-pressed": String(value === mode) }, h("span", { class: "wors-setup-choice-icon", "aria-hidden": "true" }, icon), label2);
       b.addEventListener("click", () => {
         looks.querySelectorAll("[aria-pressed]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
         mode = value;
@@ -3880,8 +3904,8 @@ function phoneChrome() {
     e.stopPropagation();
     togglePanel();
   });
-  const nav = (cls, label, fn) => {
-    const b = h("button", { class: `wors-nav-btn ${cls}`, type: "button", "aria-label": label, title: label }, h("span", { class: "wors-nav-glyph", "aria-hidden": "true" }));
+  const nav = (cls, label2, fn) => {
+    const b = h("button", { class: `wors-nav-btn ${cls}`, type: "button", "aria-label": label2, title: label2 }, h("span", { class: "wors-nav-glyph", "aria-hidden": "true" }));
     b.addEventListener("click", (e) => {
       e.stopPropagation();
       fn();
@@ -4118,8 +4142,7 @@ function hotkey(name, fromPid) {
 }
 function isolation(p) {
   if (!p.isolated || !APP_SUFFIX || !p.entry.startsWith("fs:")) return null;
-  const dir = (p.entry.match(/^fs:\/apps\/([^/]+)\//) || [])[1] || p.name;
-  const app = String(dir).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "") || "app";
+  const app = appId(p.entry) || appId(`fs:/apps/${p.name}/`) || "app";
   return { app, origin: `${location.protocol}//${app}.${APP_SUFFIX}${location.port ? ":" + location.port : ""}` };
 }
 function frameSrc(p) {
@@ -4181,8 +4204,8 @@ function openWindow(p) {
   const bundled = p.bundled && !isolation(p) && kernelVar("--wapp-mode", "bundled") !== "shared";
   const titleText = h("span", { class: "wors-title-text" }, p.title || p.name);
   const titleMeta = bundled ? h("span", { class: "wors-title-meta" }, ` (bundled WOrS ${VERSION}, 2.4 GB)`) : null;
-  const btn = (cls, label, sym, fn) => {
-    const b = h("button", { class: `wors-win-btn ${cls}`, type: "button", "aria-label": label, title: label }, sym);
+  const btn = (cls, label2, sym, fn) => {
+    const b = h("button", { class: `wors-win-btn ${cls}`, type: "button", "aria-label": label2, title: label2 }, sym);
     b.addEventListener("click", (e) => {
       e.stopPropagation();
       fn();

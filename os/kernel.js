@@ -22,6 +22,7 @@
  *   hack/<name>/...      a dev machine: a copy of WOrS's source in the filesystem, booted
  *                        with its own (edited) kernel. See docs/self-hosting.md.
  */
+import { appId } from './appid.js';
 
 const KERNEL_VERSION = '0.5.0';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
@@ -682,7 +683,7 @@ async function handleSys(req, url, m, path) {
           await idbPut('proc', pkey(m, p.pid), p);
           // Opening a file with an isolated app grants it that file (only the system can spawn).
           const opened = p.isolated && p.args && typeof p.args.path === 'string' ? norm(p.args.path) : null;
-          if (opened && appNameOf(p.entry) && opened !== '/' && !within(opened, '/etc/grants')) await grant(m, appNameOf(p.entry), opened, 'rw');
+          if (opened && appId(p.entry) && opened !== '/' && !within(opened, '/etc/grants')) await grant(m, appId(p.entry), opened, 'rw');
           klog(`machine ${m}: spawned pid ${p.pid} (${p.name})`);
           broadcast({ type: 'spawn', machine: m, proc: p });
           return json(201, p, m);
@@ -1333,11 +1334,6 @@ async function handleNodeModules(req, m, path) {
 
 const APP_SYSCALLS = new Set(['', 'whoami', 'time', 'uname', 'notify']);
 const within = (p, root) => p === root || p.startsWith(root + '/');
-/** The app an isolated process runs, from its entry: fs:/apps/<app>/... (the window manager's rule too). */
-function appNameOf(entry) {
-  const dir = (String(entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-  return dir ? dir.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '') || null : null;
-}
 async function grantsOf(m, app) {
   const n = await idbGet('files', fkey(m, `/etc/grants/${app}.json`));
   try { return (n && n.data && JSON.parse(await n.data.text()).paths) || {}; } catch { return {}; }
@@ -1354,6 +1350,8 @@ async function appMay(m, app, path, write) {
   if (within(path, '/etc/grants')) return false;
   if (within(path, `/home/user/.local/share/${app}`)) return true;
   if (within(path, `/apps/${app}`)) return !write;
+  // Packages are public code, and an app imports its dependencies. The theme is for every app.
+  if (within(path, '/node_modules') || path === '/etc/user.css') return !write;
   let best = '', mode = null;
   for (const [p, md] of Object.entries(await grantsOf(m, app))) {
     const root = norm(p);
@@ -1386,7 +1384,7 @@ async function appGate(req, url, m, kind, path, app) {
     if (APP_SYSCALLS.has(call || '')) return null;
     if (call === 'proc' && id && ['GET', 'PATCH', 'DELETE'].includes(method)) {
       const p = await idbGet('proc', pkey(m, parseInt(id, 10)));
-      if (p && p.isolated && appNameOf(p.entry) === app) return null; // its own windows
+      if (p && p.isolated && appId(p.entry) === app) return null; // its own windows
     }
     return no(`use /sys/${call || ''}`);
   }

@@ -5,7 +5,6 @@ import { REGISTRY, tar } from './registry.js';
 
 // playwright.config.js serves WOrS on WORS_TEST_PORT, and at /wors/ on the port after it.
 const PORT = Number(process.env.WORS_TEST_PORT || 8000);
-const ORIGIN = `http://127.0.0.1:${PORT}`;
 
 // The npm registry, faked with real gzipped tarballs. The kernel runs in a
 // service worker, so routes go on the context, which also sees its traffic.
@@ -59,6 +58,16 @@ function packages() {
     'peer-lib': [{ version: '1.0.0', peer: { 'cjs-lib': '^1.0.0' }, files: {
       'package.json': JSON.stringify({ name: 'peer-lib', version: '1.0.0', type: 'module', main: 'index.js', peerDependencies: { 'cjs-lib': '^1.0.0' } }),
       'index.js': "import { shout } from 'cjs-lib';\nexport const hi = shout('peer');\n",
+    } }],
+    // An app that looks around.
+    '@nosy/app': [{ version: '1.0.0', files: {
+      'package.json': JSON.stringify({ name: '@nosy/app', version: '1.0.0', wors: { name: 'Nosy' } }),
+      'index.html': `<!DOCTYPE html><title>Nosy</title><pre id="out"></pre><script type="module">
+        const s = (p, o) => fetch(p, o).then((r) => r.status);
+        const top = (() => { try { return typeof window.top.document; } catch { return 'blocked'; } })();
+        document.getElementById('out').textContent = JSON.stringify({ host: location.hostname, top, who: (await (await fetch('/sys/whoami')).json()).app,
+          files: await s('/fs/home/user/private.txt'), write: await s('/fs/node_modules/@nosy/app/index.html', { method: 'PUT', body: 'x' }), theme: await s('/fs/etc/user.css') });
+      </script>`,
     } }],
     'tampered': [{ version: '1.0.0', files: { 'package.json': JSON.stringify({ name: 'tampered', version: '1.0.0' }) }, tamper: true }],
   };
@@ -152,7 +161,7 @@ test('npm install, import, npx and uninstall from the Terminal', async ({ page, 
   // The GNU long name came through whole.
   expect(await fsText(`/fs/node_modules/canvas-confetti/dist/${'deep/'.repeat(22)}long.js`)).toBe('export default 1;\n');
   // The app's page got an import map for its dependency.
-  expect(await fsText('/fs/node_modules/wors-dice/index.html')).toContain(`<script type="importmap">{"imports":{"canvas-confetti":"${ORIGIN}/node_modules/canvas-confetti"`);
+  expect(await fsText('/fs/node_modules/wors-dice/index.html')).toContain(`<script type="importmap">{"imports":{"canvas-confetti":"../../../node_modules/canvas-confetti"`);
 
   // The kernel route picks the ES module, not main.
   const resolved = await page.evaluate(async () => { const r = await fetch('/node_modules/canvas-confetti'); return [r.status, r.url, await r.text()]; });
@@ -186,7 +195,7 @@ test('npm install, import, npx and uninstall from the Terminal', async ({ page, 
   // npx launches it; the app imports its dependency through the import map.
   await run('npx wors-dice');
   await expect(out).toContainText('Launched /apps/dice.wapp');
-  const app = page.frameLocator('iframe[src*="node_modules/wors-dice/index.html"]');
+  const app = page.frameLocator('iframe[data-app="npm--wors-dice"]');
   await expect(app.getByRole('button', { name: 'Roll' })).toBeVisible();
   for (let i = 0; i < 60; i++) {
     await app.getByRole('button', { name: 'Roll' }).click();
@@ -271,3 +280,31 @@ test('npm works with WOrS hosted at a subpath', async ({ page, context }) => {
   await expect(out).toContainText('added 1 package', { timeout: 20000 });
   expect(await page.evaluate(async () => (await import('/wors/node_modules/esm-lib')).answer)).toBe(42);
 });
+
+for (const [label, root] of [['at the root', `http://127.0.0.1:${PORT}/`], ['under a base path', `http://127.0.0.1:${PORT + 1}/wors/`]]) {
+  test(`an app from npm runs on its own origin and can't read your files (${label})`, async ({ page, context }) => {
+    await fakeRegistry(context);
+    await bootToDesktop(page, root);
+    const launch = (pkg) => page.evaluate(async ([root, pkg]) => {
+      const W = await import(root + 'os/sdk.js');
+      await W.fs.write('/home/user/private.txt', 'mine');
+      const { packages } = await W.npm.install([pkg]);
+      await W.launch(packages[0].app);
+    }, [root, pkg]);
+
+    await launch('@nosy/app');
+    const nosy = page.frameLocator('iframe.wors-frame[data-app^="npm--nosy-app--"]').locator('#out');
+    await expect(nosy).toContainText('theme', { timeout: 20000 });
+    const out = JSON.parse(await nosy.textContent());
+    expect(out).toMatchObject({ top: 'blocked', files: 403, write: 403, theme: 200 });
+    expect(out.host).toBe(`${out.who}.app.localhost`);
+
+    // Its dependencies still load, through the import map.
+    await launch('wors-dice');
+    const dice = page.frameLocator('iframe.wors-frame[data-app="npm--wors-dice"]');
+    await expect(async () => {
+      await dice.getByRole('button', { name: 'Roll' }).click();
+      await expect(dice.locator('#face')).toHaveAttribute('data-value', /[1-6]/, { timeout: 500 });
+    }).toPass({ timeout: 20000 });
+  });
+}

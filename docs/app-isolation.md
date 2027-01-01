@@ -91,11 +91,15 @@ The SDK calls `window.top.wors` for toasts, hotkeys and dialogs. That throws acr
 | WOrS kernel (stage 3) | The same host core | Comes free, if the engine treats `*.localhost` as loopback |
 | WOrS Lite | GitHub Pages: one origin, no wildcard names | Can't isolate. See [decisions](#decisions) |
 
+## App names
+
+`<app>` is the app's folder in `/apps`. An app from npm runs from `/node_modules`, so it's `npm--<package>`, plus a hash when a host name can't hold the package's name exactly: `@a/b` and `a-b` stay two apps. `os/appid.js` decides, for the kernel, the window manager and Settings alike.
+
 ## Permissions
 
 ### What an app gets without asking
 
-- Read-only: its own code, `/apps/<app>/`.
+- Read-only: its own code, `/apps/<app>/`, every npm package in `/node_modules`, and the theme, `/etc/user.css`.
 - Read and write: its own data folder, `/home/user/.local/share/<app>/`.
 - Its own origin's IndexedDB, `localStorage` and cache, like any website.
 - Public system files it needs to run: `/os/` (the SDK, the theme).

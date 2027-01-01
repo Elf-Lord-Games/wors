@@ -1,4 +1,5 @@
 import W, { fs, req, base, VERSION } from '../../os/sdk.js';
+import { appId } from '../../os/appid.js';
 import { loadNetwork, loadHostStorage } from './host.js';
 import {
   ACCENTS, TEXT_SIZES, getCssVar, setCssVar, readTheme, setTheme, readA11y, setA11y, THEMES_DIR, SNIPPETS_DIR, SCRIPTS_FILE,
@@ -699,8 +700,8 @@ async function loadAppPerms() {
   for (const e of await fs.list('/apps').catch(() => [])) {
     if (!e.name.endsWith('.wapp')) continue;
     const w = await fs.readJson('/apps/' + e.name).catch(() => null);
-    const dir = w && w.isolated && (String(w.entry).match(/^fs:\/apps\/([^/]+)\//) || [])[1];
-    if (dir) apps.push({ name: w.name, icon: w.icon || '📦', id: dir.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63) });
+    const id = w && w.isolated && appId(w.entry);
+    if (id) apps.push({ name: w.name, icon: w.icon || '📦', id });
   }
   const row = (cells, button) => {
     const tr = document.createElement('tr');
