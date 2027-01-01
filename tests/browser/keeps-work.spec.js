@@ -83,3 +83,27 @@ test('looking at a cell in the formula bar does not change it', async ({ page })
   await expect(sheets.locator('#formula')).toHaveValue('1234567.891234');
   await expect(win.locator('.wors-title-text')).toHaveText('Sheets: data.csv');
 });
+
+test("editing a contact's phone number keeps the details the form has no field for", async ({ page }) => {
+  await desktop(page);
+  await put(page, '/home/user/Contacts/jane.vcf', ['BEGIN:VCARD', 'VERSION:3.0', 'N:Public;Jane;Quinn;Dr.;', 'FN:Dr. Jane Q. Public', 'TEL;TYPE=FAX:555 0100',
+    'ADR;TYPE=HOME:;;1 Main St;Springfield;IL;62701;USA', 'ADR;TYPE=WORK:;;2 Office Rd;Chicago;IL;60601;USA', 'END:VCARD', ''].join('\r\n'));
+  await put(page, '/home/user/Contacts/plato.vcf', 'BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Plato\r\nEMAIL:plato@example.com\r\nEND:VCARD\r\n');
+  await spawn(page, 'contacts');
+  const contacts = page.frameLocator('.wors-window[data-app="contacts"] iframe');
+  const edit = async (name, phone) => {
+    await contacts.locator('#people .person', { hasText: name }).click({ timeout: 30000 });
+    await contacts.getByRole('button', { name: 'Edit' }).click();
+    await contacts.getByRole('textbox', { name: 'phone', exact: true }).fill(phone);
+    await contacts.getByRole('button', { name: 'Save' }).click();
+    await expect(contacts.locator('.detail h1')).toHaveText(name);
+  };
+  await edit('Dr. Jane Q. Public', '555 0199');
+  const jane = await get(page, '/home/user/Contacts/jane.vcf');
+  expect(jane).toContain('N:Public;Jane;Quinn;Dr.;');
+  expect(jane).toContain('TEL;TYPE=fax:555 0199');
+  expect(jane).toContain('ADR;TYPE=HOME:;;1 Main St;Springfield;IL;62701;USA');
+  expect(jane).toContain('ADR;TYPE=WORK:;;2 Office Rd;Chicago;IL;60601;USA');
+  await edit('Plato', '555 0101');
+  expect(await get(page, '/home/user/Contacts/plato.vcf')).toContain('FN:Plato');
+});

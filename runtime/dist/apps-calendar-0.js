@@ -1898,13 +1898,15 @@ function occurrences(events2, from, to) {
   }
   return out.sort((a, b) => b.ev.allDay - a.ev.allDay || a.start - b.start || String(a.ev.title).localeCompare(String(b.ev.title)));
 }
+var KEPT = { N: "n", ORG: "org", ADR: "address", URL: "url", NOTE: "notes" };
+var keptValue = (c, field) => field === "n" ? `${c.last || ""};${c.first || ""}` : c[field] || "";
 function parseVCF(text) {
   const cards = [];
   let c = null;
   for (const l of lines(text)) {
     const name = l.name.replace(/^ITEM\d+\./, "");
     if (name === "BEGIN" && l.value.toUpperCase() === "VCARD") {
-      c = { name: "", first: "", last: "", org: "", title: "", phones: [], emails: [], address: "", birthday: "", url: "", notes: "", extra: [] };
+      c = { name: "", first: "", last: "", org: "", title: "", phones: [], emails: [], address: "", birthday: "", url: "", notes: "", extra: [], kept: {} };
       continue;
     }
     if (!c) continue;
@@ -1913,13 +1915,18 @@ function parseVCF(text) {
       c = null;
       continue;
     }
+    const field = KEPT[name];
+    if (field && c.kept[field]) {
+      c.extra.push(l.raw);
+      continue;
+    }
     const type = (l.params.TYPE || "").toLowerCase().split(",").filter((t) => !["internet", "pref", "voice"].includes(t))[0] || "";
     switch (name) {
       case "FN":
         c.name = unescapeText(l.value);
         break;
       case "N": {
-        const [last = "", first = ""] = l.value.split(";").map(unescapeText);
+        const [last = "", first = ""] = l.value.split(/(?<!\\);/).map(unescapeText);
         c.last = last;
         c.first = first;
         break;
@@ -1955,6 +1962,7 @@ function parseVCF(text) {
       default:
         c.extra.push(l.raw);
     }
+    if (field) c.kept[field] = { raw: l.raw, value: keptValue(c, field) };
   }
   for (const card of cards) if (!card.name) card.name = [card.first, card.last].filter(Boolean).join(" ") || card.org || card.emails[0]?.value || "(no name)";
   return cards;
