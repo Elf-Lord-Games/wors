@@ -145,7 +145,7 @@ async function showSetup({ restore = null, error = '', relays = null } = {}) {
       : h('div', { id: 'package' },
         h('p', {}, h('b', {}, packageLine(offer)), `, from ${offer.host}: ${sizes(offer)}. It does the encryption and the Nostr addresses. WOrS checks that it's the exact copy it was tested with, and never updates it without asking.`),
         offer.replaces ? h('p', {}, `It replaces ${offer.package} ${offer.replaces}, which is in /node_modules now.`) : null,
-        h('p', { class: 'chat-sub' }, 'Like everything installed in WOrS, it can read all your files.')),
+        h('p', { class: 'chat-sub' }, 'It runs as part of Chat, so it can read all your files.')),
     h('h2', {}, 'Relays'),
     h('p', { class: 'chat-sub' }, 'Pick at least two. The WOrS project doesn’t run any of them.'),
     h('div', { role: 'group', 'aria-label': 'Relays' }, boxes),
@@ -387,7 +387,7 @@ function addView() {
 }
 
 async function meView() {
-  const offer = await backends.offer(NAME);
+  const [offer, apart] = await Promise.all([backends.offer(NAME), W.canIsolate()]);
   if (view.kind !== 'me') return;
   const address = backend?.address(account);
   const servers = h('ul', { id: 'servers' });
@@ -401,7 +401,7 @@ async function meView() {
       text, h('div', { class: 'chat-buttons' }, copy)] : trouble(),
     h('h2', {}, 'Relays'), servers,
     h('h2', {}, 'Who can see what'), h('p', {}, backend ? backend.describe().seenBy : '', ' Nobody but you and the other person can read the text.'),
-    h('p', {}, 'Every app you install in WOrS can read all your files, and that includes your messages and keys.'),
+    h('p', { id: 'appsSee' }, apart ? "Apps you install can't read your messages or keys unless you let them." : 'In WOrS Lite, every app you install can read all your files, and that includes your messages and keys.'),
     backend ? [h('h2', {}, 'Package'), h('p', { id: 'package' }, `${offer.package} ${ready.version}, in /node_modules. `,
       ready.update ? `WOrS has been tested with ${offer.version} since. It's ${sizes(offer)}, from ${offer.host}.` : "It's the one this WOrS was tested with."),
     ready.update ? h('div', { class: 'chat-buttons' }, button(`Update to ${offer.version}…`, doing(reinstall))) : null] : null,

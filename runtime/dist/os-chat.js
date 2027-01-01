@@ -215,10 +215,14 @@ var __lazy = (() => {
         delete p.waiting;
         return p;
       }),
-      /** Forgets someone, and what was said. If they write again they are a stranger again. */
+      /**
+       * Forgets someone, what was said, and what hadn't gone yet: left in the outbox, it would go
+       * to the next person given that name. If they write again they are a stranger again.
+       */
       forget: (person) => store.updatePeople(async (people) => {
         const i = people.findIndex(same(person));
         if (i < 0) return;
+        for (const item of await store.outbox()) if (await store.find(item.to).then(same(person), () => false)) await store.unqueue(item.id);
         try {
           await fs.rm(folder(person), { recursive: true });
         } catch (e) {
@@ -430,6 +434,7 @@ var __lazy = (() => {
     let run2 = null;
     let status = null, statusTimer = null;
     let tries = /* @__PURE__ */ new Map();
+    let left = /* @__PURE__ */ new Map();
     function setStatus(patch) {
       status = { ...status, ...patch };
       statusTimer ||= setTimeout(writeStatus, 150);
@@ -465,7 +470,21 @@ var __lazy = (() => {
         return true;
       });
       if (news) tell(news);
+      if (!kept) left.set(`${name}/${ev.from}`, { name, key: ev.from });
       return kept;
+    }
+    async function makeRoom() {
+      if (!left.size) return;
+      const people = await store.people();
+      const full = people.filter((p) => p.state === "request").length >= MAX_REQUESTS;
+      const fits = ({ name, key }) => {
+        const p = people.find((x) => x.backend === name && x.key === key);
+        return p ? p.state !== "request" : !full;
+      };
+      if ([...left.values()].some(fits)) {
+        left = /* @__PURE__ */ new Map();
+        await refresh(true);
+      }
     }
     function tell(person) {
       if (person.state === "request") {
@@ -575,9 +594,9 @@ var __lazy = (() => {
               if (item.state === "failed" || item.state === "unknown") continue;
               const t = tries.get(item.id);
               if (!(t && t.retry === item.retry && t.due > Date.now())) await deliver(item, current);
-              const left = tries.get(item.id);
-              if (left) {
-                soonest = Math.min(soonest, left.due);
+              const left2 = tries.get(item.id);
+              if (left2) {
+                soonest = Math.min(soonest, left2.due);
                 return;
               }
             }
@@ -607,6 +626,7 @@ var __lazy = (() => {
         if (signal.aborted) return;
         status = { on: true, since: (/* @__PURE__ */ new Date()).toISOString(), refused: 0, backends: {} };
         tries = /* @__PURE__ */ new Map();
+        left = /* @__PURE__ */ new Map();
         await Promise.all(Object.keys(accounts).map(async (name) => {
           try {
             mine.backends[name] = typeof backends[name] === "function" ? await backends[name]() : backends[name];
@@ -689,6 +709,7 @@ var __lazy = (() => {
       changed(...paths) {
         if (paths.some((p) => Object.keys(backends).some((name) => p === accountFile(name)))) refresh();
         else if (paths.includes(NPM_WORLD) && run2 && Object.keys(run2.missing).length) refresh(true);
+        if (paths.includes(PEOPLE)) makeRoom().catch(log);
         if (paths.some((p) => p === CHAT || p === OUTBOX || p?.startsWith(`${OUTBOX}/`) || p === PEOPLE)) pump();
       },
       /** The network is back, or the computer woke up: don't wait for the next try. */

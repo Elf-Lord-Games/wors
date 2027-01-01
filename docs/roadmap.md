@@ -25,7 +25,7 @@ An operating system does two jobs. It gives programs a platform (processes, file
 | CPU scheduling | The browser's. The CSS "scheduler" can suspend a process and set priority, but doesn't allot CPU time | Borrowed |
 | Memory management | The browser's, and Linux's under it | Borrowed |
 | Hardware drivers | Linux's, through Chromium | Borrowed |
-| Security between programs | `sudo` is a header any app can send; isolation is iframe-deep; installed apps can read your files | Weak |
+| Security between programs | In the desktop app and on bare metal, each installed app has its own origin and reads only what you grant it. In Lite, and among the apps WOrS comes with, isolation is iframe-deep | Partial |
 | Users | One | Missing |
 
 ## Shortcomings, by area
@@ -39,10 +39,10 @@ An operating system does two jobs. It gives programs a platform (processes, file
 
 ### Security
 
-- `sudo` adds an `X-WOrS-Sudo: please` header. Any app can add it, so it's a confirmation, not a permission. A real `sudo` needs the kernel to ask the user (a password or a consent prompt) and to know which process is asking.
-- Every app, including installed third-party ones, can read and write the whole filesystem. Apps should get only the folders they're granted. [App isolation](app-isolation.md) proposes how.
+- **WOrS Lite can't keep apps apart.** GitHub Pages serves one origin, so there every installed app can read and write the whole filesystem. The desktop app and bare metal give each one [its own origin](app-isolation.md), and only the files it's granted.
+- `sudo` adds an `X-WOrS-Sudo: please` header. An isolated app's request asks you first. The apps WOrS comes with, and every app in Lite, can just add it, so there it's a confirmation, not a permission.
 - The QuickJS bridge is an execution layer, not a sandbox (see the README).
-- Secrets such as the GitHub token are stored in plain text in IndexedDB. The [app isolation](app-isolation.md#secrets) design covers them too.
+- [Secrets](app-isolation.md#secrets), such as the GitHub token, are encrypted at rest, but with a key kept in the same browser profile. Whoever can run code in that profile can read them.
 
 ### Platform
 

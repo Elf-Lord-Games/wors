@@ -387,7 +387,7 @@ const backend = {
           at: new Date(Math.min(m.created, Date.now())).toISOString(),
           text: m.kind === FILE ? "[A file, which Chat can't receive yet]" : m.text,
         });
-        if (kept === false) return; // not now: leave it on the relay and look again next time
+        if (kept === false) { unsaved++; return; } // not now: leave it on the relay and look again next time
       }
       remember(event.id, event);
       remember(m.id, event);

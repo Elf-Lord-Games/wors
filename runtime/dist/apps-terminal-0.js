@@ -6544,10 +6544,14 @@ function chatStore(fs2, { lock = browserLock } = {}) {
       delete p.waiting;
       return p;
     }),
-    /** Forgets someone, and what was said. If they write again they are a stranger again. */
+    /**
+     * Forgets someone, what was said, and what hadn't gone yet: left in the outbox, it would go
+     * to the next person given that name. If they write again they are a stranger again.
+     */
     forget: (person) => store.updatePeople(async (people) => {
       const i = people.findIndex(same(person));
       if (i < 0) return;
+      for (const item of await store.outbox()) if (await store.find(item.to).then(same(person), () => false)) await store.unqueue(item.id);
       try {
         await fs2.rm(folder(person), { recursive: true });
       } catch (e) {

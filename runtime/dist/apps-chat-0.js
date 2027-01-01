@@ -1925,10 +1925,14 @@ function chatStore(fs2, { lock = browserLock } = {}) {
       delete p.waiting;
       return p;
     }),
-    /** Forgets someone, and what was said. If they write again they are a stranger again. */
+    /**
+     * Forgets someone, what was said, and what hadn't gone yet: left in the outbox, it would go
+     * to the next person given that name. If they write again they are a stranger again.
+     */
     forget: (person) => store2.updatePeople(async (people2) => {
       const i = people2.findIndex(same(person));
       if (i < 0) return;
+      for (const item of await store2.outbox()) if (await store2.find(item.to).then(same(person), () => false)) await store2.unqueue(item.id);
       try {
         await fs2.rm(folder(person), { recursive: true });
       } catch (e) {
@@ -2324,7 +2328,7 @@ async function showSetup({ restore = null, error = "", relays = null } = {}) {
       { id: "package" },
       h("p", {}, h("b", {}, packageLine(offer)), `, from ${offer.host}: ${sizes(offer)}. It does the encryption and the Nostr addresses. WOrS checks that it's the exact copy it was tested with, and never updates it without asking.`),
       offer.replaces ? h("p", {}, `It replaces ${offer.package} ${offer.replaces}, which is in /node_modules now.`) : null,
-      h("p", { class: "chat-sub" }, "Like everything installed in WOrS, it can read all your files.")
+      h("p", { class: "chat-sub" }, "It runs as part of Chat, so it can read all your files.")
     ),
     h("h2", {}, "Relays"),
     h("p", { class: "chat-sub" }, "Pick at least two. The WOrS project doesn\u2019t run any of them."),
@@ -2657,7 +2661,7 @@ function addView() {
   setTimeout(() => (address.value ? name : address).focus(), 0);
 }
 async function meView() {
-  const offer = await backends.offer(NAME2);
+  const [offer, apart] = await Promise.all([backends.offer(NAME2), sdk_default.canIsolate()]);
   if (view.kind !== "me") return;
   const address = backend?.address(account);
   const servers = h("ul", { id: "servers" });
@@ -2684,7 +2688,7 @@ async function meView() {
     servers,
     h("h2", {}, "Who can see what"),
     h("p", {}, backend ? backend.describe().seenBy : "", " Nobody but you and the other person can read the text."),
-    h("p", {}, "Every app you install in WOrS can read all your files, and that includes your messages and keys."),
+    h("p", { id: "appsSee" }, apart ? "Apps you install can't read your messages or keys unless you let them." : "In WOrS Lite, every app you install can read all your files, and that includes your messages and keys."),
     backend ? [
       h("h2", {}, "Package"),
       h(
