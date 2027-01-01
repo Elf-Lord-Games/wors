@@ -76,3 +76,60 @@ test('ps, free and neofetch show no invented memory figures', async ({ page }) =
   await expect(out).not.toContainText(/\d MB +init|MB \(reported\)/);
   expect(await page.evaluate(() => fetch('/sys/meminfo').then((r) => r.json()).then((j) => j.ram))).not.toHaveProperty('reportedMB');
 });
+
+const put = (page, path, body) => page.evaluate(async ([p, b]) => { await fetch(p, { method: 'PUT', body: b, headers: { 'X-WOrS-Parents': '1' } }); }, [path, body]);
+
+test('mv and cp take several files, and never put one over another', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  for (const n of ['a', 'b', 'c', 'x/same', 'y/same']) await put(page, `${W}/${n}`, n);
+  await put(page, `${W}/d/keep`, 'keep');
+
+  // mv a b d used to MOVE a over b, and b was gone.
+  await input.fill('cd w; mv a b d; cp d/a d/b .; echo MOVED'); await input.press('Enter');
+  await expect(term.locator('.term-line').filter({ hasText: /^MOVED$/ })).toHaveCount(1);
+  for (const n of ['a', 'b']) {
+    expect(await read(page, `${W}/d/${n}`)).toBe(n);
+    expect(await read(page, `${W}/${n}`)).toBe(n);
+  }
+
+  await input.fill('mv a b c'); await input.press('Enter');
+  await expect(out).toContainText('mv: 409 Conflict: c: not a folder');
+  // A folder that isn't there: both files used to become one file called "new".
+  await input.fill('mv a new/; mv b new/'); await input.press('Enter');
+  await expect(out.getByText('mv: 409 Conflict: new/: not a folder')).toHaveCount(2);
+  await input.fill('mv x/same y/same d'); await input.press('Enter');
+  await expect(out).toContainText('mv: 409 Conflict: y/same: /home/user/w/d/same was just made from another file');
+  for (const n of ['a', 'b', 'c', 'y/same']) expect(await read(page, `${W}/${n}`)).toBe(n);
+  expect(await read(page, `${W}/d/same`)).toBe('x/same');
+});
+
+test('mv and cp keep what is in a folder of the same name', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  await put(page, `${W}/p/one`, 'new one');
+  await put(page, `${W}/p/sub/three`, 'three');
+  await put(page, `${W}/bk/p/one`, 'old one');
+  await put(page, `${W}/bk/p/two`, 'two');
+  await put(page, `${W}/in/in/deep`, 'deep');
+  await put(page, `${W}/in/beside`, 'beside');
+  await put(page, `${W}/file`, 'file');
+  await put(page, `${W}/bk/file/inside`, 'inside');
+
+  // These used to delete everything in bk/p, in and bk/file first.
+  await input.fill('cd w; mv p bk; mv in/in .; mv file bk; mv p file'); await input.press('Enter');
+  await expect(out).toContainText('mv: 409 Conflict: /home/user/w/bk/p is already there, and is not empty');
+  await expect(out).toContainText('mv: 409 Conflict: /home/user/w/in is already there, and is not empty');
+  await expect(out).toContainText('mv: 409 Conflict: /home/user/w/bk/file is already there, and is a folder');
+  await expect(out).toContainText('mv: 409 Conflict: /home/user/w/file is already there, and is a file');
+  for (const [p, text] of [['p/one', 'new one'], ['bk/p/two', 'two'], ['in/in/deep', 'deep'], ['in/beside', 'beside'], ['file', 'file'], ['bk/file/inside', 'inside']]) expect(await read(page, `${W}/${p}`)).toBe(text);
+
+  // cp merges, as in sh.
+  await input.fill('cp -r p bk; echo COPIED'); await input.press('Enter');
+  await expect(term.locator('.term-line').filter({ hasText: /^COPIED$/ })).toHaveCount(1);
+  expect(await read(page, `${W}/bk/p/one`)).toBe('new one');
+  expect(await read(page, `${W}/bk/p/two`)).toBe('two');
+  expect(await read(page, `${W}/bk/p/sub/three`)).toBe('three');
+});

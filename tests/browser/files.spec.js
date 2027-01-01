@@ -71,3 +71,84 @@ test('Files cuts, copies and pastes, and never renames or creates over another f
   expect(await read(page, 'fs/home/user/b.txt')).toBe('B');
   expect(await read(page, 'fs/home/user/Documents/b.txt')).toBe('B');
 });
+
+/** Sign in, and open Files on ~/Documents with these files in it. */
+async function openFiles(page, contents) {
+  await page.goto('/');
+  await page.keyboard.press('Space');
+  await page.getByRole('button', { name: /sign in/i }).click();
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(page.locator('#wors-desktop')).toBeVisible({ timeout: 30000 });
+  await expect(page.locator('.wors-window[data-app="notepad"]')).toBeVisible({ timeout: 60000 });
+  for (const [name, body] of Object.entries(contents)) await put(page, `fs/home/user/Documents/${name}`, body);
+  await page.evaluate(async () => { await fetch('sys/proc', { method: 'POST', body: JSON.stringify({ name: 'files', title: 'Files', entry: 'apps/files/index.html', args: { path: '/home/user/Documents' } }) }); });
+  const files = page.frameLocator('.wors-window[data-app="files"] iframe');
+  const item = (name) => files.locator('.item', { has: files.getByText(name, { exact: true }) });
+  await expect(item(Object.keys(contents)[0].split('/')[0])).toBeVisible({ timeout: 30000 });
+  return { files, item };
+}
+
+test('restoring from the Trash never replaces a newer file of the same name', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'r.txt': 'old' });
+  const D = 'fs/home/user/Documents';
+  const trashIt = async () => { await item('r.txt').click(); await item('r.txt').press('Delete'); await expect(item('r.txt')).toHaveCount(0); };
+
+  // Undo, after a new r.txt was written: it used to MOVE the old one over it.
+  await trashIt();
+  await put(page, `${D}/r.txt`, 'newer');
+  await page.locator('.wors-toast', { hasText: 'Moved "r.txt" to the Trash' }).getByRole('button', { name: 'Undo' }).click();
+  await expect(item('r (2).txt')).toBeVisible();
+  expect(await read(page, `${D}/r.txt`)).toBe('newer');
+  expect(await read(page, `${D}/r (2).txt`)).toBe('old');
+
+  // The Restore button, which says where the file went.
+  await trashIt();
+  await put(page, `${D}/r.txt`, 'newest');
+  await files.locator('#places').getByRole('button', { name: /Trash/ }).click();
+  await item('r.txt').click();
+  await files.getByRole('button', { name: /Restore/ }).click();
+  await expect(page.locator('.wors-toast', { hasText: 'Restored to /home/user/Documents/r (3).txt' })).toBeVisible();
+  expect(await read(page, `${D}/r.txt`)).toBe('newest');
+  expect(await read(page, `${D}/r (3).txt`)).toBe('newer');
+});
+
+test('deleting inside a folder in the Trash asks first, because it is for good', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'dir/in.txt': 'in', 'dir/out.txt': 'out' });
+  await item('dir').click();
+  await item('dir').press('Delete');
+  await expect(item('dir')).toHaveCount(0);
+  await files.locator('#places').getByRole('button', { name: /Trash/ }).click();
+  await item('dir').dblclick();
+
+  // This used to delete it at once, and say it had moved to the Trash.
+  await item('in.txt').click();
+  await item('in.txt').press('Delete');
+  const ask = files.locator('dialog');
+  await expect(ask).toContainText('Permanently delete in.txt?');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  expect(await read(page, 'fs/home/user/.Trash/dir/in.txt')).toBe('in');
+
+  await item('in.txt').click({ button: 'right' });
+  await files.getByRole('button', { name: /Delete permanently/ }).click();
+  await ask.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(item('in.txt')).toHaveCount(0);
+  await expect(page.locator('.wors-toast', { hasText: 'Moved "in.txt"' })).toHaveCount(0);
+  // The folder still knows where it came from.
+  expect(await read(page, 'fs/home/user/.Trash/.trashinfo.json')).toContain('/home/user/Documents/dir');
+});
+
+test('uploading a file asks before it replaces one that is there', async ({ page }) => {
+  const { files, item } = await openFiles(page, { 'up.txt': 'mine' });
+  const D = 'fs/home/user/Documents';
+  const upload = (...names) => files.locator('#uploadInput').setInputFiles(names.map((name) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(`uploaded ${name}`) })));
+  const ask = files.locator('dialog', { hasText: 'up.txt already exists here' });
+
+  await upload('up.txt', 'new.txt');
+  await ask.getByRole('button', { name: 'Skip' }).click();
+  await expect(item('new.txt')).toBeVisible();
+  expect(await read(page, `${D}/up.txt`)).toBe('mine');
+
+  await upload('up.txt');
+  await ask.getByRole('button', { name: 'Replace' }).click();
+  await expect.poll(() => read(page, `${D}/up.txt`)).toBe('uploaded up.txt');
+});
