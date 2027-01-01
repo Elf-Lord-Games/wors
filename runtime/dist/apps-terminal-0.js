@@ -1234,6 +1234,16 @@ function storedBlocks(data) {
 async function unzipTo(blob, dir, mayReplace) {
   const all = await unzip(blob, { dirs: true });
   let entries = all.filter((e) => !e.dir);
+  const names = new Set(entries.map((e) => norm("/" + e.name))), done = /* @__PURE__ */ new Set();
+  for (const e of entries) {
+    let to = norm("/" + e.name);
+    for (let n = 2; done.has(to); n++) {
+      const next = norm("/" + e.name).replace(/(\.[^./]+)?$/, (ext) => ` (${n})${ext}`);
+      if (!names.has(next)) to = next;
+    }
+    done.add(to);
+    e.name = to.slice(1);
+  }
   const taken = [];
   for (const e of entries) if ((await fs.stat(`${dir}/${e.name}`))?.type === "file") taken.push(e);
   if (taken.length && !await mayReplace(taken.map((e) => e.name))) entries = entries.filter((e) => !taken.includes(e));
@@ -6470,7 +6480,7 @@ function runWorker(script, job2, { signal, stdout = () => {
     }
     worker.onmessage = (event) => {
       const m = event.data;
-      if (m.type === "stdout") stdout(m.text);
+      if (m.type === "stdout") stdout(m.blob || m.text);
       else if (m.type === "stderr") stderr(m.text);
       else if (m.type === "exit") resolve({ ...m, exitCode: m.code, ms: performance.now() - t0 });
       else if (m.type === "error") reject(Object.assign(new Error(m.message), m.status ? { status: m.status, statusText: STATUS2[m.status] || "" } : {}));
@@ -6479,13 +6489,14 @@ function runWorker(script, job2, { signal, stdout = () => {
     worker.postMessage({ prefix, ...job2 });
   }).finally(() => worker.terminate());
 }
-function runWASI({ path, argv, env = {}, cwd: cwd2 = "/home/user", home = "/home/user", stdin = "", ...io }) {
+function runWASI({ path, argv, env = {}, cwd: cwd2 = "/home/user", home = "/home/user", stdin = "", binary = false, ...io }) {
   return runWorker("os/wasi/worker.js", {
     path,
     argv,
     cwd: cwd2,
     home,
     stdin,
+    binary,
     env: { HOME: home, USER: "user", PWD: cwd2, PATH: "/bin:/usr/bin", LANG: "C.UTF-8", TERM: "dumb", ...env }
   }, io);
 }
@@ -7371,7 +7382,7 @@ async function execPipeline(toks) {
     }
     const fn = COMMANDS[cmd] || ((args3, stdin, ctx) => execProgram(cmd, args3, stdin, ctx));
     try {
-      const out = await fn(args2, data, { piped: i < stages.length - 1 || !!redirect, toFile: i === stages.length - 1 && !!redirect, ...errorsTo ? { stderr: (text) => {
+      const out = await fn(args2, data, { piped: i < stages.length - 1 || !!redirect, ...errorsTo ? { stderr: (text) => {
         errors += text;
       } } : {} });
       data = out === void 0 || out === null ? "" : out instanceof Blob ? out : String(out);
@@ -7413,7 +7424,7 @@ async function job(command, path, spec, ctx, run2) {
   const off = sdk_default.on((message) => {
     if (message.type === "signal" && message.machine === sdk_default.machine && message.pid === process.pid) controller.abort();
   });
-  let output = "";
+  const output = [];
   const lines = { out: null, err: null };
   const stream = (text, stderr = false) => {
     const k = stderr ? "err" : "out", cls = stderr ? "term-err" : "";
@@ -7429,7 +7440,7 @@ async function job(command, path, spec, ctx, run2) {
     signal: controller.signal,
     pid: process.pid,
     stdout: (text) => {
-      if (ctx.piped) output += text;
+      if (ctx.piped) output.push(text);
       else if (text) stream(text);
     },
     stderr: (text) => {
@@ -7442,7 +7453,10 @@ async function job(command, path, spec, ctx, run2) {
     globalThis.lastExitCode = exitCode;
     if (exitCode) print(`${command}: exited with status ${exitCode}`, "term-dim");
     if (note) print(note, "term-dim");
-    return ctx.piped ? output : "";
+    if (!ctx.piped) return "";
+    const blob = new Blob(output);
+    const text = await blob.arrayBuffer().then((b) => new TextDecoder("utf-8", { fatal: true }).decode(b)).then(() => true, () => false);
+    return text ? new Blob([blob], { type: "text/plain; charset=utf-8" }) : blob;
   } finally {
     off();
     jobController = null;
@@ -7459,10 +7473,10 @@ function execARM(command, path, args2, stdin, ctx) {
       cwd,
       path,
       args: args2,
-      stdin: stdin || "",
+      stdin: stdin instanceof Blob ? new Uint8Array(await stdin.arrayBuffer()) : stdin || "",
       pid: io.pid,
       signal: io.signal,
-      stdout: (bytes2) => io.stdout(out.decode(bytes2, { stream: true })),
+      stdout: (bytes2) => io.stdout(ctx.piped ? bytes2 : out.decode(bytes2, { stream: true })),
       stderr: (bytes2) => io.stderr(err.decode(bytes2, { stream: true }))
     });
     io.stdout(out.decode());
@@ -7473,7 +7487,7 @@ function execARM(command, path, args2, stdin, ctx) {
 function execWASM(command, path, args2, stdin, ctx) {
   return job(command, path, { entry: `wasm:${path}`, architecture: "wasm32-wasi" }, ctx, async (io) => {
     try {
-      const result = await runWASI({ path, argv: [command, ...args2], cwd, stdin: stdin || "", signal: io.signal, stdout: io.stdout, stderr: io.stderr });
+      const result = await runWASI({ path, argv: [command, ...args2], cwd, stdin: stdin || "", binary: !!ctx.piped, signal: io.signal, stdout: io.stdout, stderr: io.stderr });
       return { exitCode: result.exitCode, note: result.unsupported.length && `WASI: unsupported calls: ${result.unsupported.join(", ")} (returned ENOSYS)` };
     } catch (e) {
       if (e.interrupted) throw new Error("^C (WebAssembly program interrupted)");
@@ -7501,7 +7515,7 @@ var P = (p) => {
 var pad2 = (s, n) => String(s).padEnd(n);
 var lpad = (s, n) => String(s).padStart(n);
 async function readInputs(files2, stdin) {
-  if (!files2.length) return stdin || "";
+  if (!files2.length) return stdin instanceof Blob ? stdin.text() : stdin || "";
   let out = "";
   for (const f of files2) out += await fs.read(P(f));
   return out;
@@ -7665,7 +7679,8 @@ var COMMANDS = {
   pwd: () => cwd,
   echo: (args2) => args2.join(" "),
   async cat(args2, stdin, ctx) {
-    if (!args2.length || !ctx.toFile) return readInputs(args2, stdin);
+    if (!ctx.piped) return readInputs(args2, stdin);
+    if (!args2.length) return stdin;
     const parts = [];
     for (const a of args2) parts.push(await fs.readBlob(P(a)));
     return new Blob(parts, { type: parts[0].type });
