@@ -51,6 +51,17 @@ test('repeating events: interval, count, until, and the 31st of short months', (
   assert.equal(occurrences([allDay], parseLocal('2026-07-04'), parseLocal('2026-07-05')).length, 0);
 });
 
+test('vCard: details Contacts has no field for survive an import and an edit', () => {
+  const lines = ['N:Public;Jane;Quinn;Dr.;Jr.', 'ORG:Acme;Research', 'ADR;TYPE=HOME:;;1 Main St;Springfield;IL;62701;USA', 'ADR;TYPE=WORK:;;2 Office Rd;Chicago;IL;60601;USA', 'URL:https://a.example', 'URL:https://b.example', 'NOTE:one', 'NOTE:two'];
+  const [c] = parseVCF(['BEGIN:VCARD', 'VERSION:3.0', 'FN:Dr. Jane Q. Public', ...lines, 'END:VCARD'].join('\r\n'));
+  assert.equal(c.address, '1 Main St, Springfield, IL, 62701, USA');
+  const out = toVCF(c).split('\r\n');
+  for (const l of lines) assert.ok(out.includes(l), l);
+  const edited = toVCF({ ...c, last: 'Private', org: 'Initech', address: '3 New St' }).split('\r\n');
+  for (const l of ['N:Private;Jane;Quinn;Dr.;Jr.', 'ORG:Initech', 'ADR:;;3 New St;;;;', lines[3], lines[5], lines[7]]) assert.ok(edited.includes(l), l);
+  assert.ok(!edited.includes(lines[1]) && !edited.includes(lines[2]));
+});
+
 test('vCard: parse what phones export, write it back', () => {
   const [c, d] = parseVCF([
     'BEGIN:VCARD', 'VERSION:3.0', 'N:Hopper;Grace;;;', 'FN:Grace Hopper', 'ORG:US Navy;COBOL', 'TEL;TYPE=CELL,VOICE:+1 555 0199',

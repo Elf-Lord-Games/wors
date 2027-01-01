@@ -10,7 +10,7 @@
  * .xlsx, .xls and .ods go through SheetJS (passed in as XLSX); .csv and .tsv
  * are parsed here, so a cell in a CSV means what it would if you typed it.
  */
-import { parseAddr, addr, colName, recalc, display, parseInput, adjust, shift } from './formula.js';
+import { parseAddr, addr, colName, recalc, display, editText, parseInput, adjust, shift } from './formula.js';
 
 export const DEFAULT_WIDTH = 100;
 
@@ -56,13 +56,16 @@ export function sniffSeparator(text) {
   return [',', '\t', ';'].sort((a, b) => count(b) - count(a))[0];
 }
 
+/** Digits that are a name, not an amount: 02134, +15550100, a 16-digit card number. As numbers they'd be saved as 2134, 15550100 and 1.23457E+15. */
+const NOT_A_NUMBER = /^([-+]?0\d[\d.]*|\+\d{7,}|[-+]?\d{16,})$/;
+
 export function fromDelimited(text, { sep, name = 'Sheet1' } = {}) {
   const rows = parseDelimited(text, sep || sniffSeparator(text));
   const sheet = { name, cells: {}, cols: {} };
   rows.forEach((row, r) => row.forEach((field, c) => {
     if (field === '') return;
     // A CSV cell is data, not a formula to run: "=1+1" from a file stays text.
-    const cell = field.startsWith('=') ? { v: field } : parseInput(field);
+    const cell = field.startsWith('=') ? { v: field } : NOT_A_NUMBER.test(field.trim()) ? { v: field, z: '@' } : parseInput(field);
     if (cell.v === null || cell.v === undefined) return;
     sheet.cells[addr(c, r)] = cell;
   }));
@@ -71,14 +74,15 @@ export function fromDelimited(text, { sep, name = 'Sheet1' } = {}) {
   return book;
 }
 
-/** A sheet as CSV (or TSV with sep "\t"): what each cell shows, like Excel's "Save as CSV". */
+/** A sheet as CSV (or TSV with sep "\t"): what each cell shows, like Excel's "Save as CSV", but plain numbers in full. */
 export function toDelimited(sheet, sep = ',') {
   const { rows, cols } = usedSize(sheet);
   const out = [];
   for (let r = 0; r < rows; r++) {
     const line = [];
     for (let c = 0; c < cols; c++) {
-      const t = display(sheet.cells[addr(c, r)]);
+      const cell = sheet.cells[addr(c, r)];
+      const t = cell && !cell.e && !cell.z && typeof cell.v === 'number' ? editText({ v: cell.v }) : display(cell);
       line.push(/[",\r\n]/.test(t) || t.includes(sep) || /^\s|\s$/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t);
     }
     out.push(line.join(sep).replace(new RegExp(`${sep === '\t' ? '\\t' : sep}+$`), ''));

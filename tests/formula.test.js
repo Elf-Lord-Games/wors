@@ -70,6 +70,8 @@ test('typing: numbers, percentages, currency, dates and text', () => {
   assert.equal(parseInput("'123").v, '123');
   assert.equal(parseInput('=sum(a1:a2)').f, 'SUM(A1:A2)');
   assert.equal(editText({ f: 'SUM(A1:A2)', v: 3 }), '=SUM(A1:A2)');
+  for (const v of [1234567.891234, 1234567890123456, 0.000000012345]) assert.equal(parseInput(editText({ v })).v, v);
+  assert.equal(editText({ v: 0.1 + 0.2 }), '0.3');
 });
 
 test('copying a formula shifts relative references, and deleting rows breaks the right ones', () => {

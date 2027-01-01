@@ -1927,6 +1927,13 @@ var MIME = {
 };
 var PLACES = [["\u{1F3E0}", "Home", "/home/user"], ["\u{1F4C4}", "Documents", "/home/user/Documents"], ["\u{1F5A5}\uFE0F", "Desktop", "/home/user/Desktop"], ["\u2B07\uFE0F", "Downloads", "/home/user/Downloads"]];
 var ICON = { dir: "\u{1F4C1}", docx: "\u{1F4D8}", odt: "\u{1F4D8}", doc: "\u{1F4D8}", rtf: "\u{1F4D8}", xlsx: "\u{1F4D7}", xls: "\u{1F4D7}", ods: "\u{1F4D7}", csv: "\u{1F4D7}", tsv: "\u{1F4D7}", pptx: "\u{1F4D9}", wslides: "\u{1F4D9}", html: "\u{1F310}", htm: "\u{1F310}", md: "\u{1F4C4}", txt: "\u{1F4C4}", png: "\u{1F5BC}\uFE0F", jpg: "\u{1F5BC}\uFE0F", jpeg: "\u{1F5BC}\uFE0F", gif: "\u{1F5BC}\uFE0F", webp: "\u{1F5BC}\uFE0F", svg: "\u{1F5BC}\uFE0F", bmp: "\u{1F5BC}\uFE0F" };
+async function freePath(dir, name) {
+  const dot = name.lastIndexOf(".") > 0 ? name.lastIndexOf(".") : name.length;
+  for (let n = 1; ; n++) {
+    const p = norm(`${dir}/${n === 1 ? name : `${name.slice(0, dot)} (${n})${name.slice(dot)}`}`);
+    if (!await fs.exists(p)) return p;
+  }
+}
 function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name = "", exts = [], formats = [], accept = "" } = {}) {
   return new Promise((resolve) => {
     const d = document.createElement("dialog");
@@ -2042,7 +2049,7 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
     q(".od-file").onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const p = norm(cwd + "/" + file.name);
+      const p = await freePath(cwd, file.name);
       try {
         msg.textContent = `PUT ${p}\u2026`;
         await fs.write(p, file);
@@ -2518,6 +2525,7 @@ function parseDate(s) {
     [mo, d, y] = [+m[1], +m[2], +m[3]];
   } else return null;
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  if (serialToDate(dateToSerial(y, mo, d)).d !== d) return null;
   return dateToSerial(y, mo, d) + (hh * 3600 + mm * 60 + ss) / 86400;
 }
 function flatten(args2, { keepText = false } = {}) {
@@ -3058,7 +3066,7 @@ function parseInput(text) {
     return { v: n, z: `"${m[2]}"#,##0${m[5] ? "." + "0".repeat(Math.max(2, m[5].length - 1)) : ""}` };
   }
   const d = parseDate(t);
-  if (d !== null) return { v: d, z: /:/.test(t) ? "yyyy-mm-dd h:mm" : /\//.test(t) ? "m/d/yyyy" : "yyyy-mm-dd" };
+  if (d !== null) return { v: d, z: /:\d\d:/.test(t) ? "yyyy-mm-dd h:mm:ss" : /:/.test(t) ? "yyyy-mm-dd h:mm" : /\//.test(t) ? "m/d/yyyy" : "yyyy-mm-dd" };
   return { v: s };
 }
 var AST = /* @__PURE__ */ new WeakMap();
@@ -3143,9 +3151,9 @@ function editText(cell) {
   if (v === null || v === void 0) return "";
   if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
   if (typeof v === "number") {
-    if (cell.z && /[yd]|mmm/i.test(cell.z.replace(/"[^"]*"/g, ""))) return formatValue(v, Number.isInteger(v) ? "yyyy-mm-dd" : "yyyy-mm-dd h:mm");
+    if (cell.z && /[yd]|mmm/i.test(cell.z.replace(/"[^"]*"/g, ""))) return formatValue(v, Number.isInteger(v) ? "yyyy-mm-dd" : /s/i.test(cell.z) ? "yyyy-mm-dd h:mm:ss" : "yyyy-mm-dd h:mm");
     if (cell.z && /%/.test(cell.z)) return formatGeneral(+(v * 100).toPrecision(12)) + "%";
-    return formatGeneral(v);
+    return String(Number.isInteger(v) ? v : +v.toPrecision(15));
   }
   return (cell.z === "@" && /^[=+\-0-9.]/.test(v) ? "'" : "") + v;
 }
@@ -3220,12 +3228,13 @@ function sniffSeparator(text) {
   const count = (c) => head.split(c).length;
   return [",", "	", ";"].sort((a, b) => count(b) - count(a))[0];
 }
+var NOT_A_NUMBER = /^([-+]?0\d[\d.]*|\+\d{7,}|[-+]?\d{16,})$/;
 function fromDelimited(text, { sep, name = "Sheet1" } = {}) {
   const rows = parseDelimited(text, sep || sniffSeparator(text));
   const sheet = { name, cells: {}, cols: {} };
   rows.forEach((row, r) => row.forEach((field, c) => {
     if (field === "") return;
-    const cell = field.startsWith("=") ? { v: field } : parseInput(field);
+    const cell = field.startsWith("=") ? { v: field } : NOT_A_NUMBER.test(field.trim()) ? { v: field, z: "@" } : parseInput(field);
     if (cell.v === null || cell.v === void 0) return;
     sheet.cells[addr(c, r)] = cell;
   }));
@@ -3239,7 +3248,8 @@ function toDelimited(sheet, sep = ",") {
   for (let r = 0; r < rows; r++) {
     const line = [];
     for (let c = 0; c < cols; c++) {
-      const t = display(sheet.cells[addr(c, r)]);
+      const cell = sheet.cells[addr(c, r)];
+      const t = cell && !cell.e && !cell.z && typeof cell.v === "number" ? editText({ v: cell.v }) : display(cell);
       line.push(/[",\r\n]/.test(t) || t.includes(sep) || /^\s|\s$/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t);
     }
     out.push(line.join(sep).replace(new RegExp(`${sep === "	" ? "\\t" : sep}+$`), ""));
@@ -3537,7 +3547,7 @@ function commit(text) {
   const { r, c } = editing;
   editing = null;
   editor.hidden = true;
-  setCells([{ r, c, text }]);
+  setCells(text === editText(S().cells[addr(c, r)]) ? [] : [{ r, c, text }]);
 }
 function cancel() {
   editing = null;

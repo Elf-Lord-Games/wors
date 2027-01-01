@@ -119,7 +119,7 @@ function renderForm(d) {
     const box = h('div', { class: 'multi', 'data-kind': kind });
     const add = (item = { type: types[0], value: '' }) => {
       const line = h('div', { class: 'line' },
-        h('select', { 'aria-label': `${kind} type` }, ...types.map((t) => h('option', { value: t, selected: t === item.type }, t || 'other'))),
+        h('select', { 'aria-label': `${kind} type` }, ...(types.includes(item.type) ? types : [item.type, ...types]).map((t) => h('option', { value: t, selected: t === item.type }, t || 'other'))),
         h('input', { value: item.value, placeholder, 'aria-label': kind, type: kind === 'email' ? 'email' : 'text' }),
         h('button', { type: 'button', 'aria-label': `Remove ${kind}`, onclick: () => line.remove() }, '×'));
       box.insertBefore(line, box.lastChild);
@@ -155,7 +155,9 @@ function renderForm(d) {
     };
     const chat = f.chat.value.trim();
     card.extra = [...(c.extra || []).filter((l) => !IMPP.test(l)), ...(chat ? [`IMPP:${/^nostr:/i.test(chat) ? chat : `nostr:${chat}`}`] : [])];
-    card.name = [first, last].filter(Boolean).join(' ') || org || card.emails[0]?.value || card.phones[0]?.value || '';
+    // A name that says more than first and last ("Dr. Jane Q. Public", or only "Plato") stays until one of those changes.
+    const ownName = c.name && c.name !== '(no name)' && c.name !== nameFrom(c);
+    card.name = ownName && first === c.first && last === c.last ? c.name : nameFrom(card);
     if (!card.name) { alert('400 Bad Request: a contact needs at least a name, a company, an email or a phone number.'); return; }
     delete card.path;
     let path = c.path;
@@ -170,6 +172,8 @@ function renderForm(d) {
   d.replaceChildren(h('div', { class: 'head' }, avatar([c.first, c.last].filter(Boolean).join(' ') || c.name || '+', true), h('h1', {}, c.path ? 'Edit contact' : 'New contact')), form);
   setTimeout(() => form.elements.first.focus(), 0);
 }
+
+const nameFrom = (c) => [c.first, c.last].filter(Boolean).join(' ') || c.org || c.emails[0]?.value || c.phones[0]?.value || '';
 
 async function freePath(name) {
   const base = slugify(name);

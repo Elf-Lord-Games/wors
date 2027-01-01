@@ -330,6 +330,7 @@ export function parseDate(s) {
   else if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s))) { [mo, d, y] = [+m[1], +m[2], +m[3]]; }
   else return null;
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  if (serialToDate(dateToSerial(y, mo, d)).d !== d) return null; // February 31st
   return dateToSerial(y, mo, d) + (hh * 3600 + mm * 60 + ss) / 86400;
 }
 
@@ -768,7 +769,7 @@ export function parseInput(text) {
     return { v: n, z: `"${m[2]}"#,##0${m[5] ? '.' + '0'.repeat(Math.max(2, m[5].length - 1)) : ''}` };
   }
   const d = parseDate(t);
-  if (d !== null) return { v: d, z: /:/.test(t) ? 'yyyy-mm-dd h:mm' : /\//.test(t) ? 'm/d/yyyy' : 'yyyy-mm-dd' };
+  if (d !== null) return { v: d, z: /:\d\d:/.test(t) ? 'yyyy-mm-dd h:mm:ss' : /:/.test(t) ? 'yyyy-mm-dd h:mm' : /\//.test(t) ? 'm/d/yyyy' : 'yyyy-mm-dd' };
   return { v: s };
 }
 
@@ -851,9 +852,9 @@ export function editText(cell) {
   if (v === null || v === undefined) return '';
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
   if (typeof v === 'number') {
-    if (cell.z && /[yd]|mmm/i.test(cell.z.replace(/"[^"]*"/g, ''))) return formatValue(v, Number.isInteger(v) ? 'yyyy-mm-dd' : 'yyyy-mm-dd h:mm');
+    if (cell.z && /[yd]|mmm/i.test(cell.z.replace(/"[^"]*"/g, ''))) return formatValue(v, Number.isInteger(v) ? 'yyyy-mm-dd' : /s/i.test(cell.z) ? 'yyyy-mm-dd h:mm:ss' : 'yyyy-mm-dd h:mm');
     if (cell.z && /%/.test(cell.z)) return formatGeneral(+(v * 100).toPrecision(12)) + '%';
-    return formatGeneral(v);
+    return String(Number.isInteger(v) ? v : +v.toPrecision(15));
   }
   return (cell.z === '@' && /^[=+\-0-9.]/.test(v) ? "'" : '') + v;
 }

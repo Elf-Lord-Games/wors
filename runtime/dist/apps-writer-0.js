@@ -1944,6 +1944,13 @@ var MIME = {
 };
 var PLACES = [["\u{1F3E0}", "Home", "/home/user"], ["\u{1F4C4}", "Documents", "/home/user/Documents"], ["\u{1F5A5}\uFE0F", "Desktop", "/home/user/Desktop"], ["\u2B07\uFE0F", "Downloads", "/home/user/Downloads"]];
 var ICON = { dir: "\u{1F4C1}", docx: "\u{1F4D8}", odt: "\u{1F4D8}", doc: "\u{1F4D8}", rtf: "\u{1F4D8}", xlsx: "\u{1F4D7}", xls: "\u{1F4D7}", ods: "\u{1F4D7}", csv: "\u{1F4D7}", tsv: "\u{1F4D7}", pptx: "\u{1F4D9}", wslides: "\u{1F4D9}", html: "\u{1F310}", htm: "\u{1F310}", md: "\u{1F4C4}", txt: "\u{1F4C4}", png: "\u{1F5BC}\uFE0F", jpg: "\u{1F5BC}\uFE0F", jpeg: "\u{1F5BC}\uFE0F", gif: "\u{1F5BC}\uFE0F", webp: "\u{1F5BC}\uFE0F", svg: "\u{1F5BC}\uFE0F", bmp: "\u{1F5BC}\uFE0F" };
+async function freePath(dir, name) {
+  const dot = name.lastIndexOf(".") > 0 ? name.lastIndexOf(".") : name.length;
+  for (let n = 1; ; n++) {
+    const p = norm(`${dir}/${n === 1 ? name : `${name.slice(0, dot)} (${n})${name.slice(dot)}`}`);
+    if (!await fs.exists(p)) return p;
+  }
+}
 function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name = "", exts = [], formats = [], accept = "" } = {}) {
   return new Promise((resolve) => {
     const d = document.createElement("dialog");
@@ -2059,7 +2066,7 @@ function fileDialog({ mode = "open", title, dir = "/home/user/Documents", name =
     q(".od-file").onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const p = norm(cwd + "/" + file.name);
+      const p = await freePath(cwd, file.name);
       try {
         msg.textContent = `PUT ${p}\u2026`;
         await fs.write(p, file);

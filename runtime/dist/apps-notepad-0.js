@@ -1805,6 +1805,7 @@ async function load(p) {
 }
 async function save() {
   const p = norm($("path").value || path || "/home/user/untitled.txt");
+  if (p !== path && await fs.exists(p) && !confirm(`${p.split("/").pop()} already exists. Replace it?`)) return;
   try {
     await fs.write(p, $("text").value);
     path = p;
