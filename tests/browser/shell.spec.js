@@ -64,3 +64,31 @@ test('a command typed while another runs waits its turn', async ({ page }) => {
   // The second command line shows (and runs) after the first one's output, not in the middle of it.
   expect(echo).toBeGreaterThan(count);
 });
+
+const put = (page, path, body) => page.evaluate(async ([p, b]) => { await fetch(p, { method: 'PUT', body: b, headers: { 'X-WOrS-Parents': '1' } }); }, [path, body]);
+
+test('mv and cp take several files, and never put one over another', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  const W = 'fs/home/user/w';
+  for (const n of ['a', 'b', 'c', 'x/same', 'y/same']) await put(page, `${W}/${n}`, n);
+  await put(page, `${W}/d/keep`, 'keep');
+
+  // mv a b d used to MOVE a over b, and b was gone.
+  await input.fill('cd w; mv a b d; cp d/a d/b .; echo MOVED'); await input.press('Enter');
+  await expect(term.locator('.term-line').filter({ hasText: /^MOVED$/ })).toHaveCount(1);
+  for (const n of ['a', 'b']) {
+    expect(await read(page, `${W}/d/${n}`)).toBe(n);
+    expect(await read(page, `${W}/${n}`)).toBe(n);
+  }
+
+  await input.fill('mv a b c'); await input.press('Enter');
+  await expect(out).toContainText('mv: 409 Conflict: c: not a folder');
+  // A folder that isn't there: both files used to become one file called "new".
+  await input.fill('mv a new/; mv b new/'); await input.press('Enter');
+  await expect(out.getByText('mv: 409 Conflict: new/: not a folder')).toHaveCount(2);
+  await input.fill('mv x/same y/same d'); await input.press('Enter');
+  await expect(out).toContainText('mv: 409 Conflict: y/same: /home/user/w/d/same was just made from another file');
+  for (const n of ['a', 'b', 'c', 'y/same']) expect(await read(page, `${W}/${n}`)).toBe(n);
+  expect(await read(page, `${W}/d/same`)).toBe('x/same');
+});

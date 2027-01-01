@@ -376,6 +376,25 @@ async function readInputs(files, stdin) {
   return out;
 }
 
+/** mv and cp: the last path is where the others go, and with several it has to be a folder. */
+async function transfer(name, op, args) {
+  const [, paths] = flags(args);
+  if (paths.length < 2) throw new Error(`usage: ${name} <source..> <dest>`);
+  const target = paths.pop();
+  const dir = (await fs.stat(P(target)))?.type === 'dir';
+  const notDir = () => Object.assign(new Error(`${target}: not a folder`), { status: 409, statusText: 'Conflict' });
+  if (!dir && paths.length > 1) throw notDir();
+  const made = new Set();
+  for (const a of paths) {
+    const from = P(a);
+    if (!dir && target.endsWith('/') && (await fs.stat(from))?.type === 'file') throw notDir();
+    const to = dir ? norm(P(target) + '/' + from.split('/').pop()) : P(target);
+    if (made.has(to)) throw Object.assign(new Error(`${a}: ${to} was just made from another file`), { status: 409, statusText: 'Conflict' });
+    made.add(to);
+    await fs[op](from, to);
+  }
+}
+
 async function findApp(name) {
   const list = await fs.list('/apps');
   const target = name.toLowerCase().replace(/\.wapp$/, '');
@@ -391,7 +410,7 @@ async function findApp(name) {
 const HELP = `WOrS web shell (wsh). Every command below is implemented as HTTP requests to the kernel.
 
 Files      ls [-la] [path]   cd [dir]   pwd   cat <file..>   head/tail [-n N] [file]
-           touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a> <b>   cp <a> <b>
+           touch <file>   mkdir [-p] <dir>   rm [-r] <path..>   mv <a..> <b>   cp <a..> <b>
            grep [-iv] <pattern> [file]   wc [-l] [file]   sort [file]   echo <text>   edit <file>
            find [dir] [-name pat]   trash <path..>   zip <out.zip> <path..>   unzip <file.zip> [dest]
 Processes  ps   kill [-SIGNAL] <pid..>   open <app|path|url>   apps   top   notify <title> [body]
@@ -558,21 +577,8 @@ const COMMANDS = {
     }
   },
   rmdir: async (args) => { for (const d of args) await fs.rm(P(d)); },
-  async mv([a, b]) {
-    if (!a || !b) throw new Error('usage: mv <source> <dest>');
-    let dest = P(b);
-    const st = await fs.stat(dest);
-    if (st && st.type === 'dir') dest = norm(dest + '/' + P(a).split('/').pop());
-    await fs.move(P(a), dest);
-  },
-  async cp(args) {
-    const [, [a, b]] = flags(args);
-    if (!a || !b) throw new Error('usage: cp <source> <dest>');
-    let dest = P(b);
-    const st = await fs.stat(dest);
-    if (st && st.type === 'dir') dest = norm(dest + '/' + P(a).split('/').pop());
-    await fs.copy(P(a), dest);
-  },
+  mv: (args) => transfer('mv', 'move', args),
+  cp: (args) => transfer('cp', 'copy', args),
   async edit([file]) {
     if (!file) throw new Error('usage: edit <file>');
     const p = P(file);
