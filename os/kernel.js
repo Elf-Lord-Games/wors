@@ -582,9 +582,6 @@ function nextPid(m) {
   pidLock = next.catch(() => {});
   return next;
 }
-function fakeMem(bundled) {
-  return bundled ? 1800 + Math.floor(Math.random() * 900) : 40 + Math.floor(Math.random() * 260);
-}
 
 async function killTree(m, pid, signal) {
   const all = await procList(m);
@@ -658,7 +655,7 @@ async function handleSys(req, url, m, path) {
       await idbPut('meta', `${m}:nextpid`, 2);
       await idbPut('proc', pkey(m, 1), {
         pid: 1, ppid: 0, name: 'init', title: body.kiosk ? 'init (bundled window manager)' : 'init (window manager)',
-        entry: '(this browser tab)', icon: '🧠', state: 'R', priority: 0, started: Date.now(), mem: 312, machine: m,
+        entry: '(this browser tab)', icon: '🧠', state: 'R', priority: 0, started: Date.now(), machine: m,
       });
       await idbPut('meta', `${m}:booted`, Date.now());
       klog(`machine ${m}: booted${body.kiosk ? ' (bundled, kiosk mode)' : ''}`);
@@ -680,7 +677,7 @@ async function handleSys(req, url, m, path) {
             title: String(b.title || b.name || b.entry), entry: String(b.entry), icon: b.icon || '🗔',
             args: b.args || {}, bundled: !!b.bundled, isolated: !!b.isolated, state: 'R', priority: 0, started: Date.now(),
             headless: !!b.headless, architecture: b.architecture || 'javascript',
-            mem: fakeMem(!!b.bundled), machine: m,
+            machine: m,
           };
           await idbPut('proc', pkey(m, p.pid), p);
           // Opening a file with an isolated app grants it that file (only the system can spawn).
@@ -728,11 +725,10 @@ async function handleSys(req, url, m, path) {
 
     case 'meminfo': {
       const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : {};
-      const procs = await procList(m);
       const machines = await knownMachines();
       return json(200, {
         storage: { usedBytes: est.usage || 0, quotaBytes: est.quota || 0, backend: 'IndexedDB' },
-        ram: { backend: 'whatever the browser tab is willing to give us', reportedMB: procs.reduce((a, p) => a + (p.mem || 0), 0) },
+        ram: { backend: 'whatever the browser tab is willing to give us' },
         swap: { backend: 'cookies', totalBytes: 4096, note: 'Accept cookies to enable swap.' },
         kernels: { running: machines.length, bundled: machines.filter((x) => x.startsWith('bundle-')).length },
       }, m);

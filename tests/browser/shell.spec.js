@@ -64,3 +64,15 @@ test('a command typed while another runs waits its turn', async ({ page }) => {
   // The second command line shows (and runs) after the first one's output, not in the middle of it.
   expect(echo).toBeGreaterThan(count);
 });
+
+test('ps, free and neofetch show no invented memory figures', async ({ page }) => {
+  const { term, input } = await terminal(page);
+  const out = term.locator('#term');
+  await input.fill('ps; free; neofetch'); await input.press('Enter');
+  await expect(out).toContainText('Memory: whatever the tab gets');
+  await expect(out).toContainText('Swap:');
+  await expect(out).toContainText(/PID +PPID STAT +PRI +NAME/);
+  await expect(out).toContainText(/Mem: +whatever the tab gets +unknown/);
+  await expect(out).not.toContainText(/\d MB +init|MB \(reported\)/);
+  expect(await page.evaluate(() => fetch('/sys/meminfo').then((r) => r.json()).then((j) => j.ram))).not.toHaveProperty('reportedMB');
+});
