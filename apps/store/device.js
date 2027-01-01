@@ -4,7 +4,7 @@
  */
 import W, { fmtBytes } from '../../os/sdk.js';
 import { INSTALLABLE } from './installable.js';
-import { install, uninstall, installedApps, slugOf, sourceId, sourceUrl } from './install.js';
+import { install, installedApps, slugOf, sourceId, sourceUrl } from './install.js';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -112,9 +112,10 @@ export function deviceSection(grid, { status, bundled }) {
   }
 
   async function doUninstall(app, have) {
+    if (!(await W.confirmUninstall(app.name, have.wapp.isolated))) return;
     try {
-      await uninstall(have.path);
-      status(`Uninstalled ${app.name}: DELETE ${have.path} and ${have.wapp.entry.slice(3).split('/').slice(0, 3).join('/')}/.`);
+      const clear = await W.uninstall(have.path);
+      status(`Uninstalled ${app.name}: DELETE ${have.path} and ${have.wapp.entry.slice(3).split('/').slice(0, 3).join('/')}/.${clear ? '' : " What it saved in the browser couldn't be cleared."}`);
     } catch (e) { status(`${e.status || ''} ${e.message}`); }
     await refresh();
   }

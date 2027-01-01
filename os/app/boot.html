@@ -5,7 +5,32 @@
 <script src="/.wors/client.js"></script>
 <body style="font: 14px system-ui, sans-serif; color: #888; margin: 2em">
 <script>
+// Uninstalled: clear everything the app kept in this browser. Another app can point a frame here
+// too, so only the desktop's own yes counts (os/isolation.js).
+async function forget() {
+  if (parent === self || parent !== top) throw new Error('403 Forbidden: only WOrS can clear an app');
+  await new Promise((yes) => {
+    addEventListener('message', (e) => { if (e.source === parent && e.data && e.data.wors === 'forget') yes(); });
+    parent.postMessage({ wors: 'forget?' }, '*');
+  });
+  const each = async (list, f) => { try { for (const x of await list()) await f(x); } catch (e) { console.error(e); } };
+  await each(() => [localStorage, sessionStorage], (s) => s.clear());
+  await each(() => navigator.serviceWorker.getRegistrations(), (r) => r.unregister());
+  await each(() => caches.keys(), (k) => caches.delete(k));
+  await each(() => indexedDB.databases(), ({ name }) => new Promise((done) => {
+    const r = indexedDB.deleteDatabase(name);
+    r.onsuccess = r.onerror = r.onblocked = done;
+  }));
+  await each(async () => {
+    const dir = await navigator.storage.getDirectory();
+    const names = [];
+    for await (const n of dir.keys()) names.push([dir, n]);
+    return names;
+  }, ([dir, n]) => dir.removeEntry(n, { recursive: true }));
+  parent.postMessage({ wors: 'forgotten' }, '*');
+}
 (async () => {
+  if (new URLSearchParams(location.search).has('forget')) return forget();
   const to = new URLSearchParams(location.search).get('to') || '';
   if (!to.startsWith('/') || to.startsWith('//') || to.startsWith('/.wors/')) throw new Error(`400 Bad Request: nowhere to go (to=${to})`);
   const sw = navigator.serviceWorker;

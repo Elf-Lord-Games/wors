@@ -797,11 +797,10 @@ async function trashWithUndo(p) {
 
 async function uninstall(a) {
   if (a.system) return;
-  if (!(await W.confirm(`Uninstall ${a.name}? Its files in /apps go too. Your documents stay.`, { title: 'Uninstall', ok: 'Uninstall', danger: true }))) return;
+  if (!(await W.confirmUninstall(a.name, a.isolated))) return;
   try {
-    await fs.rm(a.path);
-    if (a.entry && a.entry.startsWith('fs:/apps/')) await fs.rm('/apps/' + a.entry.slice(9).split('/')[0], { recursive: true }).catch(() => {});
-    toast(`${a.name} uninstalled. ${a.bundled ? '2.4 GB freed. (Not really.)' : ''}`);
+    const clear = await W.uninstall(a.path);
+    toast(`${a.name} uninstalled. ${!clear ? "What it saved in the browser couldn't be cleared." : a.bundled ? '2.4 GB freed. (Not really.)' : ''}`);
   } catch (e) { toast(e.message, 'wors-toast-error'); }
 }
 
